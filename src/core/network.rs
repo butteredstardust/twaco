@@ -461,6 +461,47 @@ pub fn from_server(name: &str, project: &str, rows: &[ServerConnection]) -> Netw
     }
 }
 
+/// Depth-first walk from `start` in document order. Records the level at which each node is
+/// first reached and reports a `Cycle` for every edge back to a node on the active path.
+///
+/// Iterative, so a deep chain cannot overflow the stack. A node in `done` is not walked again.
+fn walk(
+    start: &str,
+    children: &BTreeMap<String, Vec<String>>,
+    depth: &mut BTreeMap<String, usize>,
+    done: &mut HashSet<String>,
+    problems: &mut Vec<Problem>,
+) {
+    if done.contains(start) {
+        return;
+    }
+    // A node is unvisited (in neither set), active (on the stack) or done.
+    let mut active: HashSet<String> = HashSet::new();
+    // Each frame is a node and the index of its next child to visit.
+    let mut stack: Vec<(String, usize)> = Vec::new();
+    active.insert(start.to_string());
+    depth.entry(start.into()).or_insert(0);
+    stack.push((start.to_string(), 0));
+    while let Some((node, next)) = stack.last_mut() {
+        let Some(child) = children.get(node.as_str()).and_then(|kids| kids.get(*next)) else {
+            let (node, _) = stack.pop().expect("a frame was just read");
+            active.remove(&node);
+            done.insert(node);
+            continue;
+        };
+        *next += 1;
+        if active.contains(child) {
+            problems.push(Problem::Cycle {
+                node: child.clone(),
+            });
+        } else if !done.contains(child) {
+            depth.entry(child.clone()).or_insert(stack.len());
+            active.insert(child.clone());
+            stack.push((child.clone(), 0));
+        }
+    }
+}
+
 /// Validate the shape the server itself accepts and construct the document-order forest.
 pub fn forest(network: &Network) -> Forest {
     let mut children: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -499,13 +540,14 @@ pub fn forest(network: &Network) -> Forest {
             .or_default()
             .push(connection.to.clone());
     }
+    // One lookup set keeps the parent check linear in the number of connections.
+    let destinations: HashSet<&str> = network
+        .connections
+        .iter()
+        .map(|connection| connection.to.as_str())
+        .collect();
     for connection in &network.connections {
-        if !connection.from.is_empty()
-            && !network
-                .connections
-                .iter()
-                .any(|other| other.to == connection.from)
-        {
+        if !connection.from.is_empty() && !destinations.contains(connection.from.as_str()) {
             problems.push(Problem::DanglingParent {
                 parent: connection.from.clone(),
                 child: connection.to.clone(),
@@ -519,47 +561,15 @@ pub fn forest(network: &Network) -> Forest {
         .map(|connection| connection.to.clone())
         .collect();
     let mut depth = BTreeMap::new();
-    fn visit(
-        node: &str,
-        level: usize,
-        children: &BTreeMap<String, Vec<String>>,
-        depth: &mut BTreeMap<String, usize>,
-        visiting: &mut HashSet<String>,
-        problems: &mut Vec<Problem>,
-    ) {
-        if !visiting.insert(node.to_string()) {
-            problems.push(Problem::Cycle { node: node.into() });
-            return;
-        }
-        depth.entry(node.into()).or_insert(level);
-        if let Some(next) = children.get(node) {
-            for child in next {
-                visit(child, level + 1, children, depth, visiting, problems);
-            }
-        }
-        visiting.remove(node);
-    }
+    // Each node is walked once, so a shared subtree costs the same however many paths reach it.
+    let mut done: HashSet<String> = HashSet::new();
     for root in &roots {
-        visit(
-            root.as_str(),
-            0,
-            &children,
-            &mut depth,
-            &mut HashSet::new(),
-            &mut problems,
-        );
+        walk(root, &children, &mut depth, &mut done, &mut problems);
     }
     // A cycle with no root still needs reporting.
     for node in nodes {
         if !depth.contains_key(node) {
-            visit(
-                node,
-                0,
-                &children,
-                &mut depth,
-                &mut HashSet::new(),
-                &mut problems,
-            );
+            walk(node, &children, &mut depth, &mut done, &mut problems);
         }
     }
     Forest {
@@ -715,14 +725,81 @@ pub fn show_json(network: &Network, report: &Show) -> Value {
     })
 }
 
-/// One compact row per repository Network, the JSON form of `network list`.
-pub fn list_json(solution: &Solution) -> Vec<Value> {
-    workspace::entities(solution).into_iter().filter(|entry| entry.info.collection == "Networks").filter_map(|entry| {
-        let bytes = std::fs::read(&entry.path).ok()?;
-        let model = parse(&bytes).ok()?;
-        let forest = forest(&model);
-        Some(json!({"name": model.name, "project": model.project, "connections": model.connections.len(), "roots": forest.roots.len(), "depth": forest.depth.values().copied().max().unwrap_or(0)}))
-    }).collect()
+/// One repository Network in `network list`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
+pub struct Row {
+    pub name: String,
+    pub project: String,
+    pub connections: usize,
+    pub roots: usize,
+    pub depth: usize,
+}
+
+/// A Network file that `list` skipped.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
+pub struct Failure {
+    pub path: String,
+    pub reason: String,
+}
+
+/// What `network list` reports: a row per readable Network and a failure per skipped file.
+#[derive(Clone, Debug, Default)]
+pub struct Listing {
+    pub rows: Vec<Row>,
+    pub failures: Vec<Failure>,
+}
+
+/// List the repository Networks. A file that cannot be read or parsed becomes a failure, so the
+/// caller can show what is missing from the rows.
+pub fn list(solution: &Solution) -> Listing {
+    let mut listing = Listing::default();
+    let discovery = workspace::discover(solution);
+    // Discovery reports a file it cannot parse as "path: reason". Keep the entries whose path
+    // has a `Networks` folder below the solution root: a truncated Network never parses far
+    // enough to name its collection, so the folder is the only reliable marker.
+    for entry in &discovery.unreadable {
+        let Some((path, reason)) = entry.split_once(": ") else {
+            continue;
+        };
+        let relative = std::path::Path::new(path)
+            .strip_prefix(&solution.root)
+            .unwrap_or(std::path::Path::new(path));
+        if relative
+            .components()
+            .any(|part| part.as_os_str() == "Networks")
+        {
+            listing.failures.push(Failure {
+                path: path.into(),
+                reason: reason.into(),
+            });
+        }
+    }
+    for entry in discovery
+        .entities
+        .into_iter()
+        .filter(|entry| entry.info.collection == "Networks")
+    {
+        let parsed = std::fs::read(&entry.path)
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| parse(&bytes).map_err(|error| error.to_string()));
+        match parsed {
+            Ok(model) => {
+                let forest = forest(&model);
+                listing.rows.push(Row {
+                    name: model.name,
+                    project: model.project,
+                    connections: model.connections.len(),
+                    roots: forest.roots.len(),
+                    depth: forest.depth.values().copied().max().unwrap_or(0),
+                });
+            }
+            Err(reason) => listing.failures.push(Failure {
+                path: entry.path.display().to_string(),
+                reason,
+            }),
+        }
+    }
+    listing
 }
 
 fn line_ending(src: &[u8]) -> &'static str {
@@ -1163,5 +1240,130 @@ mod tests {
         assert!(String::from_utf8(one)
             .unwrap()
             .contains("    <Connection connectionType=\"Contains\" from=\"\" to=\"Acme.A\"/>\n"));
+    }
+
+    fn chain(levels: usize, doubled: bool) -> Network {
+        let mut rows = vec![("Contains", "", "N0".to_string())];
+        for level in 0..levels {
+            for _ in 0..if doubled { 2 } else { 1 } {
+                rows.push(("Contains", "", format!("N{}", level + 1)));
+            }
+        }
+        let rows: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, (kind, _, to))| {
+                let from = if i == 0 {
+                    String::new()
+                } else {
+                    let level: usize = to[1..].parse().unwrap();
+                    format!("N{}", level - 1)
+                };
+                (kind.to_string(), from, to.clone())
+            })
+            .collect();
+        let mut network = parse(XML.as_bytes()).unwrap();
+        network.connections = rows
+            .into_iter()
+            .map(|(connection_type, from, to)| Connection {
+                connection_type,
+                from,
+                to,
+                span: Span::new(0, 0),
+            })
+            .collect();
+        network
+    }
+
+    #[test]
+    fn a_deep_chain_with_every_edge_doubled_is_walked_once_per_node() {
+        let network = chain(40, true);
+        let started = std::time::Instant::now();
+        let forest = forest(&network);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(forest.depth["N40"], 40);
+        assert_eq!(forest.depth.values().copied().max(), Some(40));
+        assert!(!forest
+            .problems
+            .iter()
+            .any(|problem| matches!(problem, Problem::Cycle { .. })));
+    }
+
+    #[test]
+    fn a_real_cycle_is_reported_once() {
+        let mut network = chain(3, false);
+        network.connections.push(Connection {
+            connection_type: "Contains".into(),
+            from: "N3".into(),
+            to: "N1".into(),
+            span: Span::new(0, 0),
+        });
+        let cycles: Vec<_> = forest(&network)
+            .problems
+            .into_iter()
+            .filter(|problem| matches!(problem, Problem::Cycle { .. }))
+            .collect();
+        assert_eq!(cycles.len(), 1, "{cycles:?}");
+    }
+
+    #[test]
+    fn list_returns_a_row_per_network_and_a_failure_per_unreadable_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("Networks")).unwrap();
+        std::fs::write(root.join("twaco.toml"), "[[project]]\nname = \"P\"\n").unwrap();
+        std::fs::write(root.join("Networks/P.Good.xml"), "<Entities><Networks><Network name=\"P.Good\" projectName=\"P\"><Connections><Connection connectionType=\"Contains\" from=\"\" to=\"P.A\"></Connection></Connections></Network></Networks></Entities>").unwrap();
+        std::fs::write(root.join("Networks/P.Bad.xml"), "<Entities><Networks><Network name=\"P.Bad\" projectName=\"P\"><Connections><Connection connectionType=\"Contains\" from=\"\"></Connection></Connections></Network></Networks></Entities>").unwrap();
+        let solution = Solution::load(&root.join("twaco.toml")).unwrap();
+        let listing = list(&solution);
+        assert_eq!(listing.rows.len(), 1, "{listing:?}");
+        assert_eq!(listing.rows[0].name, "P.Good");
+        assert_eq!(listing.rows[0].connections, 1);
+        assert_eq!(listing.failures.len(), 1, "{listing:?}");
+        assert!(listing.failures[0].path.ends_with("P.Bad.xml"));
+        assert!(!listing.failures[0].reason.is_empty());
+    }
+
+    #[test]
+    fn list_reports_a_network_file_with_truncated_xml() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("Networks")).unwrap();
+        std::fs::write(root.join("twaco.toml"), "[[project]]\nname = \"P\"\n").unwrap();
+        std::fs::write(
+            root.join("Networks/P.Cut.xml"),
+            "<Entities><Networks><Network name=\"P.Cut\" projectName=\"P\"><Connections><Connec",
+        )
+        .unwrap();
+        let solution = Solution::load(&root.join("twaco.toml")).unwrap();
+        let listing = list(&solution);
+        assert!(listing.rows.is_empty(), "{listing:?}");
+        assert_eq!(listing.failures.len(), 1, "{listing:?}");
+        assert!(listing.failures[0].path.ends_with("P.Cut.xml"));
+        assert!(!listing.failures[0].reason.is_empty());
+    }
+
+    #[test]
+    fn forest_checks_a_long_chain_in_linear_time() {
+        let mut xml = String::from(
+            "<Entities><Networks><Network name=\"P.Long\" projectName=\"P\"><Connections>",
+        );
+        xml.push_str("<Connection connectionType=\"Contains\" from=\"\" to=\"N0\"></Connection>");
+        for index in 1..20_000 {
+            xml.push_str(&format!(
+                "<Connection connectionType=\"Contains\" from=\"N{}\" to=\"N{index}\"></Connection>",
+                index - 1
+            ));
+        }
+        xml.push_str("</Connections></Network></Networks></Entities>");
+        let model = parse(xml.as_bytes()).unwrap();
+        let start = std::time::Instant::now();
+        let result = forest(&model);
+        assert!(result.problems.is_empty(), "{:?}", result.problems.len());
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
+        );
     }
 }

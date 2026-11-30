@@ -365,12 +365,14 @@ fn repository_things(solution: &Solution) -> HashSet<String> {
         .collect()
 }
 fn descendants(forest: &network::Forest, root: &str, out: &mut BTreeSet<String>) {
-    if !out.insert(root.into()) {
-        return;
-    }
-    if let Some(children) = forest.children.get(root) {
-        for child in children {
-            descendants(forest, child, out);
+    // An explicit stack keeps a deep Network from overflowing the call stack.
+    let mut pending: Vec<&str> = vec![root];
+    while let Some(node) = pending.pop() {
+        if !out.insert(node.into()) {
+            continue;
+        }
+        if let Some(children) = forest.children.get(node) {
+            pending.extend(children.iter().map(String::as_str));
         }
     }
 }
@@ -764,6 +766,23 @@ pub fn import_execute(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn descendants_walks_a_very_deep_chain_without_overflowing() {
+        let mut children = std::collections::BTreeMap::new();
+        for index in 0..50_000 {
+            children.insert(format!("N{index}"), vec![format!("N{}", index + 1)]);
+        }
+        let forest = network::Forest {
+            roots: vec!["N0".into()],
+            children,
+            depth: std::collections::BTreeMap::new(),
+            problems: Vec::new(),
+        };
+        let mut out = BTreeSet::new();
+        descendants(&forest, "N0", &mut out);
+        assert_eq!(out.len(), 50_001);
+    }
+
     use super::*;
     use std::path::Path;
 

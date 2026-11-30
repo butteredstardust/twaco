@@ -5740,3 +5740,36 @@ fn brief99_mcp_authors_subscription_property_and_tab_options() {
         assert_eq!(invoke(tool, arguments)["applied"], false);
     }
 }
+
+#[test]
+fn network_list_reports_the_files_it_could_not_read() {
+    let (_dir, root) = solution_dir();
+    std::fs::create_dir_all(root.join("Networks")).unwrap();
+    std::fs::write(root.join("Networks/P.Good.xml"), "<Entities><Networks><Network name=\"P.Good\" projectName=\"P\"><Connections><Connection connectionType=\"Contains\" from=\"\" to=\"P.A\"></Connection></Connections></Network></Networks></Entities>").unwrap();
+    std::fs::write(root.join("Networks/P.Bad.xml"), "<Entities><Networks><Network name=\"P.Bad\" projectName=\"P\"><Connections><Connection connectionType=\"Contains\" from=\"\"></Connection></Connections></Network></Networks></Entities>").unwrap();
+    let listed = call(&root, "network", json!({"action": "list"}));
+    assert_eq!(listed["isError"], false, "{listed}");
+    let content = &listed["structuredContent"];
+    assert_eq!(content["networks"].as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(content["networks"][0]["name"], "P.Good");
+    let failures = content["failures"].as_array().unwrap();
+    assert_eq!(failures.len(), 1, "{listed}");
+    assert!(failures[0]["path"].as_str().unwrap().ends_with("P.Bad.xml"));
+    assert!(failures[0]["reason"].as_str().is_some());
+}
+
+#[test]
+fn network_list_reports_a_truncated_network_file() {
+    let (_dir, root) = solution_dir();
+    std::fs::create_dir_all(root.join("Networks")).unwrap();
+    std::fs::write(
+        root.join("Networks/P.Cut.xml"),
+        "<Entities><Networks><Network name=\"P.Cut\" projectName=\"P\"><Connections><Connec",
+    )
+    .unwrap();
+    let listed = call(&root, "network", json!({"action": "list"}));
+    assert_eq!(listed["isError"], false, "{listed}");
+    let failures = listed["structuredContent"]["failures"].as_array().unwrap();
+    assert_eq!(failures.len(), 1, "{listed}");
+    assert!(failures[0]["path"].as_str().unwrap().ends_with("P.Cut.xml"));
+}
