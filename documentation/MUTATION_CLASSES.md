@@ -201,7 +201,7 @@ when the command is asked to write. A local output named by an option is include
 | `mashup describe` | read-only | read-only | none | Retry freely. | `core/mashup_describe.rs: describe` |
 | `components` | read-only | read-only | none | Retry freely. | `core/mashup/page/components.rs: inspect` |
 | `mashup spec` | read-only | read-only | none | Retry freely. | `core/mashup/page/extract.rs: extract` |
-| `mashup spec --out` | single-file atomic | single-file atomic | explicitly named output file | Replaces the output atomically. Retry freely. | `core/mashup/page/extract.rs: export` |
+| `mashup spec --out` | single-file atomic | single-file atomic | explicitly named output file and the page.css beside it | Refuses when either file exists; `--force` replaces both. Retry freely. | `core/mashup/page/extract.rs: export` |
 | `mashup build` | read-only | multi-file atomic | mashup XML, content/CSS sidecars, generated page baseline | Conflicts write nothing; independent edits survive. One journaled transaction or none; retry after reconciling conflicts. | `core/commands/mashup.rs: build` |
 | `mashup why` | read-only | read-only | none | Retry freely. | `core/mashup/why.rs: why` |
 | `mashup diff` | read-only | read-only | none | Retry freely. | `core/mashup/diff.rs: diff` |

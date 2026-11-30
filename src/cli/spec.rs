@@ -744,10 +744,11 @@ pub(crate) const USAGE: &[Usage] = &[
     Usage {
         path: "mashup spec",
         group: 1,
-        text: r#"  mashup spec <mashup> [--out <path>] [--json]
+        text: r#"  mashup spec <mashup> [--out <path>] [--force] [--json]
                               derive a page spec before restructuring; a spec built mashup returns page.yaml; any
                               other mashup gets a YAML spec of elements, with raw widget nodes counted by type
-      --out <path>            write the spec to this file, with page.css beside it when present"#,
+      --out <path>            write the spec to this file, with page.css beside it when present
+      --force                 with --out, replace an existing spec or page.css"#,
     },
     Usage {
         path: "mashup build",

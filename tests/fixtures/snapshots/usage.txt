@@ -232,10 +232,11 @@ The full listing follows.
       --detail                show non-default widget properties and widget bindings
   components list|show <name> [--json]
                               built-in and solution components, with kit source and typed props
-  mashup spec <mashup> [--out <path>] [--json]
+  mashup spec <mashup> [--out <path>] [--force] [--json]
                               derive a page spec before restructuring; a spec built mashup returns page.yaml; any
                               other mashup gets a YAML spec of elements, with raw widget nodes counted by type
       --out <path>            write the spec to this file, with page.css beside it when present
+      --force                 with --out, replace an existing spec or page.css
   mashup build <mashup> [--apply] [--json]
                               compile the YAML page spec src/<Mashup>/page.yaml and merge with the generated baseline;
                               keep independent hand edits; conflicts write nothing; plans by default

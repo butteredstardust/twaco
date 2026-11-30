@@ -835,11 +835,15 @@ pub fn without_written_css(mut result: Extraction) -> Extraction {
     result
 }
 
-/// Derive a spec and atomically write an explicitly named output while holding the workspace lock.
+/// Derive a spec and write an explicitly named output while holding the workspace lock.
+///
+/// WARNING: Without `force`, an existing spec or an existing `page.css` beside it is never
+/// replaced. Both outputs are checked before either is written, so a refusal writes nothing.
 pub fn export(
     solution: &Solution,
     name: &str,
     out: Option<&std::path::Path>,
+    force: bool,
 ) -> Result<Extraction, AuthoringError> {
     let _lock = out
         .map(|_| {
@@ -851,21 +855,52 @@ pub fn export(
     let Some(path) = out else {
         return Ok(without_written_css(result));
     };
+    let beside = result.css.as_ref().map(|_| {
+        path.parent()
+            .unwrap_or(std::path::Path::new(""))
+            .join("page.css")
+    });
+    if !force {
+        for target in std::iter::once(path).chain(beside.as_deref()) {
+            if target.symlink_metadata().is_ok() {
+                return Err(AuthoringError::Exists(format!(
+                    "{} already exists; --force replaces it",
+                    target.display()
+                )));
+            }
+        }
+    }
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
             .map_err(|e| invalid(format!("{}: {e}", parent.display())))?;
     }
-    {
-        if let Some(css) = &result.css {
-            let beside = path
-                .parent()
-                .unwrap_or(std::path::Path::new(""))
-                .join("page.css");
-            workspace::atomic_replace(&beside, css.as_bytes())
-                .map_err(|e| invalid(format!("{}: {e}", beside.display())))?;
+    let write = |target: &std::path::Path, bytes: &[u8]| {
+        let written = if force {
+            workspace::atomic_replace(target, bytes)
+        } else {
+            // A file can appear after the check: create-only never replaces it.
+            workspace::atomic_create(target, bytes)
+        };
+        written.map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                AuthoringError::Exists(format!(
+                    "{} already exists; --force replaces it",
+                    target.display()
+                ))
+            } else {
+                invalid(format!("{}: {e}", target.display()))
+            }
+        })
+    };
+    if let (Some(css), Some(beside)) = (&result.css, &beside) {
+        write(beside, css.as_bytes())?;
+    }
+    if let Err(error) = write(path, result.spec.as_bytes()) {
+        // Keep a refusal clean: remove the stylesheet this call created without force.
+        if let (false, Some(beside)) = (force, &beside) {
+            let _ = std::fs::remove_file(beside);
         }
-        workspace::atomic_replace(path, result.spec.as_bytes())
-            .map_err(|e| invalid(format!("{}: {e}", path.display())))?;
+        return Err(error);
     }
     Ok(result)
 }

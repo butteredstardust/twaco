@@ -136,8 +136,9 @@ where
     execute_with_progress(solution, request, open, notices, &progress::NONE)
 }
 
-/// Execute a repository operation. An applied pull locks before it computes the local root or
-/// asks the server what it will copy; every other operation leaves the solution tree untouched.
+/// Execute a repository operation. An applied pull, move or remove locks before it computes the
+/// local root or asks the server what it will copy, because each can change mirror files. Every
+/// other operation leaves the solution tree untouched.
 ///
 /// It reports one step per folder listed, file compared, file copied or file moved. Messages hold
 /// repository paths only.
@@ -152,18 +153,24 @@ where
     R: repo::Remote,
     F: FnOnce(profile::Profile) -> R,
 {
-    let pull = matches!(
-        &request.action,
+    let command = match &request.action {
         RepoAction::Sync {
             direction: repo::Direction::Pull,
             mode: Mode::Apply,
             ..
+        } => Some("repo pull"),
+        RepoAction::Change {
+            change: repo::Change::Move { .. } | repo::Change::Remove { .. },
+            mode: Mode::Apply,
+            ..
+        } => Some("repo change"),
+        _ => None,
+    };
+    let lock = match command {
+        Some(command) => {
+            Some(lock_workspace(solution, command, notices).map_err(RepoCommandError::Lock)?)
         }
-    );
-    let lock = if pull {
-        Some(lock_workspace(solution, "repo pull", notices).map_err(RepoCommandError::Lock)?)
-    } else {
-        None
+        None => None,
     };
     let profile =
         profile::load(&solution.root, &request.profile).map_err(RepoCommandError::Profile)?;
@@ -207,7 +214,22 @@ where
                         why,
                     })?;
                 }
-                workspace::write_entity(out, &bytes).map_err(RepoCommandError::Write)?;
+                if *force {
+                    workspace::write_entity(out, &bytes).map_err(RepoCommandError::Write)?;
+                } else {
+                    // The file may have appeared during the download: create-only never
+                    // replaces it.
+                    workspace::atomic_create(out, &bytes).map_err(|why| {
+                        if why.kind() == std::io::ErrorKind::AlreadyExists {
+                            RepoCommandError::Exists(out.clone())
+                        } else {
+                            RepoCommandError::Write(workspace::WorkspaceError::Io {
+                                path: out.clone(),
+                                why: why.to_string(),
+                            })
+                        }
+                    })?;
+                }
             }
             Ok(RepoOutcome::Got {
                 bytes,
@@ -248,13 +270,14 @@ where
             );
             let mirrored = |path: &str| local.join(path.trim_start_matches('/'));
             // A file the mirror holds exactly as the server does goes with the server's copy;
-            // a differing one is somebody's work and stays.
-            let identical_copy = match change {
+            // a differing one is somebody's work and stays. The lock keeps twaco's own commands
+            // out, not an editor, so the removal compares the local bytes with these server
+            // bytes again, right before it deletes.
+            let server_copy = match change {
                 repo::Change::Remove { path, .. }
                     if matches!(mode, Mode::Apply) && mirrored(path).is_file() =>
                 {
-                    let server = repo::get(&remote, repository, path).ok();
-                    Some(server.is_some() && std::fs::read(mirrored(path)).ok() == server)
+                    Some(repo::get(&remote, repository, path).ok())
                 }
                 _ => None,
             };
@@ -280,43 +303,60 @@ where
                         if mirrored(from).is_file() && !mirrored(to).exists() =>
                     {
                         let target = mirrored(to);
-                        let moved = target
-                            .parent()
-                            .map_or(Ok(()), std::fs::create_dir_all)
-                            .and_then(|()| std::fs::rename(mirrored(from), &target));
-                        planned.local = Some(match moved {
-                            Ok(()) => {
-                                workspace_access = Access::Write;
-                                "the local copy moved with it".to_string()
-                            }
+                        let safe = mirror_path_check(&solution.root, &local, from)
+                            .and_then(|()| mirror_path_check(&solution.root, &local, to));
+                        planned.local = Some(match safe {
                             Err(why) => format!(
-                                "the local copy {} could not be moved to {}: {why}",
-                                mirrored(from).display(),
-                                target.display()
+                                "the local copy {} was kept: {why}",
+                                mirrored(from).display()
                             ),
+                            Ok(()) => {
+                                let moved = target
+                                    .parent()
+                                    .map_or(Ok(()), std::fs::create_dir_all)
+                                    .and_then(|()| std::fs::rename(mirrored(from), &target));
+                                match moved {
+                                    Ok(()) => {
+                                        workspace_access = Access::Write;
+                                        "the local copy moved with it".to_string()
+                                    }
+                                    Err(why) => format!(
+                                        "the local copy {} could not be moved to {}: {why}",
+                                        mirrored(from).display(),
+                                        target.display()
+                                    ),
+                                }
+                            }
                         });
                     }
-                    repo::Change::Remove { path, .. } => match identical_copy {
-                        Some(true) => {
-                            planned.local = Some(match std::fs::remove_file(mirrored(path)) {
-                                Ok(()) => {
-                                    workspace_access = Access::Write;
-                                    "the identical local copy was removed too".to_string()
-                                }
-                                Err(why) => format!(
-                                    "the local copy {} could not be removed: {why}",
-                                    mirrored(path).display()
-                                ),
-                            });
+                    repo::Change::Remove { path, .. } => {
+                        if let Some(server_copy) = server_copy {
+                            let file = mirrored(path);
+                            planned.local = Some(
+                                if let Err(why) = mirror_path_check(&solution.root, &local, path) {
+                                    format!("{} was kept: {why}", file.display())
+                                } else if server_copy.is_none()
+                                    || std::fs::read(&file).ok() != server_copy
+                                {
+                                    format!(
+                                        "{} was kept: it differs from what the server had",
+                                        file.display()
+                                    )
+                                } else {
+                                    match std::fs::remove_file(&file) {
+                                        Ok(()) => {
+                                            workspace_access = Access::Write;
+                                            "the identical local copy was removed too".to_string()
+                                        }
+                                        Err(why) => format!(
+                                            "the local copy {} could not be removed: {why}",
+                                            file.display()
+                                        ),
+                                    }
+                                },
+                            );
                         }
-                        Some(false) => {
-                            planned.local = Some(format!(
-                                "{} was kept: it differs from what the server had",
-                                mirrored(path).display()
-                            ))
-                        }
-                        None => {}
-                    },
+                    }
                     _ => {}
                 }
             }
@@ -371,6 +411,48 @@ where
             })
         }
     }
+}
+
+/// Refuse a mirror path that is not safe to move or remove: one that climbs out of the mirror,
+/// passes through a link or a junction below the solution root, or resolves outside the mirror.
+/// What lies behind a link is not the mirror's to change. The error says why.
+fn mirror_path_check(
+    solution_root: &std::path::Path,
+    local: &std::path::Path,
+    repository_path: &str,
+) -> Result<(), String> {
+    use std::path::Component;
+    let relative = repository_path.trim_start_matches('/');
+    let climbs = std::path::Path::new(relative)
+        .components()
+        .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir));
+    if climbs || relative.split('/').any(|part| part == "..") {
+        return Err(format!(
+            "{repository_path} leaves the mirror folder; use a path inside the repository"
+        ));
+    }
+    let target = local.join(relative);
+    // Check every part from the solution root down, so a linked mirror folder is caught too.
+    let (base, below) = match target.strip_prefix(solution_root) {
+        Ok(below) => (solution_root, below),
+        Err(_) => (local, std::path::Path::new(relative)),
+    };
+    let below = below
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("/");
+    crate::core::links::reject_links(base, &below)?;
+    if let (Ok(resolved), Ok(root)) = (target.canonicalize(), local.canonicalize()) {
+        if !resolved.starts_with(&root) {
+            return Err(format!(
+                "{} resolves outside the mirror folder {}",
+                target.display(),
+                local.display()
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -581,6 +663,181 @@ password = \"p\"
         .unwrap();
         assert_eq!(outcome.effects(), Effects::new(Access::Write, Access::Read));
         assert_eq!(std::fs::read(&out).unwrap(), b"new");
+    }
+
+    fn change_solution(root: &std::path::Path) -> Solution {
+        std::fs::create_dir_all(root.join(".twaco/profiles")).unwrap();
+        std::fs::write(root.join("twaco.toml"), "[[project]]\nname = \"P\"\n").unwrap();
+        std::fs::write(
+            root.join(".twaco/profiles/default.toml"),
+            "url = \"http://example.invalid/Thingworx/\"\nusername = \"u\"\npassword = \"p\"\n",
+        )
+        .unwrap();
+        Solution::load(&root.join("twaco.toml")).unwrap()
+    }
+
+    fn change_request(change: repo::Change, mode: Mode) -> RepoRequest {
+        RepoRequest {
+            action: RepoAction::Change {
+                repository: "R".into(),
+                change,
+                mode,
+            },
+            profile: "default".into(),
+        }
+    }
+
+    #[test]
+    fn an_applied_move_or_remove_takes_the_workspace_lock_and_a_plan_does_not() {
+        let root_guard = tempfile::tempdir().unwrap();
+        let root = root_guard.path().to_path_buf();
+        let solution = change_solution(&root);
+        let mirror = root.join("filerepository/R");
+        std::fs::create_dir_all(&mirror).unwrap();
+        std::fs::write(mirror.join("a.txt"), b"a").unwrap();
+        let server = repo::tests::Live::with(&[("/a.txt", b"a")], &["/", "/docs"]);
+        let held = lock::acquire_for(&solution, "holder").unwrap();
+        let remove = || repo::Change::Remove {
+            path: "/a.txt".into(),
+            recursive: false,
+        };
+        let moving = || repo::Change::Move {
+            from: "/a.txt".into(),
+            to: "/docs/a.txt".into(),
+            overwrite: false,
+        };
+        for change in [remove(), moving()] {
+            let error = execute(
+                &solution,
+                &change_request(change.clone(), Mode::Apply),
+                |_| Lent(&server),
+                &mut Notices::default(),
+            )
+            .unwrap_err();
+            assert!(matches!(error, RepoCommandError::Lock(_)));
+            assert!(execute(
+                &solution,
+                &change_request(change, Mode::Plan),
+                |_| Lent(&server),
+                &mut Notices::default(),
+            )
+            .is_ok());
+        }
+        assert!(mirror.join("a.txt").is_file());
+        drop(held);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_mirror_folder_that_is_a_link_keeps_the_file_behind_it() {
+        let root_guard = tempfile::tempdir().unwrap();
+        let root = root_guard.path().to_path_buf();
+        let solution = change_solution(&root);
+        let mirror = root.join("filerepository/R");
+        std::fs::create_dir_all(&mirror).unwrap();
+        let outside = root_guard.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("c.txt"), b"c").unwrap();
+        std::fs::write(mirror.join("a.txt"), b"a").unwrap();
+        std::os::unix::fs::symlink(&outside, mirror.join("docs")).unwrap();
+        let server =
+            repo::tests::Live::with(&[("/docs/c.txt", b"c"), ("/a.txt", b"a")], &["/", "/docs"]);
+        let run = |change| {
+            let RepoOutcome::Changed { planned, .. } = execute(
+                &solution,
+                &change_request(change, Mode::Apply),
+                |_| Lent(&server),
+                &mut Notices::default(),
+            )
+            .unwrap() else {
+                panic!("a change")
+            };
+            planned.local.unwrap()
+        };
+        let removed = run(repo::Change::Remove {
+            path: "/docs/c.txt".into(),
+            recursive: false,
+        });
+        assert!(
+            removed.contains("was kept") && removed.contains("link"),
+            "{removed}"
+        );
+        assert_eq!(std::fs::read(outside.join("c.txt")).unwrap(), b"c");
+        let moved = run(repo::Change::Move {
+            from: "/a.txt".into(),
+            to: "/docs/a.txt".into(),
+            overwrite: false,
+        });
+        assert!(
+            moved.contains("was kept") && moved.contains("link"),
+            "{moved}"
+        );
+        assert!(mirror.join("a.txt").is_file() && !outside.join("a.txt").exists());
+    }
+
+    #[test]
+    fn a_remove_keeps_a_file_that_leaves_the_mirror_by_dot_dot() {
+        let root_guard = tempfile::tempdir().unwrap();
+        let root = root_guard.path().to_path_buf();
+        let solution = change_solution(&root);
+        std::fs::create_dir_all(root.join("filerepository/R")).unwrap();
+        std::fs::write(root.join("filerepository/keep.txt"), b"k").unwrap();
+        let server = repo::tests::Live::with(&[("/../keep.txt", b"k")], &["/"]);
+        let RepoOutcome::Changed { planned, .. } = execute(
+            &solution,
+            &change_request(
+                repo::Change::Remove {
+                    path: "/../keep.txt".into(),
+                    recursive: false,
+                },
+                Mode::Apply,
+            ),
+            |_| Lent(&server),
+            &mut Notices::default(),
+        )
+        .unwrap() else {
+            panic!("a change")
+        };
+        assert!(planned.local.unwrap().contains("was kept"));
+        assert!(root.join("filerepository/keep.txt").is_file());
+    }
+
+    #[test]
+    fn get_without_force_does_not_replace_a_file_that_appears_during_the_download() {
+        struct Racing(PathBuf);
+        impl repo::Remote for Racing {
+            fn service(&self, _: &str, _: &str, _: &Value) -> Result<Option<Value>, ServerError> {
+                unreachable!()
+            }
+            fn download(&self, _: &str, _: &str) -> Result<Vec<u8>, ServerError> {
+                std::fs::write(&self.0, b"mine").unwrap();
+                Ok(b"new".to_vec())
+            }
+            fn repositories(&self) -> Result<Vec<String>, ServerError> {
+                unreachable!()
+            }
+        }
+        let root_guard = tempfile::tempdir().unwrap();
+        let root = root_guard.path().to_path_buf();
+        let solution = change_solution(&root);
+        let out = root.join("download.bin");
+        let error = execute(
+            &solution,
+            &RepoRequest {
+                action: RepoAction::Get {
+                    repository: "R".to_string(),
+                    path: "/x".to_string(),
+                    out: Some(out.clone()),
+                    force: false,
+                },
+                profile: "default".to_string(),
+            },
+            |_| Racing(out.clone()),
+            &mut Notices::default(),
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), ErrorCode::AlreadyExists);
+        assert_eq!(std::fs::read(&out).unwrap(), b"mine");
     }
 
     /// Has no files, so every path is absent and every change succeeds.

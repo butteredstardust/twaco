@@ -115,7 +115,21 @@ where
                     why,
                 })?;
             }
-            workspace::write_entity(out, &exported.xml).map_err(ExportCommandError::Write)?;
+            if *force {
+                workspace::write_entity(out, &exported.xml).map_err(ExportCommandError::Write)?;
+            } else {
+                // The file may have appeared during the export: create-only never replaces it.
+                workspace::atomic_create(out, &exported.xml).map_err(|why| {
+                    if why.kind() == std::io::ErrorKind::AlreadyExists {
+                        ExportCommandError::Exists(out.clone())
+                    } else {
+                        ExportCommandError::Write(workspace::WorkspaceError::Io {
+                            path: out.clone(),
+                            why: why.to_string(),
+                        })
+                    }
+                })?;
+            }
             Ok(ExportOutcome::Xml {
                 out: out.clone(),
                 exported,
@@ -259,6 +273,46 @@ mod tests {
             *fake.calls.lock().unwrap(),
             ["ExportSourceControlledEntities"]
         );
+    }
+
+    #[test]
+    fn xml_without_force_does_not_replace_a_file_that_appears_during_the_export() {
+        struct Racing(std::path::PathBuf);
+        impl export::Remote for Racing {
+            fn export_xml(
+                &self,
+                _: Option<&str>,
+                _: Option<&str>,
+                _: Option<&str>,
+            ) -> Result<Vec<u8>, ServerError> {
+                std::fs::write(&self.0, b"mine").unwrap();
+                Ok(b"<Entities/>".to_vec())
+            }
+            fn source_control(&self, _: &str, _: &Value) -> Result<Option<Value>, ServerError> {
+                unreachable!()
+            }
+        }
+        let (_dir, root, solution) = setup();
+        let out = root.join("out.xml");
+        let error = execute(
+            &solution,
+            &ExportRequest {
+                action: ExportAction::Xml {
+                    what: export::What::Project {
+                        project: "P".to_string(),
+                    },
+                    out: out.clone(),
+                    force: false,
+                },
+                profile: "default".to_string(),
+            },
+            |_| Racing(out.clone()),
+            &mut Notices::default(),
+            &crate::core::progress::NONE,
+        )
+        .unwrap_err();
+        assert_eq!(error.code(), ErrorCode::AlreadyExists);
+        assert_eq!(std::fs::read(&out).unwrap(), b"mine");
     }
 
     #[test]

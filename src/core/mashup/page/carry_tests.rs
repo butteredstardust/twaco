@@ -68,7 +68,7 @@ fn a_derived_spec_carries_the_stylesheet_and_stored_styles_into_a_fresh_copy() {
     let out = solution.root.join("specs");
     std::fs::create_dir_all(&out).unwrap();
     let spec_path = out.join("look.yaml");
-    let derived = extraction::export(&solution, &name, Some(&spec_path)).unwrap();
+    let derived = extraction::export(&solution, &name, Some(&spec_path), false).unwrap();
     assert!(derived.spec.contains("css: page.css"), "{}", derived.spec);
     assert!(derived.spec.contains("styles:"), "{}", derived.spec);
     assert!(
@@ -185,7 +185,7 @@ fn a_spec_returned_without_a_file_does_not_reference_page_css() {
     let (_dir, solution) = element_solution();
     let name = styled(&solution);
     // `mashup spec --json` without --out (and the MCP tool) write no file beside the spec.
-    let derived = extraction::export(&solution, &name, None).unwrap();
+    let derived = extraction::export(&solution, &name, None, false).unwrap();
     assert!(!derived.spec.contains("css:"), "{}", derived.spec);
     assert!(derived.css.is_some());
     assert!(

@@ -3022,7 +3022,8 @@ Specs use `component: {use: section_card, id: inputs, title: Inputs}`; commands 
 `twaco mashup recipe component Acme.Page_MU section_card center --set id=inputs --set title=Inputs`.
 Recipes plan by default. MCP exposes `components` and the same `mashup_recipe` path.
 
-`twaco mashup spec Acme.Page_MU --out adopted.page.yaml` writes a page spec offline. A mashup
+`twaco mashup spec Acme.Page_MU --out adopted.page.yaml` writes a page spec offline. It refuses
+to replace the spec or the `page.css` beside it; `--force` replaces both. A mashup
 built from a spec returns its own `page.yaml` while it still matches its baseline, and with the
 hand-edited widgets named when it does not. Any other mashup gets a readable YAML spec of
 elements (rows and columns with sizes, grids with columns, charts, buttons, filter and side

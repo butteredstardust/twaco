@@ -379,9 +379,62 @@ fn new_name_overrides_the_spec_and_export_creates_missing_parent() {
         std::fs::read_to_string(solution.src_root().join("Acme.Copy_MU/page.yaml")).unwrap();
     assert!(stored.contains("Acme.Copy_MU") && !stored.contains("Acme.Source_MU"));
     let out = solution.root.join("missing/nested/page.yaml");
-    extract::export(&solution, "Acme.Copy_MU", Some(&out)).unwrap();
+    extract::export(&solution, "Acme.Copy_MU", Some(&out), false).unwrap();
     assert!(out.is_file());
     assert!(out.parent().unwrap().join("page.css").is_file());
+}
+
+#[test]
+fn export_refuses_to_replace_either_output_without_force() {
+    let (_dir, solution) = element_solution();
+    let source = solution.root.join("source.yaml");
+    std::fs::write(solution.root.join("source.css"), ".acme { color: red; }\n").unwrap();
+    std::fs::write(
+        &source,
+        "version: 1\nrules: v1\npage:\n  name: Acme.Source_MU\n  template: blank\n  css: source.css\n",
+    )
+    .unwrap();
+    let mut plan = build::plan(&solution, "Acme.Copy_MU", None, Some(&source)).unwrap();
+    let guard = lock::acquire(&solution.root, "page test", &[]).unwrap();
+    plan.apply(&solution, &guard).unwrap();
+    drop(guard);
+    let out = solution.root.join("spec/page.yaml");
+    let css = solution.root.join("spec/page.css");
+    // Only the stylesheet exists: the spec must not be written either.
+    std::fs::create_dir_all(out.parent().unwrap()).unwrap();
+    std::fs::write(&css, "mine-css").unwrap();
+    let error = extract::export(&solution, "Acme.Copy_MU", Some(&out), false).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            crate::core::mashup::authoring::AuthoringError::Exists(_)
+        ),
+        "{error}"
+    );
+    assert!(!out.exists());
+    assert_eq!(std::fs::read(&css).unwrap(), b"mine-css");
+    // Only the spec exists: the stylesheet must not be written either.
+    std::fs::remove_file(&css).unwrap();
+    std::fs::write(&out, "mine-spec").unwrap();
+    let error = extract::export(&solution, "Acme.Copy_MU", Some(&out), false).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            crate::core::mashup::authoring::AuthoringError::Exists(_)
+        ),
+        "{error}"
+    );
+    assert!(!css.exists());
+    assert_eq!(std::fs::read(&out).unwrap(), b"mine-spec");
+    // Both exist: both stay.
+    std::fs::write(&css, "mine-css").unwrap();
+    assert!(extract::export(&solution, "Acme.Copy_MU", Some(&out), false).is_err());
+    assert_eq!(std::fs::read(&css).unwrap(), b"mine-css");
+    assert_eq!(std::fs::read(&out).unwrap(), b"mine-spec");
+    // With force both are replaced.
+    extract::export(&solution, "Acme.Copy_MU", Some(&out), true).unwrap();
+    assert_ne!(std::fs::read(&out).unwrap(), b"mine-spec");
+    assert!(std::fs::read_to_string(&css).unwrap().contains(".acme"));
 }
 
 #[test]

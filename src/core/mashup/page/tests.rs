@@ -4124,7 +4124,8 @@ fn spec_output_locks_before_reading_and_writes_nothing_when_held() {
     let (dir, solution) = solution();
     let output = dir.path().join("derived.yaml");
     let guard = lock::acquire_for(&solution, "other writer").unwrap();
-    let error = super::extract::export(&solution, "Acme.Missing_MU", Some(&output)).unwrap_err();
+    let error =
+        super::extract::export(&solution, "Acme.Missing_MU", Some(&output), false).unwrap_err();
     assert!(
         error.to_string().contains("another twaco command"),
         "{error}"

@@ -788,23 +788,7 @@ pub fn write_entity(path: &Path, bytes: &[u8]) -> Result<(), WorkspaceError> {
 pub(crate) fn atomic_replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     #[cfg(test)]
     crate::xml_oracle::check_write(path, bytes);
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let temporary = parent.join(format!(
-        ".{}.{}-{nanos}-{}.twaco-tmp",
-        path.file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-        std::process::id(),
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-    ));
+    let (parent, temporary) = temporary_beside(path);
     let result = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -848,6 +832,55 @@ pub(crate) fn rename_over(from: &Path, to: &Path) -> std::io::Result<()> {
             result => return result,
         }
     }
+}
+
+/// The directory of `path` and an unpredictable hidden temporary name inside it.
+fn temporary_beside(path: &Path) -> (&Path, std::path::PathBuf) {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let temporary = parent.join(format!(
+        ".{}.{}-{nanos}-{}.twaco-tmp",
+        path.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+    ));
+    (parent, temporary)
+}
+
+/// Create a file that must not exist, in one step: the way twaco writes an output without
+/// `--force`.
+///
+/// A check before the write is not enough, because a file can appear before the rename. The bytes
+/// go to a synced temporary as in `atomic_replace`. A hard link then publishes it. The link fails
+/// with `AlreadyExists` when anything (a file, a link) holds the name, so an existing file is never
+/// replaced. The temporary is removed whatever happens. A filesystem without hard links returns
+/// its own error and writes nothing.
+pub(crate) fn atomic_create(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    #[cfg(test)]
+    crate::xml_oracle::check_write(path, bytes);
+    let (parent, temporary) = temporary_beside(path);
+    let result = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .and_then(|mut file| {
+            std::io::Write::write_all(&mut file, bytes).and_then(|()| file.sync_all())
+        })
+        .and_then(|()| std::fs::hard_link(&temporary, path));
+    let _ = std::fs::remove_file(&temporary);
+    if result.is_ok() {
+        sync_directory(parent);
+    }
+    result
 }
 
 /// Make a rename in `directory` durable. On Unix the new name is only on disk once the directory
@@ -1039,6 +1072,25 @@ mod tests {
                 0o750
             );
         }
+    }
+
+    #[test]
+    fn atomic_create_writes_a_new_file_and_never_replaces_an_existing_one() {
+        let dir_guard = tempfile::tempdir().unwrap();
+        let dir = dir_guard.path();
+        let target = dir.join("new.txt");
+        atomic_create(&target, b"one").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"one");
+        assert_eq!(hidden_temporaries(dir), 0);
+        let error = atomic_create(&target, b"two").unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&target).unwrap(), b"one");
+        assert_eq!(hidden_temporaries(dir), 0);
+        // A directory at the name is refused too.
+        std::fs::create_dir(dir.join("folder")).unwrap();
+        assert!(atomic_create(&dir.join("folder"), b"x").is_err());
+        assert!(dir.join("folder").is_dir());
+        assert_eq!(hidden_temporaries(dir), 0);
     }
 
     fn file(name: &str, project: &str, path: &str) -> EntityFile {
