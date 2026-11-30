@@ -228,6 +228,15 @@ pub fn plan(
 /// Write the planned file: the old one is saved to `<file>.twaco-backup-<stamp>` first (a counter
 /// follows the stamp when that name is taken), and the new one goes in by an atomic rename. Returns the backup's path, if there was a file to back up.
 pub fn apply(plan: &Plan) -> Result<Option<PathBuf>, String> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default();
+    apply_at(plan, stamp)
+}
+
+/// `apply` with the backup's timestamp (seconds) given by the caller.
+fn apply_at(plan: &Plan, stamp: u64) -> Result<Option<PathBuf>, String> {
     let (Some(file), Some(after)) = (&plan.file, &plan.after) else {
         return Ok(None);
     };
@@ -248,10 +257,6 @@ pub fn apply(plan: &Plan) -> Result<Option<PathBuf>, String> {
         .ok_or_else(|| format!("{} has no folder", file.display()))?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let backup = if file.exists() {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or_default();
         let name = file
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -259,6 +264,8 @@ pub fn apply(plan: &Plan) -> Result<Option<PathBuf>, String> {
         // The backup is created, never replaced: a taken name (a backup from the same second, a
         // link) gets a counter suffix, and the next name is tried.
         let old = now.as_deref().unwrap_or_default().as_bytes();
+        // The backup has the permissions of the config: it can hold credentials.
+        let permissions = std::fs::metadata(file).map(|m| m.permissions()).ok();
         let mut attempt = 0u32;
         let backup = loop {
             let candidate = if attempt == 0 {
@@ -266,7 +273,11 @@ pub fn apply(plan: &Plan) -> Result<Option<PathBuf>, String> {
             } else {
                 dir.join(format!("{name}.twaco-backup-{stamp}-{attempt}"))
             };
-            match super::workspace::atomic_create(&candidate, old) {
+            match super::workspace::atomic_create_with_permissions(
+                &candidate,
+                old,
+                permissions.clone(),
+            ) {
                 Ok(()) => break candidate,
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 1000 => {
                     attempt += 1;
@@ -528,6 +539,9 @@ mod tests {
         assert!(!missing.exists());
     }
 
+    /// A fixed timestamp, so both backups collide on the same name.
+    const STAMP: u64 = 1_700_000_000;
+
     /// Two changes in one second each keep the file they replaced.
     #[test]
     fn two_backups_in_the_same_second_both_survive() {
@@ -537,15 +551,38 @@ mod tests {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         let first = "model = \"one\"\n";
         std::fs::write(&file, first).unwrap();
-        let first_backup = apply(&plan_codex(&home, &project)).unwrap().unwrap();
+        let first_backup = apply_at(&plan_codex(&home, &project), STAMP)
+            .unwrap()
+            .unwrap();
         let second = std::fs::read_to_string(&file).unwrap();
         // Another client edit, so the next plan changes the file again.
         let edited = second.replace("[mcp_servers.twaco]", "[mcp_servers.other]");
         std::fs::write(&file, &edited).unwrap();
-        let second_backup = apply(&plan_codex(&home, &project)).unwrap().unwrap();
+        let second_backup = apply_at(&plan_codex(&home, &project), STAMP)
+            .unwrap()
+            .unwrap();
         assert_ne!(first_backup, second_backup);
         assert_eq!(std::fs::read_to_string(&first_backup).unwrap(), first);
         assert_eq!(std::fs::read_to_string(&second_backup).unwrap(), edited);
+    }
+
+    /// The backup of a config has the config's mode, not the umask default. The 0640 case fails
+    /// under any usual umask when the mode is not copied.
+    #[cfg(unix)]
+    #[test]
+    fn a_backup_has_the_permissions_of_its_config() {
+        use std::os::unix::fs::PermissionsExt;
+        for mode in [0o600, 0o640] {
+            let dir = tempfile::tempdir().unwrap();
+            let (project, home) = (dir.path().join("p"), dir.path().join("h"));
+            let file = home.join(".codex/config.toml");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "model = \"x\"\n").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+            let backup = apply(&plan_codex(&home, &project)).unwrap().unwrap();
+            let got = std::fs::metadata(&backup).unwrap().permissions().mode() & 0o777;
+            assert_eq!(got, mode, "backup mode of a {mode:o} config");
+        }
     }
 
     /// A link at the backup name is not followed.

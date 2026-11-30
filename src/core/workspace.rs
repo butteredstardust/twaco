@@ -888,15 +888,36 @@ fn temporary_beside(path: &Path) -> (&Path, std::path::PathBuf) {
 /// replaced. The temporary is removed whatever happens. A filesystem without hard links returns
 /// its own error and writes nothing.
 pub(crate) fn atomic_create(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    atomic_create_with_permissions(path, bytes, None)
+}
+
+/// `atomic_create`, and the created file gets `permissions` when given.
+///
+/// WARNING: With `Some`, on Unix the temporary is created with mode 0600 before it holds any
+/// byte. It takes `permissions` after the write and before publication. A secret never sits in a
+/// file that others can read. With `None`, the file gets the default permissions.
+pub(crate) fn atomic_create_with_permissions(
+    path: &Path,
+    bytes: &[u8],
+    permissions: Option<std::fs::Permissions>,
+) -> std::io::Result<()> {
     #[cfg(test)]
     crate::xml_oracle::check_write(path, bytes);
     let (parent, temporary) = temporary_beside(path);
-    let result = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if permissions.is_some() {
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    }
+    let result = options
         .open(&temporary)
         .and_then(|mut file| {
             std::io::Write::write_all(&mut file, bytes).and_then(|()| file.sync_all())
+        })
+        .and_then(|()| match permissions {
+            Some(permissions) => std::fs::set_permissions(&temporary, permissions),
+            None => Ok(()),
         })
         .and_then(|()| std::fs::hard_link(&temporary, path));
     let _ = std::fs::remove_file(&temporary);

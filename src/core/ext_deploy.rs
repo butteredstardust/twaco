@@ -307,7 +307,7 @@ where
     deployed.applied = imported.applied;
     deployed.queued = imported.queued;
     if imported.applied && !imported.queued {
-        let shown = extensions::show(&remote, &package).map_err(|e| e.to_string())?;
+        let shown = extensions::show(&remote, &package).map_err(|e| format!("{e}{}", touched()))?;
         let listed: Vec<&str> = shown
             .extensions
             .iter()
@@ -485,6 +485,8 @@ mod tests {
         uploads: RefCell<Vec<bool>>,
         /// Files the install writes, as a package manager does during a run.
         touch: Vec<(PathBuf, &'static str)>,
+        /// The package details call fails.
+        show_fails: bool,
     }
 
     impl Remote for &Fake {
@@ -496,6 +498,13 @@ mod tests {
                     .iter()
                     .map(|(n, v)| json!({ "name": n, "packageVersion": v }))
                     .collect(),
+                "GetExtensionPackageDetails" if self.show_fails => {
+                    return Err(ServerError::Transport {
+                        method: crate::core::server::Method::Get,
+                        url: "http://example.invalid/".to_string(),
+                        why: "details unavailable".to_string(),
+                    })
+                }
                 "GetExtensionPackageDetails" => {
                     self.listed.iter().map(|n| json!({ "name": n })).collect()
                 }
@@ -548,6 +557,7 @@ mod tests {
             fail: None,
             uploads: RefCell::new(Vec::new()),
             touch: Vec::new(),
+            show_fails: false,
         }
     }
 
@@ -778,6 +788,23 @@ mod tests {
         assert!(
             package.contains("\"1.0.0\""),
             "the version is put back: {package}"
+        );
+    }
+
+    #[test]
+    fn a_failed_show_after_install_names_the_lock_files() {
+        let (_guard, solution, extension) = npm_setup();
+        let created = extension.join("yarn.lock");
+        let mut server = fake(&[("Acme", "1.0.0")], &[]);
+        server.show_fails = true;
+        server.touch = vec![(created.clone(), "new")];
+        let error = run(&solution, &server, &request(Some(Bump::Patch), true)).unwrap_err();
+        assert!(error.contains("details unavailable"), "{error}");
+        assert!(error.contains("created yarn.lock"), "{error}");
+        let package = std::fs::read_to_string(extension.join("package.json")).unwrap();
+        assert!(
+            package.contains("\"1.0.1\""),
+            "installed version stays: {package}"
         );
     }
 
