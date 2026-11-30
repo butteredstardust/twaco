@@ -1387,7 +1387,7 @@ fn make_xml(
         Kind::Thing | Kind::Timer | Kind::Scheduler => {
             let (template, builtin_package) = match request.kind { Kind::Timer => ("Timer", "TimerThing"), Kind::Scheduler => ("Scheduler", "SchedulerThing"), _ => (request.template.as_deref().unwrap_or("GenericThing"), "ConfiguredThing") };
             let package = if request.kind == Kind::Thing {
-                template_package(solution, template, &mut BTreeSet::new()).or_else(|| (template == "GenericThing").then(|| "ConfiguredThing".into()))
+                template_package(solution, template).or_else(|| (template == "GenericThing").then(|| "ConfiguredThing".into()))
             } else { Some(builtin_package.into()) };
             let package_attribute = package.map(|p| escape(&p).map(|p| format!("         effectiveThingPackage=\"{p}\"\n"))).transpose()?.unwrap_or_default();
             let setting = match request.kind { Kind::Timer => scheduler_settings(Kind::Timer, !request.disabled, request.run_as.as_deref().unwrap_or(""), &crate::core::number::java_text("NUMBER", &duration.unwrap().to_string()).expect("duration is a finite number")), Kind::Scheduler => scheduler_settings(Kind::Scheduler, !request.disabled, request.run_as.as_deref().unwrap_or(""), cron.unwrap()), _ => template_tables(solution, template)?.unwrap_or_else(|| "            <ConfigurationTables></ConfigurationTables>".into()) };
@@ -1403,16 +1403,22 @@ fn make_xml(
     })
 }
 
-fn template_package(
-    solution: &Solution,
-    template: &str,
-    seen: &mut BTreeSet<String>,
-) -> Option<String> {
-    if !seen.insert(template.into()) {
-        return None;
+/// Find the Thing package of a template. Discover the repository once, then follow the
+/// `baseThingTemplate` chain in a loop. A cycle in the chain returns `None`.
+fn template_package(solution: &Solution, template: &str) -> Option<String> {
+    let mut files = std::collections::BTreeMap::new();
+    for file in workspace::entities(solution) {
+        if file.info.collection == "ThingTemplates" {
+            files.entry(file.info.name).or_insert(file.path);
+        }
     }
-    if let Some(file) = entity_file(solution, "ThingTemplates", template) {
-        let bytes = std::fs::read(file.path).ok()?;
+    let mut seen = BTreeSet::new();
+    let mut template = template.to_string();
+    while let Some(path) = files.get(&template) {
+        if !seen.insert(template.clone()) {
+            return None;
+        }
+        let bytes = std::fs::read(path).ok()?;
         let tokens = scan::scan(&bytes).ok()?;
         let token = tokens.tokens.iter().find(|token| {
             matches!(token.kind, scan::Kind::Start | scan::Kind::Empty)
@@ -1433,8 +1439,9 @@ fn template_package(
                 return Some(value);
             }
         }
-        return template_package(solution, &attr("baseThingTemplate")?, seen);
+        template = attr("baseThingTemplate")?;
     }
+    let template = template.as_str();
     types::cached_platform(solution)
         .and_then(|p| {
             p.templates
@@ -3472,11 +3479,11 @@ mod tests {
             .contains("twaco deploy"));
         std::fs::remove_file(solution.root.join("app/ThingTemplates/Acme.Template.xml")).unwrap();
         assert_eq!(
-            template_package(&solution, "Acme.Template", &mut BTreeSet::new()).as_deref(),
+            template_package(&solution, "Acme.Template").as_deref(),
             Some("Acme.CachedPackage")
         );
         std::fs::remove_file(solution.root.join(".twaco/platform.json")).unwrap();
-        assert!(template_package(&solution, "Acme.Template", &mut BTreeSet::new()).is_none());
+        assert!(template_package(&solution, "Acme.Template").is_none());
         std::fs::write(solution.root.join("app/ThingTemplates/Acme.Template.xml"),r#"<Entities><ThingTemplates><ThingTemplate name="Acme.Template" projectName="Acme.Orders"/></ThingTemplates></Entities>"#).unwrap();
         let unknown = plan(&solution, &request).unwrap();
         assert!(!String::from_utf8(unknown.entity)
@@ -3484,9 +3491,49 @@ mod tests {
             .contains("effectiveThingPackage"));
         std::fs::write(solution.root.join("app/ThingTemplates/Acme.Template.xml"),r#"<Entities><ThingTemplates><ThingTemplate name="Acme.Template" projectName="Acme.Orders" effectiveThingPackage="Acme.Effective"/></ThingTemplates></Entities>"#).unwrap();
         assert_eq!(
-            template_package(&solution, "Acme.Template", &mut BTreeSet::new()).as_deref(),
+            template_package(&solution, "Acme.Template").as_deref(),
             Some("Acme.Effective")
         );
+    }
+
+    fn write_template(solution: &Solution, name: &str, attributes: &str) {
+        std::fs::write(
+            solution
+                .root
+                .join(format!("app/ThingTemplates/{name}.xml")),
+            format!(
+                "<Entities><ThingTemplates><ThingTemplate name=\"{name}\" projectName=\"Acme.Orders\" {attributes}/></ThingTemplates></Entities>"
+            ),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn template_package_follows_a_long_chain_without_recursion() {
+        let (_dir, solution) = fixture();
+        let length = 2000;
+        for index in 0..length {
+            let attributes = if index + 1 == length {
+                "thingPackage=\"Acme.Deep\"".to_string()
+            } else {
+                format!("baseThingTemplate=\"T{}\"", index + 1)
+            };
+            write_template(&solution, &format!("T{index}"), &attributes);
+        }
+        let started = std::time::Instant::now();
+        assert_eq!(
+            template_package(&solution, "T0").as_deref(),
+            Some("Acme.Deep")
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+    }
+
+    #[test]
+    fn template_package_stops_on_a_template_cycle() {
+        let (_dir, solution) = fixture();
+        write_template(&solution, "A", "baseThingTemplate=\"B\"");
+        write_template(&solution, "B", "baseThingTemplate=\"A\"");
+        assert!(template_package(&solution, "A").is_none());
     }
 
     #[test]

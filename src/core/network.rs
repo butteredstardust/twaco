@@ -774,6 +774,44 @@ pub fn list(solution: &Solution) -> Listing {
             });
         }
     }
+    // Discovery drops a document that holds no entity (an empty file, a Network without a name).
+    // Report every other file under a project's `Networks` folder, so it does not vanish.
+    let known: std::collections::BTreeSet<std::path::PathBuf> = discovery
+        .entities
+        .iter()
+        .map(|entry| entry.path.clone())
+        .chain(
+            listing
+                .failures
+                .iter()
+                .map(|failure| std::path::PathBuf::from(&failure.path)),
+        )
+        .collect();
+    let mut candidates = std::collections::BTreeSet::new();
+    for project in &solution.projects {
+        if !project.collections.is_empty() && !project.collections.iter().any(|c| c == "Networks") {
+            continue;
+        }
+        let mut paths = Vec::new();
+        // Folder read errors are already in `discovery.unreadable`.
+        workspace::collect_xml(
+            &solution.project_root(project).join("Networks"),
+            &mut paths,
+            &mut Vec::new(),
+        );
+        candidates.extend(paths);
+    }
+    for path in candidates.difference(&known) {
+        let reason = match std::fs::read(path) {
+            Ok(bytes) if bytes.iter().all(u8::is_ascii_whitespace) => "empty file".to_string(),
+            Ok(_) => "not a Network export: the file holds no named Network".to_string(),
+            Err(error) => error.to_string(),
+        };
+        listing.failures.push(Failure {
+            path: path.display().to_string(),
+            reason,
+        });
+    }
     for entry in discovery
         .entities
         .into_iter()
@@ -1341,6 +1379,72 @@ mod tests {
         assert_eq!(listing.failures.len(), 1, "{listing:?}");
         assert!(listing.failures[0].path.ends_with("P.Cut.xml"));
         assert!(!listing.failures[0].reason.is_empty());
+    }
+
+    #[test]
+    fn list_reports_files_under_networks_that_hold_no_named_network() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("Networks/Sub")).unwrap();
+        std::fs::create_dir_all(root.join("Things")).unwrap();
+        std::fs::write(root.join("twaco.toml"), "[[project]]\nname = \"P\"\n").unwrap();
+        std::fs::write(root.join("Networks/Empty.xml"), "").unwrap();
+        std::fs::write(
+            root.join("Networks/Sub/NoName.xml"),
+            "<Entities><Networks><Network/></Networks></Entities>",
+        )
+        .unwrap();
+        // A file outside a Networks folder is not a Network candidate.
+        std::fs::write(root.join("Things/Empty.xml"), "").unwrap();
+        let solution = Solution::load(&root.join("twaco.toml")).unwrap();
+        let listing = list(&solution);
+        assert!(listing.rows.is_empty(), "{listing:?}");
+        assert_eq!(listing.failures.len(), 2, "{listing:?}");
+        let empty = listing
+            .failures
+            .iter()
+            .find(|failure| failure.path.ends_with("Empty.xml"))
+            .unwrap();
+        assert_eq!(empty.reason, "empty file");
+        let nameless = listing
+            .failures
+            .iter()
+            .find(|failure| failure.path.ends_with("NoName.xml"))
+            .unwrap();
+        assert!(
+            nameless.reason.contains("no named Network"),
+            "{}",
+            nameless.reason
+        );
+    }
+
+    #[test]
+    fn converging_paths_into_one_cycle_are_reported_once() {
+        let connection = |from: &str, to: &str| Connection {
+            connection_type: "Contains".into(),
+            from: from.into(),
+            to: to.into(),
+            span: Span::new(0, 0),
+        };
+        // Two roots each reach the cycle C1 -> C2 -> C1, one directly and one through a middle node.
+        let network = Network {
+            connections: vec![
+                connection("", "R1"),
+                connection("", "R2"),
+                connection("R1", "C1"),
+                connection("R2", "M"),
+                connection("M", "C1"),
+                connection("C1", "C2"),
+                connection("C2", "C1"),
+            ],
+            ..chain(1, false)
+        };
+        let cycles: Vec<_> = forest(&network)
+            .problems
+            .into_iter()
+            .filter(|problem| matches!(problem, Problem::Cycle { .. }))
+            .collect();
+        assert_eq!(cycles.len(), 1, "{cycles:?}");
     }
 
     #[test]

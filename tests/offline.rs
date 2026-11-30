@@ -3385,4 +3385,8 @@ fn network_list_warns_about_an_unreadable_network_and_still_lists_the_rest() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("could not read"), "{stderr}");
     assert!(stderr.contains("P.Bad.xml"), "{stderr}");
+    assert!(
+        stderr.contains("Connection has no to attribute"),
+        "{stderr}"
+    );
 }
