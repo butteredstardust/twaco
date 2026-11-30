@@ -197,6 +197,7 @@ pub(crate) fn entity_new_tool(
         agent_description: arguments.agent_description.as_ref().cloned(),
         display_name: arguments.display_name.as_ref().cloned(),
         theme_content: None,
+        media_encoded: None,
     };
     let dry_run = arguments.dry_run;
     let request = commands::entity_new::Request {

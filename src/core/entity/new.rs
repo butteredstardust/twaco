@@ -287,6 +287,8 @@ pub struct NewRequest {
     pub agent_description: Option<String>,
     pub display_name: Option<String>,
     pub(crate) theme_content: Option<String>,
+    /// Base64 media content read once during planning, so rendering never touches the file.
+    pub(crate) media_encoded: Option<String>,
 }
 
 impl NewRequest {
@@ -358,6 +360,7 @@ impl NewRequest {
             agent_description: None,
             display_name: None,
             theme_content: None,
+            media_encoded: None,
         }
     }
 }
@@ -754,13 +757,18 @@ fn data_thing(
     Ok(format!("{}        <Thing\n         aspect.isSystemObject=\"false\"\n         description=\"{}\"\n         documentationContent=\"\"\n         effectiveThingPackage=\"{}Thing\"\n         enabled=\"true\"\n         homeMashup=\"\"\n         identifier=\"\"\n         inheritedValueStream=\"\"\n         name=\"{}\"\n         projectName=\"{project}\"\n         published=\"false\"\n         tags=\"\"\n         thingTemplate=\"{template}\"\n         valueStream=\"\">\n{}\n{settings}\n{}\n            <PropertyBindings></PropertyBindings>\n            <RemotePropertyBindings></RemotePropertyBindings>\n            <RemoteServiceBindings></RemoteServiceBindings>\n            <RemoteEventBindings></RemoteEventBindings>\n            <AlertConfigurations></AlertConfigurations>\n            <ImplementedShapes></ImplementedShapes>\n            <ThingProperties></ThingProperties>\n        </Thing>\n{}", header("Things"), escape(&request.description)?, template, escape(&request.name)?, common_tail(&[])?.strip_suffix("\n            <ConfigurationTables></ConfigurationTables>").unwrap(), local_shape(None)?, footer("Things")))
 }
 
-fn media_xml(request: &NewRequest, project: &str) -> Result<String, IllegalXmlChar> {
+fn media_xml(
+    request: &NewRequest,
+    project: &str,
+    media_encoded: &str,
+) -> Result<String, IllegalXmlChar> {
     let tables = "            <ConfigurationTables>\n                <ConfigurationTable dataShapeName=\"\" description=\"Use Existing Flow Configuration\" isMultiRow=\"false\" name=\"UseExistingFlowConfiguration\" ordinal=\"0\"><DataShape><FieldDefinitions><FieldDefinition aspect.friendlyName=\"Connector Name\" baseType=\"STRING\" description=\"Connector Name\" name=\"connectorName\" ordinal=\"0\"></FieldDefinition><FieldDefinition aspect.friendlyName=\"Ignore SSL Errors\" baseType=\"BOOLEAN\" description=\"Ignore SSL errors\" name=\"ignoreSSLErrors\" ordinal=\"1\"></FieldDefinition></FieldDefinitions></DataShape><Rows><Row><connectorName></connectorName><ignoreSSLErrors>false</ignoreSSLErrors></Row></Rows></ConfigurationTable>\n                <ConfigurationTable dataShapeName=\"\" description=\"Content Source Connection information\" isMultiRow=\"false\" name=\"ContentSourceConnectionInformation\" ordinal=\"1\"><DataShape><FieldDefinitions><FieldDefinition aspect.defaultValue=\"none\" aspect.friendlyName=\"AuthenticationType\" aspect.selectOptions=\"none:none|basic:basic|SSO:SSO|OAuthM2M:OAuthM2M|SessionUser:SessionUser\" baseType=\"STRING\" description=\"Authentication type\" name=\"authenticationType\" ordinal=\"4\"></FieldDefinition><FieldDefinition aspect.friendlyName=\"AuthorizationServerID\" baseType=\"STRING\" description=\"Authorization Server ID\" name=\"authorizationServerId\" ordinal=\"7\"></FieldDefinition><FieldDefinition aspect.friendlyName=\"Dynamic Content\" baseType=\"BOOLEAN\" description=\"Display dynamic content from external URL\" name=\"dynamicContent\" ordinal=\"0\"></FieldDefinition><FieldDefinition aspect.friendlyName=\"Headers To Forward on POSTs\" baseType=\"STRING\" description=\"Headers to forward on dynamic content using POST\" name=\"HeadersToForward\" ordinal=\"9\"></FieldDefinition><FieldDefinition aspect.friendlyName=\"Ignore SSL Errors\" baseType=\"BOOLEAN\" description=\"Ignore SSL errors\" name=\"ignoreSSLErrors\" ordinal=\"2\"></FieldDefinition><FieldDefinition aspect.friendlyName=\"DoNotCache-CacheControl-ResponseHeader\" baseType=\"BOOLEAN\" description=\"enable No-Cache Header to initiate a clean load dynamic content\" name=\"noCacheHeaderCheckbox\" ordinal=\"10\"></FieldDefinition><FieldDefinition aspect.friendlyName=\"AuthPassword\" baseType=\"PASSWORD\" description=\"Password for basic authentication\" name=\"password\" ordinal=\"6\"></FieldDefinition><FieldDefinition aspect.friendlyName=\"TestConnectionURL\" baseType=\"STRING\" description=\"The URL to test the connection\" name=\"testUrl\" ordinal=\"8\"></FieldDefinition><FieldDefinition aspect.defaultValue=\"60.0\" aspect.friendlyName=\"Timeout\" baseType=\"NUMBER\" description=\"Timeout\" name=\"timeout\" ordinal=\"3\"></FieldDefinition><FieldDefinition aspect.friendlyName=\"URL\" baseType=\"STRING\" description=\"The URL to the content source\" name=\"url\" ordinal=\"1\"></FieldDefinition><FieldDefinition aspect.friendlyName=\"AuthUsername\" baseType=\"STRING\" description=\"Username for basic authentication\" name=\"userId\" ordinal=\"5\"></FieldDefinition></FieldDefinitions></DataShape><Rows><Row><HeadersToForward></HeadersToForward><authenticationType><![CDATA[none]]></authenticationType><authorizationServerId></authorizationServerId><dynamicContent>false</dynamicContent><ignoreSSLErrors>false</ignoreSSLErrors><noCacheHeaderCheckbox>false</noCacheHeaderCheckbox><password></password><testUrl></testUrl><timeout>60.0</timeout><url></url><userId></userId></Row></Rows></ConfigurationTable>\n                <ConfigurationTable dataShapeName=\"\" description=\"List of authorization server scopes\" isMultiRow=\"true\" name=\"AuthorizationServerScopesSettings\" ordinal=\"2\"><DataShape><FieldDefinitions><FieldDefinition baseType=\"STRING\" description=\"A single scope for the authorization server.\" name=\"scope\" ordinal=\"0\"></FieldDefinition></FieldDefinitions></DataShape><Rows></Rows></ConfigurationTable>\n                <ConfigurationTable dataShapeName=\"\" description=\"SSL Connection Configuration\" isMultiRow=\"false\" name=\"SSLConnectionConfiguration\" ordinal=\"3\"><DataShape><FieldDefinitions><FieldDefinition aspect.friendlyName=\"SSLKeyStorePassword\" baseType=\"PASSWORD\" description=\"SSL Keystore Password\" name=\"SSLKeyStorePassword\" ordinal=\"2\"></FieldDefinition><FieldDefinition aspect.friendlyName=\"SSLKeyStorePath\" baseType=\"STRING\" description=\"Absolute path to the client SSL keystore\" name=\"SSLKeyStorePath\" ordinal=\"1\"></FieldDefinition><FieldDefinition aspect.friendlyName=\"SSLTrustStorePassword\" baseType=\"PASSWORD\" description=\"SSL Truststore Password\" name=\"SSLTrustStorePassword\" ordinal=\"4\"></FieldDefinition><FieldDefinition aspect.friendlyName=\"SSLTrustStorePath\" baseType=\"STRING\" description=\"Absolute path to the SSL client truststore\" name=\"SSLTrustStorePath\" ordinal=\"3\"></FieldDefinition></FieldDefinitions></DataShape><Rows><Row><SSLKeyStorePassword></SSLKeyStorePassword><SSLKeyStorePath></SSLKeyStorePath><SSLTrustStorePassword></SSLTrustStorePassword><SSLTrustStorePath></SSLTrustStorePath></Row></Rows></ConfigurationTable>\n                <ConfigurationTable dataShapeName=\"\" description=\"Session User Configuration\" isMultiRow=\"false\" name=\"SessionUserConfigurationTable\" ordinal=\"4\"><DataShape><FieldDefinitions><FieldDefinition aspect.friendlyName=\"SessionUserQueryParameter\" baseType=\"STRING\" description=\"Session User Query Parameter\" name=\"SessionUserQueryParameter\" ordinal=\"1\"></FieldDefinition></FieldDefinitions></DataShape><Rows><Row><SessionUserQueryParameter></SessionUserQueryParameter></Row></Rows></ConfigurationTable>\n            </ConfigurationTables>";
     let common_tail = common_tail(&[])?;
     let common = common_tail
         .strip_suffix("\n            <ConfigurationTables></ConfigurationTables>")
         .unwrap();
-    Ok(format!("{}        <MediaEntity description=\"{}\" documentationContent=\"\" homeMashup=\"\" name=\"{}\" projectName=\"{project}\" tags=\"\">\n{common}\n{tables}\n            <content>{}</content>\n        </MediaEntity>\n{}", header("MediaEntities"), escape(&request.description)?, escape(&request.name)?, cdata(&media_content(request.file.as_ref().expect("validated media")).expect("validated media")), footer("MediaEntities")))
+    let content = cdata(media_encoded);
+    Ok(format!("{}        <MediaEntity description=\"{}\" documentationContent=\"\" homeMashup=\"\" name=\"{}\" projectName=\"{project}\" tags=\"\">\n{common}\n{tables}\n            <content>{content}</content>\n        </MediaEntity>\n{}", header("MediaEntities"), escape(&request.description)?, escape(&request.name)?, footer("MediaEntities")))
 }
 
 fn style_content(request: &NewRequest) -> String {
@@ -1277,7 +1285,7 @@ fn make_xml(
     duration: Option<u64>,
     cron: Option<&str>,
     script: Option<&str>,
-) -> Result<String, IllegalXmlChar> {
+) -> Result<String, NewError> {
     let desc = escape(&request.description)?;
     let name = escape(&request.name)?;
     let common = common_tail(visibility)?;
@@ -1331,7 +1339,13 @@ fn make_xml(
             "ValueStream",
             data_thing_settings("ValueStream", None, &[], &[]),
         )?,
-        Kind::Media => media_xml(request, project)?,
+        Kind::Media => media_xml(
+            request,
+            project,
+            request.media_encoded.as_deref().ok_or_else(|| {
+                NewError::Invalid("media content was not read; plan the media entity again".into())
+            })?,
+        )?,
         Kind::Style => plain_entity(
             "StyleDefinitions",
             "StyleDefinition",
@@ -1628,12 +1642,13 @@ pub(crate) fn plan(solution: &Solution, request: &NewRequest) -> Result<Plan, Ne
     } else if !request.indexes.is_empty() {
         return Err(NewError::Invalid("--index is only for data-table".into()));
     }
+    let mut media_encoded = None;
     if request.kind == Kind::Media {
         let path = request
             .file
             .as_deref()
             .ok_or_else(|| NewError::Invalid("media needs --file".into()))?;
-        media_content(path)?;
+        media_encoded = Some(media_content(path)?);
     }
     if matches!(request.kind, Kind::Style | Kind::State) {
         validate_style(solution, request)?;
@@ -1721,6 +1736,7 @@ pub(crate) fn plan(solution: &Solution, request: &NewRequest) -> Result<Plan, Ne
         _ => None,
     };
     let mut rendered = request.clone();
+    rendered.media_encoded = media_encoded;
     if request.kind == Kind::Theme {
         if let Some(from) = &request.from {
             let source = entity_file(solution, "StyleThemes", from).ok_or_else(|| {
@@ -2400,6 +2416,7 @@ mod tests {
             agent_description: None,
             display_name: None,
             theme_content: None,
+            media_encoded: None,
         }
     }
 
@@ -2627,6 +2644,34 @@ mod tests {
         assert!(std::str::from_utf8(&plans[5].entity)
             .unwrap()
             .contains("<![CDATA[0 0 2 * * ?]]>"));
+    }
+
+    /// Planning reads the media file once. Removing it afterwards cannot panic or change the
+    /// planned content, and a request that skipped planning returns an error.
+    #[test]
+    fn media_is_read_once_and_rendering_never_reads_the_file() {
+        let (_dir, solution) = fixture();
+        let image = solution.root.join("pixel.png");
+        let png = base64::engine::general_purpose::STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNg+A8AAAEBAQBcDQotAAAAAElFTkSuQmCC")
+            .unwrap();
+        std::fs::write(&image, &png).unwrap();
+        let mut media = request(Kind::Media, "Acme.Orders.Pixel_MD");
+        media.file = Some(image.clone());
+        let plan = plan(&solution, &media).unwrap();
+        std::fs::remove_file(&image).unwrap();
+        let xml = String::from_utf8(plan.entity).unwrap();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&png);
+        assert!(
+            xml.contains(&format!("<content><![CDATA[{encoded}]]></content>")),
+            "{xml}"
+        );
+
+        let error = make_xml(&solution, &media, "app", &[], &[], None, None, None).unwrap_err();
+        assert!(
+            error.to_string().contains("plan the media entity again"),
+            "{error}"
+        );
     }
 
     #[test]

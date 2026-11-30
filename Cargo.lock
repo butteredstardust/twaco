@@ -2934,6 +2934,7 @@ dependencies = [
  "indicatif",
  "jiff",
  "jsonschema",
+ "libc",
  "minisign-verify",
  "owo-colors",
  "percent-encoding",

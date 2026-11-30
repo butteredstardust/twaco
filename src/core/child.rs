@@ -12,12 +12,48 @@ pub(crate) struct Finished {
     pub(crate) truncated: bool,
 }
 
+/// How long the readers get to reach end of file once the child has exited or been killed.
+///
+/// A descendant that inherited the pipes keeps them open after the child is gone. Without this
+/// bound, the run waits on that descendant forever.
+const READER_GRACE: Duration = Duration::from_secs(1);
+
+/// Start the command in its own process group, so a timeout can kill its descendants too.
+///
+/// Windows has no process groups in `std`. A job object would need a new dependency, so there
+/// only the direct child is killed and the reader deadline in `run_to_completion` bounds the wait.
+pub(crate) fn isolate(command: &mut Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    #[cfg(not(unix))]
+    let _ = command;
+}
+
+/// Kill the child, and on Unix every process in the group `isolate` created for it.
+fn kill_tree(child: &mut Child) {
+    #[cfg(unix)]
+    if let Ok(pid) = i32::try_from(child.id()) {
+        // SAFETY: `kill` takes plain integers. A negative pid addresses the process group,
+        // whose id equals the child's pid because `isolate` made the child its leader.
+        unsafe {
+            libc::kill(-pid, libc::SIGKILL);
+        }
+    }
+    let _ = child.kill();
+}
+
 /// Run a child to completion, killing it if it outstays the deadline.
 ///
 /// Both pipes are drained on their own threads from the moment the child starts. Waiting first
 /// and reading afterwards deadlocks as soon as a child writes more than the operating system's
 /// pipe buffer, which is far smaller than the output cap: the child blocks writing, the wait
 /// blocks on the child, and the timeout fires on a program that was only being chatty.
+///
+/// The wait for the readers is bounded too. If a descendant still holds a pipe after the grace
+/// period, the run returns what was captured, marks it truncated and leaves the thread detached.
 pub(crate) fn run_to_completion(
     mut child: Child,
     timeout: Duration,
@@ -35,7 +71,7 @@ pub(crate) fn run_to_completion(
                 if std::time::Instant::now() >= deadline {
                     // Killed rather than abandoned: a detached child would outlive the run and
                     // overlap whatever ran next.
-                    let _ = child.kill();
+                    kill_tree(&mut child);
                     let _ = child.wait();
                     timed_out = true;
                     break None;
@@ -46,12 +82,9 @@ pub(crate) fn run_to_completion(
         }
     };
 
-    let (stdout, out_truncated) = out_reader
-        .join()
-        .map_err(|_| "reader thread panicked".to_string())?;
-    let (stderr, err_truncated) = err_reader
-        .join()
-        .map_err(|_| "reader thread panicked".to_string())?;
+    let reader_deadline = std::time::Instant::now() + READER_GRACE;
+    let (stdout, out_truncated) = out_reader.collect(reader_deadline);
+    let (stderr, err_truncated) = err_reader.collect(reader_deadline);
     Ok(Finished {
         status,
         stdout,
@@ -61,6 +94,32 @@ pub(crate) fn run_to_completion(
     })
 }
 
+/// Output of one pipe, filled by its reader thread.
+pub(crate) struct Reader {
+    captured: std::sync::Arc<std::sync::Mutex<(Vec<u8>, bool)>>,
+    done: std::sync::mpsc::Receiver<()>,
+}
+
+impl Reader {
+    /// Wait for end of file until `deadline`, then return what was captured.
+    ///
+    /// The flag is true when output passed the cap or the pipe was still open at the deadline.
+    fn collect(self, deadline: std::time::Instant) -> (Vec<u8>, bool) {
+        let wait = deadline.saturating_duration_since(std::time::Instant::now());
+        // A closed channel means the thread ended, which also counts as finished.
+        let finished = !matches!(
+            self.done.recv_timeout(wait),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        );
+        let mut guard = self
+            .captured
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (bytes, truncated) = std::mem::take(&mut *guard);
+        (bytes, truncated || !finished)
+    }
+}
+
 /// Drain one pipe on its own thread, keeping at most `output_cap` bytes.
 ///
 /// Past the cap the bytes are read and discarded rather than left in the pipe, so a child that
@@ -68,32 +127,37 @@ pub(crate) fn run_to_completion(
 pub(crate) fn spawn_reader<R: Read + Send + 'static>(
     source: Option<R>,
     output_cap: usize,
-) -> std::thread::JoinHandle<(Vec<u8>, bool)> {
+) -> Reader {
+    let captured = std::sync::Arc::new(std::sync::Mutex::new((Vec::new(), false)));
+    let (sender, done) = std::sync::mpsc::channel();
+    let shared = std::sync::Arc::clone(&captured);
     std::thread::spawn(move || {
-        let mut kept = Vec::new();
-        let mut truncated = false;
-        let Some(mut source) = source else {
-            return (kept, truncated);
-        };
-        let mut buffer = [0u8; 8192];
-        loop {
-            match source.read(&mut buffer) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    if kept.len() < output_cap {
-                        let room = output_cap - kept.len();
-                        kept.extend_from_slice(&buffer[..n.min(room)]);
-                        if n > room {
-                            truncated = true;
+        if let Some(mut source) = source {
+            let mut buffer = [0u8; 8192];
+            loop {
+                match source.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        let mut guard = shared
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        let (kept, truncated) = &mut *guard;
+                        if kept.len() < output_cap {
+                            let room = output_cap - kept.len();
+                            kept.extend_from_slice(&buffer[..n.min(room)]);
+                            if n > room {
+                                *truncated = true;
+                            }
+                        } else {
+                            *truncated = true;
                         }
-                    } else {
-                        truncated = true;
                     }
                 }
             }
         }
-        (kept, truncated)
-    })
+        let _ = sender.send(());
+    });
+    Reader { captured, done }
 }
 
 /// The secret values twaco reads from its `TWACO_` and `TWX_` environment variables, including
@@ -127,8 +191,9 @@ pub(crate) fn credential_values() -> Vec<Secret> {
             values.push(value);
         }
     }
-    // A short value alone would be replaced wherever those letters appear.
-    values.retain(|value| value.expose().len() >= 4);
+    // An empty value would match everywhere. Short values stay: `redact` replaces them as whole
+    // tokens only.
+    values.retain(|value| !value.expose().is_empty());
     values.extend(userinfo);
     values.sort_by(|a, b| a.expose().cmp(b.expose()));
     values.dedup();
@@ -147,12 +212,47 @@ pub(crate) fn strip_credentials(command: &mut Command) {
     }
 }
 
+/// Secrets shorter than this are replaced only as whole tokens.
+const SHORT_SECRET: usize = 4;
+
 /// Replace every known secret with a stable marker before text can leave the process.
+///
+/// A short secret replaced everywhere would mangle unrelated words, so it is replaced only where
+/// no letter, digit or underscore touches the match.
 pub(crate) fn redact(text: &str, secrets: &[Secret]) -> String {
     let mut out = text.to_string();
     for secret in secrets {
-        out = out.replace(secret.expose(), "<redacted>");
+        let value = secret.expose();
+        if value.is_empty() {
+            continue;
+        }
+        out = if value.len() < SHORT_SECRET {
+            replace_whole_token(&out, value)
+        } else {
+            out.replace(value, "<redacted>")
+        };
     }
+    out
+}
+
+fn replace_whole_token(text: &str, value: &str) -> String {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for (start, _) in text.match_indices(value) {
+        if start < last {
+            continue;
+        }
+        let end = start + value.len();
+        let before = text[..start].chars().next_back().is_some_and(is_word);
+        let after = text[end..].chars().next().is_some_and(is_word);
+        if !before && !after {
+            out.push_str(&text[last..start]);
+            out.push_str("<redacted>");
+            last = end;
+        }
+    }
+    out.push_str(&text[last..]);
     out
 }
 
@@ -217,5 +317,83 @@ mod tests {
             &secrets,
         );
         assert_eq!(redacted, "<redacted> then <redacted> then <redacted>");
+    }
+
+    #[test]
+    fn redact_replaces_short_secret_as_whole_token() {
+        let secrets = vec![Secret::from("abc")];
+        assert_eq!(
+            redact("TWACO_PASSWORD=abc and pw: abc\n", &secrets),
+            "TWACO_PASSWORD=<redacted> and pw: <redacted>\n"
+        );
+    }
+
+    #[test]
+    fn redact_leaves_short_secret_inside_longer_word() {
+        let secrets = vec![Secret::from("abc")];
+        assert_eq!(
+            redact("abcdef xabc a_abc abc_ 1abc", &secrets),
+            "abcdef xabc a_abc abc_ 1abc"
+        );
+    }
+
+    #[test]
+    fn credential_values_keep_short_secret() {
+        let _environment = ENVIRONMENT.lock().unwrap();
+        let _password = EnvironmentVariable::set("TWACO_CHILD_SHORT_PASSWORD", "abc");
+        let values = credential_values();
+        assert!(values.iter().any(|value| value.expose() == "abc"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn short_secret_is_redacted_in_stdout_and_stderr() {
+        let _environment = ENVIRONMENT.lock().unwrap();
+        let _password = EnvironmentVariable::set("TWACO_CHILD_SHORT_PASSWORD", "abc");
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "echo pw=abc; echo pw: abc >&2"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let finished =
+            run_to_completion(command.spawn().unwrap(), Duration::from_secs(10), 4096).unwrap();
+        let secrets = credential_values();
+        let stdout = redact(&String::from_utf8_lossy(&finished.stdout), &secrets);
+        let stderr = redact(&String::from_utf8_lossy(&finished.stderr), &secrets);
+        assert_eq!(stdout, "pw=<redacted>\n");
+        assert_eq!(stderr, "pw: <redacted>\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn timeout_bounds_a_background_descendant_holding_the_pipes() {
+        let mut command = Command::new("sh");
+        command
+            .args(["-c", "sleep 30 & sleep 30"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        isolate(&mut command);
+        let started = std::time::Instant::now();
+        let finished =
+            run_to_completion(command.spawn().unwrap(), Duration::from_millis(300), 4096).unwrap();
+        assert!(finished.timed_out);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reader_deadline_bounds_a_descendant_that_outlives_the_child() {
+        let mut command = Command::new("sh");
+        // The shell exits at once; the background sleep keeps the pipes open.
+        command
+            .args(["-c", "echo hi; sleep 30 &"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped());
+        let started = std::time::Instant::now();
+        let finished =
+            run_to_completion(command.spawn().unwrap(), Duration::from_secs(20), 4096).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(finished.stdout, b"hi\n");
+        assert!(finished.truncated);
     }
 }

@@ -4,7 +4,7 @@
 //! a rule, a message — so a person reads a list and an agent acts on it without re-reading the
 //! file. Structured findings keep large check results compact and machine-readable.
 
-use super::child::{credential_values, redact, run_to_completion, strip_credentials};
+use super::child::{credential_values, isolate, redact, run_to_completion, strip_credentials};
 use super::config::{EffectiveLint, Severity, Solution};
 use super::progress::{self, Progress};
 use super::{agents_check, bindings, fmt as format_js, network, structure, sync, types, workspace};
@@ -2188,6 +2188,8 @@ fn run_hook(solution: &Solution, hook: &super::config::Check) -> GateResult {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+
+    isolate(&mut command);
 
     // Credentials are never handed to a declared check. A hook that genuinely needs them says
     // so, and until then the environment it sees carries none.
