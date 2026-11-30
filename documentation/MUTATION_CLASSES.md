@@ -57,7 +57,7 @@ when the command is asked to write. A local output named by an option is include
 | `entity set` | read-only | multi-file atomic | entity XML | Transaction preserves the old or new metadata; retry freely. | `core/commands/entity_edit.rs: execute` |
 | `group member` | read-only | multi-file atomic | entity XML | Transaction preserves the old or new metadata; retry freely. | `core/commands/entity_edit.rs: execute` |
 | `role member` | read-only | multi-file atomic | entity XML | Transaction preserves the old or new metadata; retry freely. | `core/commands/entity_edit.rs: execute` |
-| `entity get` | read-only | single-file atomic | named local output | The output is old or new; retry freely. | `cli/entity.rs: entity_get` |
+| `entity get` | read-only | single-file atomic | named local output, create-only without `--force` | The output is old or new; an existing output is kept unless `--force`; retry freely. | `core/entity/get.rs: write_output` |
 | `db run` | read-only | server-partial | SQL, temporary server Thing | Inspect SQL effects and run `db clean` if needed before retrying. | `core/commands/db.rs: execute` |
 | `db query` | server-partial | server-partial | temporary server Thing | A cleanup failure can leave the temporary Thing; run `db clean` before retrying. | `core/commands/db.rs: execute` |
 | `datatable copy` | read-only | server-partial | target DataTable | Read the target back; retry only after reconciling copied rows. | `core/commands/datatable_copy.rs: execute` |

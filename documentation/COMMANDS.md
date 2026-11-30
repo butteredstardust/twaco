@@ -807,6 +807,7 @@ entity get <entity>         fetch importable Exporter XML to stdout or --out <pa
                             Collection/Name: any server entity; a bare name: the repository's
     [--profile <name>]      server profile (default: default)
     [--rest]                REST read with runtime data; not importable
+    [--force]               replace the --out file if it exists
 entity diff <entity> [--profile <name>] [--json]
                             where the repository's copy and the server's differ, compared as
                             status and deploy compare them: own members only, element paths,

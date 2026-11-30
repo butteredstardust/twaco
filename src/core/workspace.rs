@@ -769,6 +769,29 @@ fn write_if_changed(path: &Path, wanted: Vec<u8>) -> Result<bool, WorkspaceError
     Ok(true)
 }
 
+/// Whether two paths name the same place, compared in absolute form (and without case on
+/// Windows). A path that does not exist yet compares by its absolute spelling.
+pub fn same_path(left: &Path, right: &Path) -> bool {
+    fn comparable(path: &Path) -> String {
+        let absolute = std::fs::canonicalize(path).unwrap_or_else(|_| {
+            if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                std::env::current_dir()
+                    .unwrap_or_else(|_| PathBuf::from("."))
+                    .join(path)
+            }
+        });
+        let text = absolute.to_string_lossy();
+        if cfg!(windows) {
+            text.to_ascii_lowercase()
+        } else {
+            text.into_owned()
+        }
+    }
+    comparable(left) == comparable(right)
+}
+
 /// Replace an entity document in one step. Same reasoning as `write_lf`, without the newline
 /// normalisation: an entity's bytes are exactly what the splice produced.
 pub fn write_entity(path: &Path, bytes: &[u8]) -> Result<(), WorkspaceError> {

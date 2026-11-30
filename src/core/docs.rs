@@ -601,23 +601,28 @@ pub fn render_markdown(document: &Document, detail: bool) -> String {
     out
 }
 
-/// Write `text` to `path` in one atomic replace. An existing file is refused unless `force`, so a
-/// document someone edited by hand is not replaced by a regeneration without being asked.
+/// Write `text` to `path` in one atomic step.
+///
+/// WARNING: Without `force`, the write is create-only. Anything at `path` is kept, even a file
+/// that appears during the write or a dangling link. This protects a document edited by hand.
 pub fn write(path: &std::path::Path, text: &str, force: bool) -> Result<(), String> {
     if path.is_dir() {
         return Err(format!("{} is a directory", path.display()));
     }
-    if path.exists() && !force {
-        return Err(format!(
-            "{} exists; pass --force to replace it",
-            path.display()
-        ));
-    }
     if let Some(folder) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     }
-    super::workspace::atomic_replace(path, text.as_bytes())
-        .map_err(|e| format!("{}: {e}", path.display()))
+    if force {
+        return super::workspace::atomic_replace(path, text.as_bytes())
+            .map_err(|e| format!("{}: {e}", path.display()));
+    }
+    super::workspace::atomic_create(path, text.as_bytes()).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            format!("{} exists; pass --force to replace it", path.display())
+        } else {
+            format!("{}: {e}", path.display())
+        }
+    })
 }
 
 /// Whether `path` already holds `text`, for a CI step that fails when a committed document is
@@ -801,6 +806,22 @@ mod tests {
         write(&target, "two", true).unwrap();
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "two");
         assert!(write(&dir, "x", true).unwrap_err().contains("directory"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writing_without_force_keeps_a_dangling_link() {
+        let dir_guard = tempfile::tempdir().unwrap();
+        let dir = dir_guard.path();
+        let link = dir.join("SOLUTION.md");
+        std::os::unix::fs::symlink(dir.join("missing-target"), &link).unwrap();
+        let error = write(&link, "new", false).unwrap_err();
+        assert!(error.contains("--force"), "{error}");
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(!dir.join("missing-target").exists());
     }
 
     #[test]

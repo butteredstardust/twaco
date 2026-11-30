@@ -871,6 +871,7 @@ help:
 |                               Collection/Name: any server entity; a bare name: the repository's
 |       [--profile <name>]      server profile (default: default)
 |       [--rest]                REST read with runtime data; not importable
+|       [--force]               replace the --out file if it exists
 |   entity diff <entity> [--profile <name>] [--json]
 |                               where the repository's copy and the server's differ, compared as
 |                               status and deploy compare them: own members only, element paths,
@@ -4699,6 +4700,7 @@ help:
 |                               Collection/Name: any server entity; a bare name: the repository's
 |       [--profile <name>]      server profile (default: default)
 |       [--rest]                REST read with runtime data; not importable
+|       [--force]               replace the --out file if it exists
 |   entity diff <entity> [--profile <name>] [--json]
 |                               where the repository's copy and the server's differ, compared as
 |                               status and deploy compare them: own members only, element paths,
@@ -5102,6 +5104,17 @@ help:
 usage: twaco entity get <entity>
 settings: disable-version-flag disable-help-subcommand
 subcommands: 
+arg --force
+    action: SetTrue
+    value_name: -
+    num_args: 0
+    allow_hyphen_values: no
+    allow_negative_numbers: no
+    required: no
+    default: "false"
+    index: -
+    other: -
+    given twice: accepted
 arg --help
     action: Help
     value_name: -
@@ -5186,6 +5199,7 @@ help:
 |                               Collection/Name: any server entity; a bare name: the repository's
 |       [--profile <name>]      server profile (default: default)
 |       [--rest]                REST read with runtime data; not importable
+|       [--force]               replace the --out file if it exists
 | 
 |   --profile <name>            the server profile (default: default)
 |   --log <filter>              write diagnostic logs to stderr (or TWACO_LOG)

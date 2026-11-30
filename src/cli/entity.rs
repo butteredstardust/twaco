@@ -1,12 +1,11 @@
 use super::flags::{Apply, Detail, Json, Profile, Project, Selection};
-use super::refactor::same_path;
 use super::style;
 use crate::{print_notices, DRIFT, FAILED, OK};
 use std::io::Write;
 use std::path::PathBuf;
 use twaco::core::commands::{self, Mode};
 use twaco::core::config::Solution;
-use twaco::core::{backup, entity, profile, push, server, status, workspace};
+use twaco::core::{backup, entity, profile, push, server, status};
 
 /// `twaco entity <command>`.
 #[derive(Debug, clap::Subcommand)]
@@ -133,7 +132,7 @@ pub(crate) fn entity_pull(solution: &Solution, args: &EntityPull) -> u8 {
     }
 }
 
-/// `twaco entity get <Collection/Name> [--out <path>] [--rest]`.
+/// `twaco entity get <Collection/Name> [--out <path> [--force]] [--rest]`.
 #[derive(Debug, clap::Args)]
 #[group(skip)]
 pub(crate) struct EntityGet {
@@ -141,6 +140,9 @@ pub(crate) struct EntityGet {
     pub(crate) out: Option<PathBuf>,
     #[arg(long = "rest")]
     pub(crate) rest: bool,
+    /// Replace the --out file if it exists.
+    #[arg(long = "force")]
+    pub(crate) force: bool,
     #[command(flatten)]
     pub(crate) profile: Profile,
     #[arg(id = "operands", value_name = "operand")]
@@ -165,16 +167,8 @@ pub(crate) fn entity_get(solution: &Solution, args: &EntityGet) -> u8 {
         }
     };
     if let Some(out) = &args.out {
-        let protected = workspace::entities(solution);
-        if protected
-            .iter()
-            .any(|candidate| same_path(out, &candidate.path))
-        {
-            eprintln!(
-                "{} --out {} is a project entity file; entity get never overwrites project source",
-                style::prefix(),
-                out.display()
-            );
+        if let Err(error) = entity::get::check_output(solution, out) {
+            eprintln!("{} {error}", style::prefix());
             return FAILED;
         }
     }
@@ -201,7 +195,7 @@ pub(crate) fn entity_get(solution: &Solution, args: &EntityGet) -> u8 {
     };
 
     if let Some(out) = &args.out {
-        if let Err(error) = workspace::write_entity(out, &live) {
+        if let Err(error) = entity::get::write_output(solution, out, &live, args.force) {
             eprintln!("{} {error}", style::prefix());
             return FAILED;
         }

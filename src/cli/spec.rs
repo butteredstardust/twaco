@@ -1691,7 +1691,8 @@ pub(crate) const USAGE: &[Usage] = &[
         text: r#"  entity get <entity>         fetch importable Exporter XML to stdout or --out <path>
                               Collection/Name: any server entity; a bare name: the repository's
       [--profile <name>]      server profile (default: default)
-      [--rest]                REST read with runtime data; not importable"#,
+      [--rest]                REST read with runtime data; not importable
+      [--force]               replace the --out file if it exists"#,
     },
     Usage {
         path: "entity diff",

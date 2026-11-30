@@ -435,7 +435,17 @@ fn mirror_path_check(
     // Check every part from the solution root down, so a linked mirror folder is caught too.
     let (base, below) = match target.strip_prefix(solution_root) {
         Ok(below) => (solution_root, below),
-        Err(_) => (local, std::path::Path::new(relative)),
+        Err(_) => {
+            // A mirror root outside the solution is the base of the check, so the mirror folder
+            // itself must not be a link or a junction: what lies behind it is not the mirror's.
+            if crate::core::links::is_link(local) {
+                return Err(format!(
+                    "the mirror folder {} is a link; point [repositories] root at a real folder",
+                    local.display()
+                ));
+            }
+            (local, std::path::Path::new(relative))
+        }
     };
     let below = below
         .components()
@@ -773,6 +783,45 @@ password = \"p\"
             "{moved}"
         );
         assert!(mirror.join("a.txt").is_file() && !outside.join("a.txt").exists());
+    }
+
+    #[test]
+    fn the_mirror_guard_refuses_a_path_that_climbs_out_of_the_mirror() {
+        let root_guard = tempfile::tempdir().unwrap();
+        let root = root_guard.path();
+        let local = root.join("filerepository/R");
+        std::fs::create_dir_all(&local).unwrap();
+        // None of these targets exists, so only the lexical guard can refuse them.
+        for path in ["../keep.txt", "/../keep.txt", "a/../../keep.txt", "a/.."] {
+            let error = mirror_path_check(root, &local, path).unwrap_err();
+            assert!(
+                error.contains("leaves the mirror folder"),
+                "{path}: {error}"
+            );
+        }
+        assert!(mirror_path_check(root, &local, "/docs/a.txt").is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_mirror_root_outside_the_solution_that_is_a_link_keeps_the_file_behind_it() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("solution");
+        let solution = change_solution(&root);
+        let real = base.path().join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        std::fs::write(real.join("a.txt"), b"a").unwrap();
+        let mirrors = base.path().join("mirrors");
+        std::fs::create_dir_all(&mirrors).unwrap();
+        std::os::unix::fs::symlink(&real, mirrors.join("R")).unwrap();
+        let local = mirrors.join("R");
+        let error = mirror_path_check(&solution.root, &local, "/a.txt").unwrap_err();
+        assert!(error.contains("is a link"), "{error}");
+        // The same folder as a real directory passes.
+        let plain = mirrors.join("plain");
+        std::fs::create_dir_all(&plain).unwrap();
+        assert!(mirror_path_check(&solution.root, &plain, "/a.txt").is_ok());
+        assert_eq!(std::fs::read(real.join("a.txt")).unwrap(), b"a");
     }
 
     #[test]

@@ -892,17 +892,74 @@ pub fn export(
             }
         })
     };
+    let mut created = None;
     if let (Some(css), Some(beside)) = (&result.css, &beside) {
         write(beside, css.as_bytes())?;
+        created = CreatedFile::record(beside, css.as_bytes());
     }
     if let Err(error) = write(path, result.spec.as_bytes()) {
-        // Keep a refusal clean: remove the stylesheet this call created without force.
-        if let (false, Some(beside)) = (force, &beside) {
-            let _ = std::fs::remove_file(beside);
+        // Keep a refusal clean: remove the stylesheet this call created without force, unless
+        // someone replaced it since.
+        if let (false, Some(created)) = (force, &created) {
+            if let Some(conflict) = created.remove_if_unchanged() {
+                return Err(invalid(format!("{error}; {conflict}")));
+            }
         }
         return Err(error);
     }
     Ok(result)
+}
+
+/// A file this run created, remembered so a rollback removes that file and no other.
+struct CreatedFile {
+    path: std::path::PathBuf,
+    bytes: Vec<u8>,
+    #[cfg(unix)]
+    identity: (u64, u64),
+}
+
+impl CreatedFile {
+    /// Remember the file at `path`, which this run just wrote with `bytes`.
+    fn record(path: &std::path::Path, bytes: &[u8]) -> Option<Self> {
+        #[cfg(unix)]
+        let identity = {
+            use std::os::unix::fs::MetadataExt;
+            let metadata = std::fs::symlink_metadata(path).ok()?;
+            (metadata.dev(), metadata.ino())
+        };
+        Some(Self {
+            path: path.to_path_buf(),
+            bytes: bytes.to_vec(),
+            #[cfg(unix)]
+            identity,
+        })
+    }
+
+    /// Whether the file at the path is still the one this run created.
+    fn is_unchanged(&self) -> bool {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            match std::fs::symlink_metadata(&self.path) {
+                Ok(metadata) if (metadata.dev(), metadata.ino()) == self.identity => {}
+                _ => return false,
+            }
+        }
+        std::fs::read(&self.path).is_ok_and(|held| held == self.bytes)
+    }
+
+    /// Remove the file when it is still the created one. Otherwise leave it and return the
+    /// conflict to report.
+    fn remove_if_unchanged(&self) -> Option<String> {
+        if self.is_unchanged() {
+            let _ = std::fs::remove_file(&self.path);
+            return None;
+        }
+        Some(format!(
+            "{} changed after this run created it, so it was left in place",
+            self.path.display()
+        ))
+    }
 }
 
 /// A spec derived from content text, for the tests: no solution, no hand edits.
@@ -953,5 +1010,45 @@ mod refreshed_tests {
             notes,
             vec!["refreshed the stored parameter definitions of box from Acme.Child_MU: removed B, Old"]
         );
+    }
+}
+
+#[cfg(test)]
+mod created_file_tests {
+    use super::*;
+
+    #[test]
+    fn a_rollback_removes_only_the_file_it_created() {
+        let dir = tempfile::tempdir().unwrap();
+        let css = dir.path().join("page.css");
+
+        // Untouched: removed.
+        std::fs::write(&css, "a").unwrap();
+        let created = CreatedFile::record(&css, b"a").unwrap();
+        assert!(created.remove_if_unchanged().is_none());
+        assert!(!css.exists());
+
+        // Edited in place: kept.
+        std::fs::write(&css, "a").unwrap();
+        let created = CreatedFile::record(&css, b"a").unwrap();
+        std::fs::write(&css, "edited").unwrap();
+        let conflict = created.remove_if_unchanged().unwrap();
+        assert!(conflict.contains("page.css"), "{conflict}");
+        assert_eq!(std::fs::read(&css).unwrap(), b"edited");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_replacement_with_the_same_bytes_is_not_the_created_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let css = dir.path().join("page.css");
+        std::fs::write(&css, "a").unwrap();
+        let created = CreatedFile::record(&css, b"a").unwrap();
+        // Another writer renames its own file over the stylesheet, with equal bytes.
+        let other = dir.path().join("other");
+        std::fs::write(&other, "a").unwrap();
+        std::fs::rename(&other, &css).unwrap();
+        assert!(created.remove_if_unchanged().is_some());
+        assert!(css.exists());
     }
 }

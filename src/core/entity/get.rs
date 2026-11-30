@@ -59,6 +59,17 @@ pub enum GetError {
     NoExport(EntityKey),
     #[error("{0}")]
     Remote(ServerError),
+    /// `--out` names a file that belongs to the repository.
+    #[error("--out {} is a project entity file; entity get never overwrites project source", .0.display())]
+    ProjectFile(std::path::PathBuf),
+    /// `--out` names something that exists, and `--force` is absent.
+    #[error("{} exists; pass --force to replace it", .0.display())]
+    Exists(std::path::PathBuf),
+    #[error("{}: {why}", .path.display())]
+    Write {
+        path: std::path::PathBuf,
+        why: String,
+    },
 }
 
 /// The entity `text` names: `Collection/Name` as given, or a bare name found in the repository.
@@ -84,6 +95,47 @@ pub(crate) fn get(
     let key = target(solution, text)?;
     let bytes = fetch(remote, &key, view)?;
     Ok((key, bytes))
+}
+
+/// Refuse an `--out` path that is a repository entity file. Call it before the server read, so a
+/// refusal costs no request.
+pub fn check_output(solution: &Solution, out: &std::path::Path) -> Result<(), GetError> {
+    if workspace::entities(solution)
+        .iter()
+        .any(|candidate| workspace::same_path(out, &candidate.path))
+    {
+        return Err(GetError::ProjectFile(out.to_path_buf()));
+    }
+    Ok(())
+}
+
+/// Write the fetched XML to `out`.
+///
+/// WARNING: Without `force`, the write is create-only. Anything at `out` is kept, even a file that
+/// appears after an earlier check. A repository entity file is never replaced, forced or not.
+pub fn write_output(
+    solution: &Solution,
+    out: &std::path::Path,
+    bytes: &[u8],
+    force: bool,
+) -> Result<(), GetError> {
+    check_output(solution, out)?;
+    if force {
+        return workspace::write_entity(out, bytes).map_err(|error| GetError::Write {
+            path: out.to_path_buf(),
+            why: error.to_string(),
+        });
+    }
+    workspace::atomic_create(out, bytes).map_err(|why| {
+        if why.kind() == std::io::ErrorKind::AlreadyExists {
+            GetError::Exists(out.to_path_buf())
+        } else {
+            GetError::Write {
+                path: out.to_path_buf(),
+                why: why.to_string(),
+            }
+        }
+    })
 }
 
 /// The server's selected XML representation for `key`.
@@ -115,6 +167,9 @@ impl Coded for GetError {
             Self::NotOnServer(_) => ErrorCode::UnknownEntity,
             Self::NoExport(_) => ErrorCode::ServerError,
             Self::Remote(error) => error.code(),
+            Self::ProjectFile(_) => ErrorCode::InvalidArguments,
+            Self::Exists(_) => ErrorCode::AlreadyExists,
+            Self::Write { .. } => ErrorCode::IoError,
         }
     }
 }
@@ -209,5 +264,41 @@ mod tests {
             fetch(&Fake, &key, View::Rest).unwrap(),
             b"<Rest>Things/Acme.Orders.Thing</Rest>"
         );
+    }
+
+    #[test]
+    fn an_output_is_create_only_unless_forced_and_never_a_project_file() {
+        let (_dir, root, solution) = solution();
+        let out = root.join("out.xml");
+        write_output(&solution, &out, b"<a>one</a>", false).unwrap();
+        let error = write_output(&solution, &out, b"<a>two</a>", false).unwrap_err();
+        assert!(matches!(error, GetError::Exists(_)), "{error}");
+        assert_eq!(error.code(), ErrorCode::AlreadyExists);
+        assert_eq!(std::fs::read(&out).unwrap(), b"<a>one</a>");
+        write_output(&solution, &out, b"<a>two</a>", true).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), b"<a>two</a>");
+
+        let project = root.join("Things/Acme.Orders.Thing.xml");
+        let before = std::fs::read(&project).unwrap();
+        for force in [false, true] {
+            let error = write_output(&solution, &project, b"<a>x</a>", force).unwrap_err();
+            assert!(matches!(error, GetError::ProjectFile(_)), "{error}");
+        }
+        assert_eq!(std::fs::read(&project).unwrap(), before);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_output_without_force_keeps_a_dangling_link() {
+        let (_dir, root, solution) = solution();
+        let link = root.join("out.xml");
+        std::os::unix::fs::symlink(root.join("missing"), &link).unwrap();
+        let error = write_output(&solution, &link, b"<a>x</a>", false).unwrap_err();
+        assert!(matches!(error, GetError::Exists(_)), "{error}");
+        assert!(std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(!root.join("missing").exists());
     }
 }
