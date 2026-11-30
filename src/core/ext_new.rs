@@ -5,11 +5,92 @@
 //! so that `ext check` passes on the result. metadata.xml is edited as text: the entry goes into
 //! its collection with the indentation already there, and nothing else in the file changes.
 
+use super::codes::{Coded, ErrorCode};
+use super::config::{ConfigError, Solution};
 use super::ext_check::{declarations, jar_names};
+use super::lock;
 use super::scan::escape_attribute;
 use serde::Serialize;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+
+/// Why no workspace lock could be chosen or taken for an extension project.
+#[derive(Debug, thiserror::Error)]
+pub enum ScopeError {
+    /// A `twaco.toml` above the project exists but cannot be used. A guess could take the wrong lock.
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    #[error(transparent)]
+    Lock(#[from] lock::LockError),
+}
+
+impl Coded for ScopeError {
+    fn code(&self) -> ErrorCode {
+        match self {
+            Self::Config(error) => error.code(),
+            Self::Lock(error) => error.code(),
+        }
+    }
+}
+
+/// Take the workspace lock that covers a project folder, or none when nothing can hold one.
+///
+/// A relative `root` is read against the current directory.
+///
+/// The solution that contains the folder gives the lock. Without a solution, an existing
+/// extension project locks itself. A folder to create is not locked: it must stay empty.
+/// A `twaco.toml` that cannot be read is an error, not a missing solution.
+pub(crate) fn lock_for(
+    root: &Path,
+    command: &str,
+) -> Result<Option<lock::WorkspaceLock>, ScopeError> {
+    let base = std::env::current_dir().map_err(|error| lock::LockError::Io {
+        path: root.to_path_buf(),
+        why: error.to_string(),
+    })?;
+    lock_in(&base, root, command)
+}
+
+/// `lock_for` with the base for a relative `root` given, so a test needs no current directory.
+pub(crate) fn lock_in(
+    base: &Path,
+    root: &Path,
+    command: &str,
+) -> Result<Option<lock::WorkspaceLock>, ScopeError> {
+    let root = absolute(base, root);
+    let mut start = root.as_path();
+    while !start.exists() {
+        match start.parent() {
+            Some(parent) => start = parent,
+            None => return Ok(None),
+        }
+    }
+    match Solution::discover(start) {
+        Ok(solution) => return Ok(Some(lock::acquire_for(&solution, command)?)),
+        Err(ConfigError::NotFound { .. }) => {}
+        Err(error) => return Err(error.into()),
+    }
+    if root.join("configfiles/metadata.xml").is_file() || root.join("metadata.xml").is_file() {
+        return Ok(Some(lock::acquire(&root, command, &[])?));
+    }
+    Ok(None)
+}
+
+/// `root` joined to `base` when relative, with `.` and `..` resolved by name. A folder that does
+/// not exist cannot be canonicalised, so the path is cleaned without touching the disk.
+fn absolute(base: &Path, root: &Path) -> PathBuf {
+    let mut clean = PathBuf::new();
+    for component in base.join(root).components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                clean.pop();
+            }
+            other => clean.push(other),
+        }
+    }
+    clean
+}
 
 /// One file a plan writes.
 #[derive(Debug, Serialize)]
@@ -1352,5 +1433,57 @@ mod tests {
         assert!(kept.exists(), "no rollback");
         assert!(error.contains(&kept.display().to_string()), "{error}");
         assert_eq!(std::fs::read_to_string(&metadata).unwrap(), edited);
+    }
+
+    mod locking {
+        use super::super::*;
+
+        fn solution(dir: &Path) -> Solution {
+            std::fs::write(dir.join("twaco.toml"), "[[project]]\nname = \"P\"\n").unwrap();
+            std::fs::create_dir_all(dir.join("Acme/configfiles")).unwrap();
+            std::fs::write(dir.join("Acme/configfiles/metadata.xml"), "<Entities/>").unwrap();
+            Solution::load(&dir.join("twaco.toml")).unwrap()
+        }
+
+        fn held(result: Result<Option<lock::WorkspaceLock>, ScopeError>) -> bool {
+            matches!(result, Err(ScopeError::Lock(lock::LockError::Held { .. })))
+        }
+
+        #[test]
+        fn a_relative_new_folder_in_a_solution_takes_the_solution_lock() {
+            let dir = tempfile::tempdir().unwrap();
+            let solution = solution(dir.path());
+            let _held = lock::acquire_for(&solution, "other").unwrap();
+            assert!(held(lock_in(dir.path(), Path::new("New"), "test")));
+        }
+
+        #[test]
+        fn a_dot_inside_a_project_takes_the_enclosing_solution_lock() {
+            let dir = tempfile::tempdir().unwrap();
+            let solution = solution(dir.path());
+            let _held = lock::acquire_for(&solution, "other").unwrap();
+            let project = dir.path().join("Acme");
+            assert!(held(lock_in(&project, Path::new("."), "test")));
+            std::fs::create_dir_all(project.join("sub")).unwrap();
+            assert!(held(lock_in(&project.join("sub"), Path::new(".."), "test")));
+        }
+
+        #[test]
+        fn a_relative_project_outside_a_solution_takes_its_own_lock() {
+            let dir = tempfile::tempdir().unwrap();
+            solution(dir.path());
+            std::fs::remove_file(dir.path().join("twaco.toml")).unwrap();
+            let project = dir.path().join("Acme");
+            let _held = lock::acquire(&project, "other", &[]).unwrap();
+            assert!(held(lock_in(&project, Path::new("."), "test")));
+        }
+
+        #[test]
+        fn a_folder_to_create_outside_a_solution_takes_no_lock() {
+            let dir = tempfile::tempdir().unwrap();
+            assert!(lock_in(dir.path(), Path::new("New"), "test")
+                .unwrap()
+                .is_none());
+        }
     }
 }

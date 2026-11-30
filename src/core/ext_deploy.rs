@@ -168,7 +168,7 @@ where
     let sending = match wanted {
         Some(parts) if request.apply => {
             let version = show_version(parts);
-            write_version(&root, &identity, &version)?;
+            write_version(solution, &root, &identity, &version)?;
             version
         }
         _ => local.clone(),
@@ -207,7 +207,7 @@ where
         if !bumped {
             return error;
         }
-        match write_version(&root, &identity, &local) {
+        match write_version(solution, &root, &identity, &local) {
             Ok(()) => format!("{error}\n({key} is {local} again)"),
             Err(why) => {
                 format!("{error}\n(and putting {key} back to {local} failed: {why})")
@@ -361,7 +361,19 @@ fn show_version([major, minor, patch]: [u64; 3]) -> String {
 }
 
 /// Write `version` where the project keeps it.
-fn write_version(root: &Path, identity: &Identity, version: &str) -> Result<(), String> {
+///
+/// The workspace lock is held for the whole read-modify-write, so a locked `ext add` cannot
+/// replace metadata.xml between the read and the write. It is released before the caller goes on.
+fn write_version(
+    solution: &Solution,
+    root: &Path,
+    identity: &Identity,
+    version: &str,
+) -> Result<(), String> {
+    let _held = match super::ext_new::lock_for(root, "ext deploy").map_err(|e| e.to_string())? {
+        Some(held) => held,
+        None => super::lock::acquire_for(solution, "ext deploy").map_err(|e| e.to_string())?,
+    };
     match &identity.source {
         Source::Metadata(path) => set_version(root, path, version),
         Source::PackageJson => {
@@ -487,6 +499,9 @@ mod tests {
         touch: Vec<(PathBuf, &'static str)>,
         /// The package details call fails.
         show_fails: bool,
+        /// The install takes this project's workspace lock, as a second writer would, and keeps it.
+        hold_during_install: Option<PathBuf>,
+        held: RefCell<Option<crate::core::lock::WorkspaceLock>>,
     }
 
     impl Remote for &Fake {
@@ -517,6 +532,10 @@ mod tests {
         fn upload(&self, _: &str, zip: &[u8], validate: bool) -> Result<Value, ServerError> {
             self.uploads.borrow_mut().push(validate);
             if !validate {
+                if let Some(root) = &self.hold_during_install {
+                    *self.held.borrow_mut() =
+                        Some(crate::core::lock::acquire(root, "second writer", &[]).unwrap());
+                }
                 for (path, text) in &self.touch {
                     std::fs::write(path, text).unwrap();
                 }
@@ -558,6 +577,8 @@ mod tests {
             uploads: RefCell::new(Vec::new()),
             touch: Vec::new(),
             show_fails: false,
+            hold_during_install: None,
+            held: RefCell::new(None),
         }
     }
 
@@ -744,6 +765,54 @@ mod tests {
             error.contains("the server has Acme 1.0.1; packageVersion stays"),
             "{error}"
         );
+        assert!(std::fs::read_to_string(&metadata)
+            .unwrap()
+            .contains("\"1.0.1\""));
+    }
+
+    #[test]
+    fn a_bump_is_refused_while_another_writer_holds_the_lock() {
+        let (_guard, solution, extension) = setup("1.0.0", "1.0.0");
+        let metadata = extension.join("configfiles/metadata.xml");
+        let before = std::fs::read(&metadata).unwrap();
+        let held = crate::core::lock::acquire(&extension, "ext add", &[]).unwrap();
+        let server = fake(&[("Acme", "1.0.0")], &[]);
+        let error = run(&solution, &server, &request(Some(Bump::Patch), true)).unwrap_err();
+        assert!(error.contains("another twaco command"), "{error}");
+        assert_eq!(std::fs::read(&metadata).unwrap(), before);
+        assert_eq!(
+            std::fs::read_to_string(extension.join("extension.properties")).unwrap(),
+            "package_version=1.0.0\r\nproject_vendor=v\r\n"
+        );
+        assert!(server.uploads.borrow().is_empty(), "nothing is sent");
+        drop(held);
+        let error = run(&solution, &server, &request(Some(Bump::Patch), true)).unwrap_err();
+        assert!(error.contains("no zip of Acme 1.0.1"), "{error}");
+    }
+
+    #[test]
+    fn a_dry_run_and_a_run_without_a_bump_take_no_lock() {
+        let (_guard, solution, extension) = setup("1.0.0", "1.0.0");
+        let _held = crate::core::lock::acquire(&extension, "ext add", &[]).unwrap();
+        let server = fake(&[("Acme", "1.0.0")], &[]);
+        run(&solution, &server, &request(Some(Bump::Patch), false)).unwrap();
+        let server = fake(&[], &["gauge"]);
+        run(&solution, &server, &request(None, true)).unwrap();
+    }
+
+    #[test]
+    fn putting_the_bump_back_waits_for_the_lock_too() {
+        let (_guard, solution, extension) = setup("1.0.0", "1.0.1");
+        let metadata = extension.join("configfiles/metadata.xml");
+        let mut server = fake(&[("Acme", "1.0.0")], &[]);
+        server.fail = Some(false);
+        server.hold_during_install = Some(extension.clone());
+        let error = run(&solution, &server, &request(Some(Bump::Patch), true)).unwrap_err();
+        assert!(
+            error.contains("putting packageVersion back to 1.0.0 failed"),
+            "{error}"
+        );
+        assert!(error.contains("another twaco command"), "{error}");
         assert!(std::fs::read_to_string(&metadata)
             .unwrap()
             .contains("\"1.0.1\""));

@@ -4,7 +4,7 @@
 //! when `apply` is set. The build refuses a project that `ext check` faults.
 
 use crate::core::codes::{Coded, ErrorCode};
-use crate::core::{ext_build, ext_check, ext_new, lock};
+use crate::core::{ext_build, ext_check, ext_new};
 use std::path::{Path, PathBuf};
 
 /// Runs `gradle wrapper` in a project root. Tests pass a fake.
@@ -38,7 +38,7 @@ pub enum ScaffoldError {
     #[error("{0}")]
     Apply(String),
     #[error(transparent)]
-    Lock(#[from] lock::LockError),
+    Scope(#[from] ext_new::ScopeError),
 }
 
 impl Coded for ScaffoldError {
@@ -46,30 +46,9 @@ impl Coded for ScaffoldError {
         match self {
             Self::Plan(_) => ErrorCode::InvalidArguments,
             Self::Apply(_) => ErrorCode::IoError,
-            Self::Lock(error) => error.code(),
+            Self::Scope(error) => error.code(),
         }
     }
-}
-
-/// Take the workspace lock that covers a project folder, or none when nothing can hold one.
-///
-/// The solution that contains the folder gives the lock. Without a solution, an existing
-/// extension project locks itself. A folder to create is not locked: it must stay empty.
-fn lock_for(root: &Path) -> Result<Option<lock::WorkspaceLock>, lock::LockError> {
-    let mut start = root;
-    while !start.exists() {
-        match start.parent() {
-            Some(parent) => start = parent,
-            None => return Ok(None),
-        }
-    }
-    if let Ok(solution) = crate::core::config::Solution::discover(start) {
-        return lock::acquire_for(&solution, "ext scaffold").map(Some);
-    }
-    if root.join("configfiles/metadata.xml").is_file() || root.join("metadata.xml").is_file() {
-        return lock::acquire(root, "ext scaffold", &[]).map(Some);
-    }
-    Ok(None)
 }
 
 /// Plan the scaffold, write it when asked, and then give a new Gradle project its wrapper so it
@@ -83,13 +62,28 @@ pub fn scaffold(
     request: ScaffoldRequest<'_>,
     wrapper: WrapperRunner<'_>,
 ) -> Result<ScaffoldOutcome, ScaffoldError> {
+    scaffold_observed(request, wrapper, &|| {})
+}
+
+/// `scaffold`, calling `applied` right after the plan is written, while the lock is still held.
+/// A test uses it to prove the lock covers the write.
+fn scaffold_observed(
+    request: ScaffoldRequest<'_>,
+    wrapper: WrapperRunner<'_>,
+    applied: &dyn Fn(),
+) -> Result<ScaffoldOutcome, ScaffoldError> {
     let ScaffoldRequest { root, plan, apply } = request;
     // Held through plan and apply, so both see one state of the project. The wrapper and check run
     // after it is released.
-    let held = if apply { lock_for(&root)? } else { None };
+    let held = if apply {
+        ext_new::lock_for(&root, "ext scaffold")?
+    } else {
+        None
+    };
     let plan = plan().map_err(ScaffoldError::Plan)?;
     if apply {
         plan.apply().map_err(ScaffoldError::Apply)?;
+        applied();
     }
     drop(held);
     let wrapper = (apply
@@ -143,6 +137,7 @@ pub fn build(request: &BuildRequest) -> Result<ext_build::Built, BuildError> {
 mod tests {
     use super::*;
     use crate::core::ext_new::{AddOptions, Kind};
+    use crate::core::lock;
     use std::cell::Cell;
 
     fn gradle_plan(root: &Path) -> Result<ext_new::Plan, String> {
@@ -220,6 +215,94 @@ mod tests {
             std::fs::read(root.join("configfiles/metadata.xml")).unwrap(),
             metadata
         );
+    }
+
+    /// A solution at `dir` with an extension project in `dir/ext`, written without a lock.
+    fn solution_with_project(dir: &Path) -> (crate::core::config::Solution, PathBuf) {
+        std::fs::write(dir.join("twaco.toml"), "[[project]]\nname = \"P\"\n").unwrap();
+        let root = dir.join("ext");
+        gradle_plan(&root).unwrap().apply().unwrap();
+        let solution = crate::core::config::Solution::load(&dir.join("twaco.toml")).unwrap();
+        (solution, root)
+    }
+
+    fn scaffold_resource(
+        root: &Path,
+        planned: &Cell<u32>,
+    ) -> Result<ScaffoldOutcome, ScaffoldError> {
+        scaffold(
+            ScaffoldRequest {
+                root: root.to_path_buf(),
+                plan: &|| {
+                    planned.set(planned.get() + 1);
+                    add_resource(root, "Helper")
+                },
+                apply: true,
+            },
+            &|_: &Path| Ok(String::new()),
+        )
+    }
+
+    #[test]
+    fn the_enclosing_solution_lock_is_taken_not_the_projects() {
+        let dir = tempfile::tempdir().unwrap();
+        let (solution, root) = solution_with_project(dir.path());
+        let _held = lock::acquire_for(&solution, "other writer").unwrap();
+        let planned = Cell::new(0);
+        let error = scaffold_resource(&root, &planned).err().unwrap();
+        assert_eq!(error.code(), ErrorCode::WorkspaceLocked);
+        assert_eq!(planned.get(), 0, "planning waits for the lock");
+    }
+
+    #[test]
+    fn a_malformed_twaco_toml_above_the_project_refuses_the_scaffold() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, root) = solution_with_project(dir.path());
+        std::fs::write(dir.path().join("twaco.toml"), "[[project\n").unwrap();
+        let planned = Cell::new(0);
+        let error = scaffold_resource(&root, &planned).err().unwrap();
+        assert_eq!(error.code(), ErrorCode::InvalidData, "{error}");
+        assert!(matches!(error, ScaffoldError::Scope(_)), "{error}");
+        assert_eq!(planned.get(), 0);
+        assert!(!root.join("src/main/java").join("Helper.java").exists());
+    }
+
+    #[test]
+    fn the_lock_covers_planning_and_the_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let (solution, root) = solution_with_project(dir.path());
+        let refused = |what: &Cell<u32>| {
+            let error = lock::acquire_for(&solution, "probe").err();
+            if matches!(error, Some(lock::LockError::Held { .. })) {
+                what.set(what.get() + 1);
+            }
+        };
+        let while_planning = Cell::new(0);
+        let after_write = Cell::new(0);
+        let metadata = std::fs::read(root.join("configfiles/metadata.xml")).unwrap();
+        scaffold_observed(
+            ScaffoldRequest {
+                root: root.clone(),
+                plan: &|| {
+                    refused(&while_planning);
+                    add_resource(&root, "Helper")
+                },
+                apply: true,
+            },
+            &|_: &Path| Ok(String::new()),
+            &|| {
+                assert_ne!(
+                    std::fs::read(root.join("configfiles/metadata.xml")).unwrap(),
+                    metadata,
+                    "the write is done"
+                );
+                refused(&after_write);
+            },
+        )
+        .unwrap();
+        assert_eq!(while_planning.get(), 1, "the lock is held while planning");
+        assert_eq!(after_write.get(), 1, "the lock is held after the write");
+        lock::acquire_for(&solution, "after").unwrap();
     }
 
     #[test]
