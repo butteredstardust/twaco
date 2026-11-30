@@ -869,7 +869,15 @@ pub(crate) fn color(value: &str) -> Result<String, NewError> {
     )))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread read a media file. Lets a test prove planning reads it once.
+    static MEDIA_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(crate) fn media_content(path: &Path) -> Result<String, NewError> {
+    #[cfg(test)]
+    MEDIA_READS.with(|reads| reads.set(reads.get() + 1));
     let bytes = std::fs::read(path)
         .map_err(|error| NewError::Invalid(format!("{}: {error}", path.display())))?;
     if bytes.len() > 10 * 1024 * 1024 {
@@ -2665,7 +2673,13 @@ mod tests {
         std::fs::write(&image, &png).unwrap();
         let mut media = request(Kind::Media, "Acme.Orders.Pixel_MD");
         media.file = Some(image.clone());
+        MEDIA_READS.with(|reads| reads.set(0));
         let plan = plan(&solution, &media).unwrap();
+        assert_eq!(
+            MEDIA_READS.with(std::cell::Cell::get),
+            1,
+            "planning must read the media file exactly once"
+        );
         std::fs::remove_file(&image).unwrap();
         let xml = String::from_utf8(plan.entity).unwrap();
         let encoded = base64::engine::general_purpose::STANDARD.encode(&png);

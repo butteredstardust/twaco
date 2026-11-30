@@ -80,6 +80,12 @@ impl CompilerRunner for ProcessCompiler {
                 ),
             ));
         }
+        if finished.detached {
+            return Err(Error::new(
+                ErrorKind::TimedOut,
+                "TypeScript compiler left a background process holding its output; it was stopped",
+            ));
+        }
         if finished.truncated {
             return Err(Error::new(
                 ErrorKind::FileTooLarge,

@@ -199,7 +199,8 @@ where
     };
     let build = if request.build {
         let _phase = progress::phase(progress, "building the extension", Some(1));
-        let commands = ext_build::make(&root, &identity).map_err(undo)?;
+        let commands =
+            ext_build::make(&root, &identity, solution.package.build_timeout()).map_err(undo)?;
         progress.advance(1);
         Some(commands.join(" && "))
     } else {

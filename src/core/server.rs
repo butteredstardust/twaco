@@ -1842,6 +1842,40 @@ mod tests {
         assert_eq!(result.ok().unwrap().body, b"0123456789abcde");
     }
 
+    /// The request URL can carry a secret (an entity name or a parameter), so an oversize error
+    /// shows the URL scrubbed.
+    #[test]
+    fn a_response_over_the_size_limit_scrubs_a_credential_in_the_url() {
+        let secret = "pw-secret-12345";
+        let agent = Client::new(Profile {
+            url: "http://127.0.0.1/".into(),
+            username: "u".into(),
+            password: secret.into(),
+            app_key: None,
+            sdk: None,
+            extra: Default::default(),
+        })
+        .agent;
+        let (base, server) = serve_once("200 OK", "0123456789abcdefXYZ");
+        let url = format!("{base}Things/{secret}/Services");
+        let limits = BodyLimits {
+            success: 16,
+            error: 8,
+        };
+        let failure = send(&agent, Method::Get, &url, &[], None, None, limits)
+            .err()
+            .expect("a 19 byte body is over 16");
+        server.join().unwrap();
+        // The raw error still holds the secret, so the scrub is what removes it.
+        assert!(format!("{:?}", failure.error).contains(secret));
+        let error = failure.error.scrubbed(&[Secret::from(secret)]);
+        let ServerError::ResponseTooLarge { url: reported, .. } = &error else {
+            panic!("expected ResponseTooLarge, got {error:?}");
+        };
+        assert!(reported.contains("<redacted>"), "{reported}");
+        assert!(!error.to_string().contains(secret), "{error}");
+    }
+
     /// A refused install answers 406 with its report, which is read, and scrubbed like any error.
     #[test]
     fn an_upload_406_report_is_read_and_scrubbed() {

@@ -2238,6 +2238,11 @@ fn run_hook(solution: &Solution, hook: &super::config::Check) -> GateResult {
         ));
         return result;
     }
+    if finished.detached {
+        result.broken =
+            Some("left a background process holding its output; it was stopped".to_string());
+        return result;
+    }
     if finished.truncated {
         result.broken = Some(format!("printed more than {OUTPUT_CAP} bytes"));
         return result;
@@ -3394,6 +3399,24 @@ name = \"P\"
         assert!(mine("hook finished"), "{logs}");
         assert!(logs.contains("exit=0"), "{logs}");
         assert!(!logs.contains("probe-log-5d1e"), "{logs}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hook_that_leaves_a_background_process_holding_its_output_is_broken() {
+        let (_dir, _, solution) = live_solution();
+        let result = run_hook(
+            &solution,
+            &super::super::config::Check {
+                name: "leaver".to_string(),
+                command: vec!["sh".into(), "-c".into(), "sleep 30 &".into()],
+                gate: false,
+                needs_credentials: false,
+                timeout_seconds: 30,
+            },
+        );
+        let broken = result.broken.expect("the hook is broken");
+        assert!(broken.contains("background process"), "{broken}");
     }
 
     #[test]

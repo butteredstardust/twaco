@@ -199,3 +199,115 @@ fn a_widget_project_is_identified_by_its_package_json() {
     );
     assert_eq!(identity.file(), "package.json");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_build_that_outlives_its_deadline_is_killed() {
+    let root = tempfile::tempdir().unwrap();
+    let started = std::time::Instant::now();
+    let error = run_with(
+        root.path(),
+        "sleep",
+        &["30"],
+        None,
+        Duration::from_millis(200),
+    )
+    .unwrap_err();
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(error.contains("sleep 30 did not finish within"), "{error}");
+    assert!(error.contains("build_timeout_seconds"), "{error}");
+}
+
+/// Sets a credential variable and removes it again when the test ends.
+#[cfg(unix)]
+struct Credential(&'static str);
+
+#[cfg(unix)]
+impl Credential {
+    fn set(name: &'static str, value: &str) -> Self {
+        std::env::set_var(name, value);
+        Credential(name)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Credential {
+    fn drop(&mut self) {
+        std::env::remove_var(self.0);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_build_does_not_inherit_the_credential_environment() {
+    let _credential = Credential::set("TWACO_EXT_BUILD_STRIP_PASSWORD", "strip-me-9f3a");
+    let root = tempfile::tempdir().unwrap();
+    let error = run_with(
+        root.path(),
+        "sh",
+        &[
+            "-c",
+            "echo \"seen=[$TWACO_EXT_BUILD_STRIP_PASSWORD]\"; exit 1",
+        ],
+        None,
+        Duration::from_secs(20),
+    )
+    .unwrap_err();
+    // Redaction alone would print `seen=[<redacted>]`. An empty value proves the child never got it.
+    assert!(error.contains("seen=[]"), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failing_build_never_prints_a_credential_value() {
+    let _credential = Credential::set("TWACO_EXT_BUILD_ECHO_PASSWORD", "echo-me-7c41");
+    let root = tempfile::tempdir().unwrap();
+    let error = run_with(
+        root.path(),
+        "sh",
+        &["-c", "echo 'cannot sign with echo-me-7c41'; exit 1"],
+        None,
+        Duration::from_secs(20),
+    )
+    .unwrap_err();
+    assert!(!error.contains("echo-me-7c41"), "{error}");
+    assert!(error.contains("<redacted>"), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_timed_out_build_kills_the_processes_it_started() {
+    let root = tempfile::tempdir().unwrap();
+    let pid_file = root.path().join("pid");
+    let script = format!("sleep 30 & echo $! > '{}'; sleep 30", pid_file.display());
+    let error = run_with(
+        root.path(),
+        "sh",
+        &["-c", &script],
+        None,
+        Duration::from_millis(800),
+    )
+    .unwrap_err();
+    assert!(error.contains("did not finish within"), "{error}");
+    let pid: i32 = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    // A killed orphan stays a zombie until init reaps it, so ask `ps` for its state too.
+    let gone = (0..100).any(|_| {
+        // SAFETY: signal 0 only tests whether the process exists.
+        let exists = unsafe { libc::kill(pid, 0) } == 0;
+        let state = std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid.to_string()])
+            .output()
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+            .unwrap_or_default();
+        let alive = exists && !state.is_empty() && !state.starts_with('Z');
+        if alive {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        !alive
+    });
+    assert!(gone, "build descendant {pid} survived");
+}
