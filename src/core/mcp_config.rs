@@ -225,8 +225,8 @@ pub fn plan(
     })
 }
 
-/// Write the planned file: the old one is copied to `<file>.twaco-backup-<stamp>` first, and the
-/// new one goes in by an atomic rename. Returns the backup's path, if there was a file to back up.
+/// Write the planned file: the old one is saved to `<file>.twaco-backup-<stamp>` first (a counter
+/// follows the stamp when that name is taken), and the new one goes in by an atomic rename. Returns the backup's path, if there was a file to back up.
 pub fn apply(plan: &Plan) -> Result<Option<PathBuf>, String> {
     let (Some(file), Some(after)) = (&plan.file, &plan.after) else {
         return Ok(None);
@@ -256,8 +256,24 @@ pub fn apply(plan: &Plan) -> Result<Option<PathBuf>, String> {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let backup = dir.join(format!("{name}.twaco-backup-{stamp}"));
-        std::fs::copy(file, &backup).map_err(|e| format!("{}: {e}", backup.display()))?;
+        // The backup is created, never replaced: a taken name (a backup from the same second, a
+        // link) gets a counter suffix, and the next name is tried.
+        let old = now.as_deref().unwrap_or_default().as_bytes();
+        let mut attempt = 0u32;
+        let backup = loop {
+            let candidate = if attempt == 0 {
+                dir.join(format!("{name}.twaco-backup-{stamp}"))
+            } else {
+                dir.join(format!("{name}.twaco-backup-{stamp}-{attempt}"))
+            };
+            match super::workspace::atomic_create(&candidate, old) {
+                Ok(()) => break candidate,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 1000 => {
+                    attempt += 1;
+                }
+                Err(e) => return Err(format!("{}: {e}", candidate.display())),
+            }
+        };
         Some(backup)
     } else {
         None
@@ -510,6 +526,55 @@ mod tests {
             .file_type()
             .is_symlink());
         assert!(!missing.exists());
+    }
+
+    /// Two changes in one second each keep the file they replaced.
+    #[test]
+    fn two_backups_in_the_same_second_both_survive() {
+        let dir = tempfile::tempdir().unwrap();
+        let (project, home) = (dir.path().join("p"), dir.path().join("h"));
+        let file = home.join(".codex/config.toml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let first = "model = \"one\"\n";
+        std::fs::write(&file, first).unwrap();
+        let first_backup = apply(&plan_codex(&home, &project)).unwrap().unwrap();
+        let second = std::fs::read_to_string(&file).unwrap();
+        // Another client edit, so the next plan changes the file again.
+        let edited = second.replace("[mcp_servers.twaco]", "[mcp_servers.other]");
+        std::fs::write(&file, &edited).unwrap();
+        let second_backup = apply(&plan_codex(&home, &project)).unwrap().unwrap();
+        assert_ne!(first_backup, second_backup);
+        assert_eq!(std::fs::read_to_string(&first_backup).unwrap(), first);
+        assert_eq!(std::fs::read_to_string(&second_backup).unwrap(), edited);
+    }
+
+    /// A link at the backup name is not followed.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_at_the_backup_name_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (project, home) = (dir.path().join("p"), dir.path().join("h"));
+        let file = home.join(".codex/config.toml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let original = "model = \"x\"\n";
+        std::fs::write(&file, original).unwrap();
+        let target = dir.path().join("victim");
+        std::fs::write(&target, "keep").unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        for stamp in now - 2..=now + 5 {
+            let name = format!("config.toml.twaco-backup-{stamp}");
+            std::os::unix::fs::symlink(&target, file.with_file_name(name)).unwrap();
+        }
+        let backup = apply(&plan_codex(&home, &project)).unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+        assert!(!std::fs::symlink_metadata(&backup)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), original);
     }
 
     #[test]

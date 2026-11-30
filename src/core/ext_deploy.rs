@@ -146,9 +146,9 @@ where
         (None, _) => None,
     };
     let bump = wanted.map(|parts| format!("{local} -> {}", show_version(parts)));
-    // npm writes the new version into the lock file as it builds; it goes back with package.json.
-    // Each lock file as it was, or `None` when there was none: one the failed attempt created
-    // goes again.
+    // WARNING: A failed run never restores or removes a lock file. An editor or package manager
+    // may change one legitimately during a long build. Each lock file as it was, or `None` when
+    // there was none, so the error can name the ones the run changed or created.
     let locks: Vec<(PathBuf, Option<Vec<u8>>)> = match identity.source {
         Source::PackageJson => [
             "package-lock.json",
@@ -173,22 +173,39 @@ where
         }
         _ => local.clone(),
     };
+    // Names (never contents) of the lock files the run changed, removed or created.
+    let touched = || -> String {
+        let names = |created: bool| -> Vec<String> {
+            locks
+                .iter()
+                .filter(|(path, before)| {
+                    let now = std::fs::read(path).ok();
+                    match before {
+                        None => created && now.is_some(),
+                        Some(bytes) => !created && now.as_ref() != Some(bytes),
+                    }
+                })
+                .filter_map(|(path, _)| path.file_name())
+                .map(|name| name.to_string_lossy().into_owned())
+                .collect()
+        };
+        let mut note = String::new();
+        for (verb, list) in [("changed", names(false)), ("created", names(true))] {
+            if !list.is_empty() {
+                note.push_str(&format!(
+                    "\n(the failed run {verb} {}; twaco leaves the lock files as they are)",
+                    list.join(", ")
+                ));
+            }
+        }
+        note
+    };
     // Until the server has the package, a failure puts the version back.
     let bumped = sending != local;
     let undo = |error: String| -> String {
+        let error = format!("{error}{}", touched());
         if !bumped {
             return error;
-        }
-        for (path, before) in &locks {
-            match (before, std::fs::read(path).ok()) {
-                (Some(bytes), now) if now.as_ref() != Some(bytes) => {
-                    let _ = replace(path, bytes);
-                }
-                (None, Some(_)) => {
-                    let _ = std::fs::remove_file(path);
-                }
-                _ => {}
-            }
         }
         match write_version(&root, &identity, &local) {
             Ok(()) => format!("{error}\n({key} is {local} again)"),
@@ -275,11 +292,15 @@ where
                     {
                         undo(error)
                     }
-                    Ok(_) => format!("{error}\n(the server has {package} {sending}; {key} stays)"),
+                    Ok(_) => format!(
+                        "{error}{}\n(the server has {package} {sending}; {key} stays)",
+                        touched()
+                    ),
                     Err(_) => format!(
-                "{error}\n(the server could not be asked whether it has {package} {sending}; \
-                         {key} stays {sending})"
-            ),
+                        "{error}{}\n(the server could not be asked whether it has {package} \
+                         {sending}; {key} stays {sending})",
+                        touched()
+                    ),
                 }
             })?;
     deployed.validated = true;
@@ -462,6 +483,8 @@ mod tests {
         queue: bool,
         fail: Option<bool>,
         uploads: RefCell<Vec<bool>>,
+        /// Files the install writes, as a package manager does during a run.
+        touch: Vec<(PathBuf, &'static str)>,
     }
 
     impl Remote for &Fake {
@@ -484,6 +507,11 @@ mod tests {
 
         fn upload(&self, _: &str, zip: &[u8], validate: bool) -> Result<Value, ServerError> {
             self.uploads.borrow_mut().push(validate);
+            if !validate {
+                for (path, text) in &self.touch {
+                    std::fs::write(path, text).unwrap();
+                }
+            }
             let mut rows =
                 vec![json!({ "validate": { "rows": [{ "extensionReportStatus": 0 }] } })];
             if !validate {
@@ -519,6 +547,7 @@ mod tests {
             queue: false,
             fail: None,
             uploads: RefCell::new(Vec::new()),
+            touch: Vec::new(),
         }
     }
 
@@ -708,6 +737,48 @@ mod tests {
         assert!(std::fs::read_to_string(&metadata)
             .unwrap()
             .contains("\"1.0.1\""));
+    }
+
+    /// A widget project (package.json) with a built zip at version 1.0.0.
+    fn npm_setup() -> (tempfile::TempDir, Solution, PathBuf) {
+        let (guard, solution, extension) = setup("1.0.0", "1.0.0");
+        std::fs::remove_dir_all(extension.join("configfiles")).unwrap();
+        std::fs::remove_dir_all(extension.join("ui")).unwrap();
+        std::fs::remove_file(extension.join("extension.properties")).unwrap();
+        std::fs::write(
+            extension.join("package.json"),
+            r#"{"name":"acme","packageName":"Acme","version":"1.0.0","scripts":{"build":"true"}}"#,
+        )
+        .unwrap();
+        write_zip(&extension, "1.0.1");
+        (guard, solution, extension)
+    }
+
+    #[test]
+    fn a_failed_deploy_leaves_lock_files_and_names_them() {
+        let (_guard, solution, extension) = npm_setup();
+        let changed = extension.join("package-lock.json");
+        let created = extension.join("yarn.lock");
+        let untouched = extension.join("pnpm-lock.yaml");
+        std::fs::write(&changed, "before").unwrap();
+        std::fs::write(&untouched, "same").unwrap();
+        let mut server = fake(&[("Acme", "1.0.0")], &[]);
+        server.fail = Some(false);
+        server.touch = vec![(changed.clone(), "SECRET-after"), (created.clone(), "new")];
+        let error = run(&solution, &server, &request(Some(Bump::Patch), true)).unwrap_err();
+        assert!(error.contains("connection reset"), "{error}");
+        assert!(error.contains("changed package-lock.json"), "{error}");
+        assert!(error.contains("created yarn.lock"), "{error}");
+        assert!(!error.contains("pnpm-lock.yaml"), "{error}");
+        assert!(!error.contains("SECRET"), "names only: {error}");
+        assert_eq!(std::fs::read_to_string(&changed).unwrap(), "SECRET-after");
+        assert_eq!(std::fs::read_to_string(&created).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(&untouched).unwrap(), "same");
+        let package = std::fs::read_to_string(extension.join("package.json")).unwrap();
+        assert!(
+            package.contains("\"1.0.0\""),
+            "the version is put back: {package}"
+        );
     }
 
     #[test]
