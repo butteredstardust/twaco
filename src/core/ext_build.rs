@@ -381,11 +381,12 @@ fn run_with(
     // The group is dead, so the pipes reach end of file. The grace only bounds a pipe handed to
     // a process outside the group.
     let mut refused = false;
+    let secrets = child::credential_values();
     let text: String = [stdout, stderr]
         .into_iter()
         .flatten()
         .map(|tail| {
-            let (text, seen) = tail.text(Duration::from_secs(5));
+            let (text, seen) = tail.text(Duration::from_secs(5), &secrets);
             refused |= seen;
             text
         })
@@ -393,7 +394,6 @@ fn run_with(
     if !status.success() {
         // Known credential values go first. Keyword masking would otherwise cut a value such as
         // `opaque-token:suffix` in the middle, so the value no longer matches and its start stays.
-        let secrets = child::credential_values();
         let text = child::redact(&text, &secrets);
         let lines: Vec<String> = text.lines().map(masked).collect();
         let mut tail = lines[lines.len().saturating_sub(30)..].join("\n");
@@ -465,22 +465,58 @@ struct Tail {
     kept: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<u8>>>,
     /// Whether [`OPENSSL_REFUSED`] went by, however much output followed it.
     refused: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Whether the oldest bytes were dropped, so the text can start inside a secret.
+    cut: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ended: std::sync::mpsc::Receiver<()>,
 }
 
 impl Tail {
     /// What was read, once the stream ends or `grace` passes, and whether Node refused MD4.
-    fn text(self, grace: std::time::Duration) -> (String, bool) {
+    ///
+    /// When the oldest bytes were dropped, a known secret can be cut in two. Its remaining end
+    /// no longer matches the whole value, so `secrets` also masks such a leading remainder.
+    fn text(
+        self,
+        grace: std::time::Duration,
+        secrets: &[crate::core::profile::Secret],
+    ) -> (String, bool) {
         let _ = self.ended.recv_timeout(grace);
         let mut kept = self
             .kept
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let bytes = kept.make_contiguous();
+        let cut = self.cut.load(std::sync::atomic::Ordering::Relaxed);
+        let masked = if cut {
+            mask_cut_start(bytes, secrets)
+        } else {
+            0
+        };
+        let mut text = String::from_utf8_lossy(&bytes[masked..]).into_owned();
+        if masked > 0 {
+            text.insert_str(0, "<redacted>");
+        }
         (
-            String::from_utf8_lossy(kept.make_contiguous()).into_owned(),
+            text,
             self.refused.load(std::sync::atomic::Ordering::Relaxed),
         )
     }
+}
+
+/// How many leading bytes of `bytes` are the end of a known secret whose start was dropped.
+///
+/// A remainder shorter than a short secret is left, as it would match ordinary words.
+fn mask_cut_start(bytes: &[u8], secrets: &[crate::core::profile::Secret]) -> usize {
+    secrets
+        .iter()
+        .map(|secret| secret.expose().as_bytes())
+        .filter(|value| value.len() > child::SHORT_SECRET)
+        .flat_map(|value| {
+            (child::SHORT_SECRET..value.len())
+                .filter(|&length| bytes.starts_with(&value[value.len() - length..]))
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 fn tail_of(mut stream: impl std::io::Read + Send + 'static) -> Tail {
@@ -492,6 +528,8 @@ fn tail_of(mut stream: impl std::io::Read + Send + 'static) -> Tail {
     let (done, ended) = std::sync::mpsc::channel();
     let writer = std::sync::Arc::clone(&kept);
     let seen = std::sync::Arc::clone(&refused);
+    let cut = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let dropped = std::sync::Arc::clone(&cut);
     std::thread::spawn(move || {
         let marker = OPENSSL_REFUSED.as_bytes();
         let mut buffer = [0u8; 8192];
@@ -513,6 +551,9 @@ fn tail_of(mut stream: impl std::io::Read + Send + 'static) -> Tail {
                 }
             }
             let excess = kept.len().saturating_sub(KEEP);
+            if excess > 0 {
+                dropped.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             kept.drain(..excess);
         }
         let _ = done.send(());
@@ -520,6 +561,7 @@ fn tail_of(mut stream: impl std::io::Read + Send + 'static) -> Tail {
     Tail {
         kept,
         refused,
+        cut,
         ended,
     }
 }

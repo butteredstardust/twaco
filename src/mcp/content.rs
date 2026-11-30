@@ -1075,13 +1075,14 @@ pub(crate) fn ext_new_tool(
             sdk.as_deref()
         },
     };
-    let plan = if arguments.widget {
-        crate::core::ext_widget::new_widget(&folder, &options)
-    } else {
-        crate::core::ext_new::new_extension(&folder, &options)
-    }
-    .map_err(ToolError::invalid)?;
-    scaffold_result(plan, arguments.dry_run)
+    let plan = || {
+        if arguments.widget {
+            crate::core::ext_widget::new_widget(&folder, &options)
+        } else {
+            crate::core::ext_new::new_extension(&folder, &options)
+        }
+    };
+    scaffold_result(&folder, &plan, arguments.dry_run)
 }
 
 pub(crate) fn ext_add_tool(
@@ -1108,24 +1109,30 @@ pub(crate) fn ext_add_tool(
     } else {
         arguments.name.clone()
     };
-    let plan = crate::core::ext_new::add(
-        &folder,
-        &crate::core::ext_new::AddOptions {
-            kind,
-            name: &name,
-            package: arguments.package.as_deref(),
-            base: arguments.base.as_deref(),
-            description: arguments.description.as_deref(),
-        },
-    )
-    .map_err(ToolError::invalid)?;
-    scaffold_result(plan, arguments.dry_run)
+    let plan = || {
+        crate::core::ext_new::add(
+            &folder,
+            &crate::core::ext_new::AddOptions {
+                kind,
+                name: &name,
+                package: arguments.package.as_deref(),
+                base: arguments.base.as_deref(),
+                description: arguments.description.as_deref(),
+            },
+        )
+    };
+    scaffold_result(&folder, &plan, arguments.dry_run)
 }
 
-fn scaffold_result(plan: crate::core::ext_new::Plan, dry_run: bool) -> Result<Value, ToolError> {
+fn scaffold_result(
+    root: &std::path::Path,
+    plan: crate::core::commands::ext::Planner<'_>,
+    dry_run: bool,
+) -> Result<Value, ToolError> {
     use crate::core::commands::ext as command;
     let outcome = command::scaffold(
         command::ScaffoldRequest {
+            root: root.to_path_buf(),
             plan,
             apply: !dry_run,
         },

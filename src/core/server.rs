@@ -1906,6 +1906,53 @@ mod tests {
         assert!(error.to_string().contains("<redacted>"), "{error}");
     }
 
+    /// The public request path returns an oversize error to callers. The URL can carry a secret,
+    /// so the error they receive must hold the URL scrubbed, not only the helper's result.
+    #[test]
+    fn an_oversize_error_body_returns_an_error_without_the_credential_in_its_url() {
+        use std::io::{Read, Write};
+        let secret = "pw-secret-24680";
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 8192];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let read = stream.read(&mut buffer).unwrap();
+                assert!(read > 0, "connection closed before the headers ended");
+                request.extend_from_slice(&buffer[..read]);
+            }
+            let body = vec![b'e'; 1024 * 1024 + 4096];
+            let head = format!(
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            // The client stops reading at the limit, so the write may fail. That is expected.
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(&body);
+        });
+        let client = Client::new(Profile {
+            url: format!("http://{address}/Thingworx"),
+            username: "u".into(),
+            password: secret.into(),
+            app_key: None,
+            sdk: None,
+            extra: Default::default(),
+        });
+        let error = client
+            .fetch_web_file(&format!("Things/{secret}/Services"))
+            .unwrap_err();
+        server.join().unwrap();
+        let ServerError::ResponseTooLarge { url, limit, .. } = &error else {
+            panic!("expected ResponseTooLarge, got {error:?}");
+        };
+        assert_eq!(*limit, MAX_ERROR_BODY_BYTES);
+        assert!(url.contains("<redacted>"), "{url}");
+        assert!(!format!("{error:?}").contains(secret), "{error:?}");
+        assert!(!error.to_string().contains(secret), "{error}");
+    }
+
     /// A refused install answers 406 with its report, which is read, and scrubbed like any error.
     #[test]
     fn an_upload_406_report_is_read_and_scrubbed() {

@@ -779,12 +779,14 @@ pub(crate) fn ext_new_cmd(args: &Ext) -> u8 {
             sdk.as_deref()
         },
     };
-    let plan = if scaffold.widget {
-        twaco::core::ext_widget::new_widget(&root, &options)
-    } else {
-        twaco::core::ext_new::new_extension(&root, &options)
+    let plan = || {
+        if scaffold.widget {
+            twaco::core::ext_widget::new_widget(&root, &options)
+        } else {
+            twaco::core::ext_new::new_extension(&root, &options)
+        }
     };
-    finish_scaffold(args, plan)
+    finish_scaffold(args, &root, &plan)
 }
 
 /// `twaco ext add <kind> <name>`: a template, shape, resource, widget or jar in a project.
@@ -824,29 +826,29 @@ pub(crate) fn ext_add_cmd(args: &Ext) -> u8 {
         .dir
         .clone()
         .unwrap_or_else(|| std::path::PathBuf::from("."));
-    let plan = twaco::core::ext_new::add(
-        &root,
-        &twaco::core::ext_new::AddOptions {
-            kind,
-            name,
-            package: scaffold.package.as_deref(),
-            base: scaffold.base.as_deref(),
-            description: scaffold.description.as_deref(),
-        },
-    );
-    finish_scaffold(args, plan)
+    let plan = || {
+        twaco::core::ext_new::add(
+            &root,
+            &twaco::core::ext_new::AddOptions {
+                kind,
+                name,
+                package: scaffold.package.as_deref(),
+                base: scaffold.base.as_deref(),
+                description: scaffold.description.as_deref(),
+            },
+        )
+    };
+    finish_scaffold(args, &root, &plan)
 }
 
-fn finish_scaffold(args: &Ext, plan: Result<twaco::core::ext_new::Plan, String>) -> u8 {
-    let plan = match plan {
-        Ok(plan) => plan,
-        Err(error) => {
-            eprintln!("{} {error}", style::prefix());
-            return FAILED;
-        }
-    };
+fn finish_scaffold(
+    args: &Ext,
+    root: &std::path::Path,
+    plan: twaco::core::commands::ext::Planner<'_>,
+) -> u8 {
     let outcome = match twaco::core::commands::ext::scaffold(
         twaco::core::commands::ext::ScaffoldRequest {
+            root: root.to_path_buf(),
             plan,
             apply: args.apply.apply,
         },

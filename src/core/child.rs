@@ -478,7 +478,7 @@ pub(crate) fn strip_credentials(command: &mut Command) {
 }
 
 /// Secrets shorter than this are replaced only as whole tokens.
-const SHORT_SECRET: usize = 4;
+pub(crate) const SHORT_SECRET: usize = 4;
 
 /// Replace every known secret with a stable marker before text can leave the process.
 ///

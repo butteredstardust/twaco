@@ -4,15 +4,20 @@
 //! when `apply` is set. The build refuses a project that `ext check` faults.
 
 use crate::core::codes::{Coded, ErrorCode};
-use crate::core::{ext_build, ext_check, ext_new};
+use crate::core::{ext_build, ext_check, ext_new, lock};
 use std::path::{Path, PathBuf};
 
 /// Runs `gradle wrapper` in a project root. Tests pass a fake.
 pub type WrapperRunner<'a> = &'a dyn Fn(&Path) -> Result<String, String>;
 
-/// A planned scaffold, and whether to write it.
-pub struct ScaffoldRequest {
-    pub plan: ext_new::Plan,
+/// Makes the plan. `scaffold` calls it once, under the lock when `apply` is set.
+pub type Planner<'a> = &'a dyn Fn() -> Result<ext_new::Plan, String>;
+
+/// A scaffold to plan, and whether to write it.
+pub struct ScaffoldRequest<'a> {
+    /// The project folder the plan writes into. It picks the lock.
+    pub root: PathBuf,
+    pub plan: Planner<'a>,
     pub apply: bool,
 }
 
@@ -29,29 +34,64 @@ pub struct ScaffoldOutcome {
 #[derive(Debug, thiserror::Error)]
 pub enum ScaffoldError {
     #[error("{0}")]
+    Plan(String),
+    #[error("{0}")]
     Apply(String),
+    #[error(transparent)]
+    Lock(#[from] lock::LockError),
 }
 
 impl Coded for ScaffoldError {
     fn code(&self) -> ErrorCode {
         match self {
+            Self::Plan(_) => ErrorCode::InvalidArguments,
             Self::Apply(_) => ErrorCode::IoError,
+            Self::Lock(error) => error.code(),
         }
     }
 }
 
-/// Write the plan when asked. A new Gradle project then gets its wrapper, so it builds where
-/// Gradle is not installed, and the result is checked.
+/// Take the workspace lock that covers a project folder, or none when nothing can hold one.
+///
+/// The solution that contains the folder gives the lock. Without a solution, an existing
+/// extension project locks itself. A folder to create is not locked: it must stay empty.
+fn lock_for(root: &Path) -> Result<Option<lock::WorkspaceLock>, lock::LockError> {
+    let mut start = root;
+    while !start.exists() {
+        match start.parent() {
+            Some(parent) => start = parent,
+            None => return Ok(None),
+        }
+    }
+    if let Ok(solution) = crate::core::config::Solution::discover(start) {
+        return lock::acquire_for(&solution, "ext scaffold").map(Some);
+    }
+    if root.join("configfiles/metadata.xml").is_file() || root.join("metadata.xml").is_file() {
+        return lock::acquire(root, "ext scaffold", &[]).map(Some);
+    }
+    Ok(None)
+}
+
+/// Plan the scaffold, write it when asked, and then give a new Gradle project its wrapper so it
+/// builds where Gradle is not installed. The result is checked.
+///
+/// WARNING: with `apply` set this holds the workspace lock while it plans and writes. A second
+/// writer is refused, so two runs cannot both pass the original-content check.
 ///
 /// WARNING: with `apply` set this writes files under the plan's root and runs `wrapper`.
 pub fn scaffold(
-    request: ScaffoldRequest,
+    request: ScaffoldRequest<'_>,
     wrapper: WrapperRunner<'_>,
 ) -> Result<ScaffoldOutcome, ScaffoldError> {
-    let ScaffoldRequest { plan, apply } = request;
+    let ScaffoldRequest { root, plan, apply } = request;
+    // Held through plan and apply, so both see one state of the project. The wrapper and check run
+    // after it is released.
+    let held = if apply { lock_for(&root)? } else { None };
+    let plan = plan().map_err(ScaffoldError::Plan)?;
     if apply {
         plan.apply().map_err(ScaffoldError::Apply)?;
     }
+    drop(held);
     let wrapper = (apply
         && plan.files.iter().any(|write| write.path == "build.gradle")
         && !plan.root.join("gradlew").exists())
@@ -105,7 +145,7 @@ mod tests {
     use crate::core::ext_new::{AddOptions, Kind};
     use std::cell::Cell;
 
-    fn gradle_plan(root: &Path) -> ext_new::Plan {
+    fn gradle_plan(root: &Path) -> Result<ext_new::Plan, String> {
         let options = ext_new::NewOptions {
             name: "Acme",
             package: None,
@@ -115,7 +155,113 @@ mod tests {
             description: None,
             sdk: None,
         };
-        ext_new::new_extension(root, &options).unwrap()
+        ext_new::new_extension(root, &options)
+    }
+
+    fn add_resource(root: &Path, name: &str) -> Result<ext_new::Plan, String> {
+        ext_new::add(
+            root,
+            &AddOptions {
+                kind: Kind::Resource,
+                name,
+                package: None,
+                base: None,
+                description: None,
+            },
+        )
+    }
+
+    #[test]
+    fn a_scaffold_plans_and_applies_under_the_workspace_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p");
+        scaffold(
+            ScaffoldRequest {
+                root: root.clone(),
+                plan: &|| gradle_plan(&root),
+                apply: true,
+            },
+            &|_: &Path| Ok(String::new()),
+        )
+        .unwrap();
+        let held = lock::acquire(&root, "other writer", &[]).unwrap();
+        let planned = Cell::new(0);
+        let error = scaffold(
+            ScaffoldRequest {
+                root: root.clone(),
+                plan: &|| {
+                    planned.set(planned.get() + 1);
+                    add_resource(&root, "Helper")
+                },
+                apply: true,
+            },
+            &|_: &Path| Ok(String::new()),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(error.code(), ErrorCode::WorkspaceLocked);
+        assert_eq!(planned.get(), 0, "planning waits for the lock");
+        let metadata = std::fs::read(root.join("configfiles/metadata.xml")).unwrap();
+        drop(held);
+        scaffold(
+            ScaffoldRequest {
+                root: root.clone(),
+                plan: &|| {
+                    planned.set(planned.get() + 1);
+                    add_resource(&root, "Helper")
+                },
+                apply: true,
+            },
+            &|_: &Path| Ok(String::new()),
+        )
+        .unwrap();
+        assert_eq!(planned.get(), 1);
+        assert_ne!(
+            std::fs::read(root.join("configfiles/metadata.xml")).unwrap(),
+            metadata
+        );
+    }
+
+    #[test]
+    fn a_dry_run_plans_without_the_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p");
+        scaffold(
+            ScaffoldRequest {
+                root: root.clone(),
+                plan: &|| gradle_plan(&root),
+                apply: true,
+            },
+            &|_: &Path| Ok(String::new()),
+        )
+        .unwrap();
+        let _held = lock::acquire(&root, "other writer", &[]).unwrap();
+        let outcome = scaffold(
+            ScaffoldRequest {
+                root: root.clone(),
+                plan: &|| add_resource(&root, "Helper"),
+                apply: false,
+            },
+            &|_: &Path| Ok(String::new()),
+        )
+        .unwrap();
+        assert!(!outcome.applied);
+    }
+
+    #[test]
+    fn a_plan_that_fails_is_an_invalid_arguments_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let error = scaffold(
+            ScaffoldRequest {
+                root: dir.path().to_path_buf(),
+                plan: &|| Err("no".to_string()),
+                apply: true,
+            },
+            &|_: &Path| Ok(String::new()),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(error.code(), ErrorCode::InvalidArguments);
     }
 
     #[test]
@@ -129,7 +275,8 @@ mod tests {
         };
         let outcome = scaffold(
             ScaffoldRequest {
-                plan: gradle_plan(&root),
+                root: root.clone(),
+                plan: &|| gradle_plan(&root),
                 apply: false,
             },
             &fake,
@@ -148,7 +295,8 @@ mod tests {
         let fake = |_: &Path| Ok("gradle wrapper --no-daemon".to_string());
         let outcome = scaffold(
             ScaffoldRequest {
-                plan: gradle_plan(&root),
+                root: root.clone(),
+                plan: &|| gradle_plan(&root),
                 apply: true,
             },
             &fake,
@@ -169,7 +317,8 @@ mod tests {
         let fake = |_: &Path| Err("gradle: not found".to_string());
         let outcome = scaffold(
             ScaffoldRequest {
-                plan: gradle_plan(&root),
+                root: root.clone(),
+                plan: &|| gradle_plan(&root),
                 apply: true,
             },
             &fake,
@@ -183,7 +332,7 @@ mod tests {
     fn an_existing_wrapper_is_kept() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("p");
-        let plan = gradle_plan(&root);
+        let plan = Cell::new(Some(gradle_plan(&root).unwrap()));
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(root.join("gradlew"), "#!/bin/sh\n").unwrap();
         let calls = Cell::new(0);
@@ -191,7 +340,15 @@ mod tests {
             calls.set(calls.get() + 1);
             Ok(String::new())
         };
-        let outcome = scaffold(ScaffoldRequest { plan, apply: true }, &fake).unwrap();
+        let outcome = scaffold(
+            ScaffoldRequest {
+                root: root.clone(),
+                plan: &|| Ok(plan.take().unwrap()),
+                apply: true,
+            },
+            &fake,
+        )
+        .unwrap();
         assert!(outcome.wrapper.is_none());
         assert_eq!(calls.get(), 0);
     }
@@ -202,28 +359,27 @@ mod tests {
         let root = dir.path().join("p");
         scaffold(
             ScaffoldRequest {
-                plan: gradle_plan(&root),
+                root: root.clone(),
+                plan: &|| gradle_plan(&root),
                 apply: true,
             },
             &|_: &Path| Ok(String::new()),
         )
         .unwrap();
-        let plan = ext_new::add(
-            &root,
-            &AddOptions {
-                kind: Kind::Resource,
-                name: "Helper",
-                package: None,
-                base: None,
-                description: None,
+        let outcome = scaffold(
+            ScaffoldRequest {
+                root: root.clone(),
+                plan: &|| add_resource(&root, "Helper"),
+                apply: true,
             },
+            &|_: &Path| panic!("no wrapper is needed"),
         )
         .unwrap();
-        assert!(plan.files.iter().all(|write| write.path != "build.gradle"));
-        let outcome = scaffold(ScaffoldRequest { plan, apply: true }, &|_: &Path| {
-            panic!("no wrapper is needed")
-        })
-        .unwrap();
+        assert!(outcome
+            .plan
+            .files
+            .iter()
+            .all(|write| write.path != "build.gradle"));
         assert!(outcome.wrapper.is_none());
         assert!(outcome.check.is_some());
     }
@@ -232,11 +388,16 @@ mod tests {
     fn an_unwritable_plan_is_an_io_error() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("p");
-        let plan = gradle_plan(&root);
+        let plan = Cell::new(Some(gradle_plan(&root).unwrap()));
         std::fs::write(&root, "a file where the project folder goes").unwrap();
-        let error = scaffold(ScaffoldRequest { plan, apply: true }, &|_: &Path| {
-            Ok(String::new())
-        })
+        let error = scaffold(
+            ScaffoldRequest {
+                root: root.clone(),
+                plan: &|| Ok(plan.take().unwrap()),
+                apply: true,
+            },
+            &|_: &Path| Ok(String::new()),
+        )
         .err()
         .unwrap();
         assert_eq!(error.code(), ErrorCode::IoError);

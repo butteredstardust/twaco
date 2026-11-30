@@ -119,7 +119,7 @@ fn node_refusing_md4_is_seen_however_much_output_follows() {
     output.extend_from_slice(OPENSSL_REFUSED.as_bytes());
     output.extend(std::iter::repeat_n(b'x', 200 * 1024));
     let (text, refused) =
-        tail_of(std::io::Cursor::new(output)).text(std::time::Duration::from_secs(5));
+        tail_of(std::io::Cursor::new(output)).text(std::time::Duration::from_secs(5), &[]);
     assert!(refused);
     assert!(
         !text.contains(OPENSSL_REFUSED),
@@ -290,6 +290,28 @@ fn a_password_that_contains_a_keyword_is_redacted_whole() {
     assert!(!error.contains("opaque"), "{error}");
     assert!(!error.contains("suffix"), "{error}");
     assert!(error.contains("<redacted>"), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_credential_cut_by_the_output_limit_is_still_hidden() {
+    let _credential = Credential::set("TWACO_EXT_BUILD_CUT_PASSWORD", "sk-live-ABCDEFGHIJKLMN");
+    let root = tempfile::tempdir().unwrap();
+    // The credential comes first. The filler then pushes its first 10 bytes out of the 64 KiB
+    // that are kept, so only `CDEFGHIJKLMN` is left to match.
+    let error = run_with(
+        root.path(),
+        "sh",
+        &[
+            "-c",
+            "printf sk-live-ABCDEFGHIJKLMN; head -c 65524 /dev/zero | tr '\\0' x; exit 1",
+        ],
+        None,
+        Duration::from_secs(20),
+    )
+    .unwrap_err();
+    assert!(!error.contains("CDEFGHIJKLMN"), "{}", &error[..200]);
+    assert!(error.contains("<redacted>"), "{}", &error[..200]);
 }
 
 #[cfg(unix)]
