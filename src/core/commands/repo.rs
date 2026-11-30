@@ -311,21 +311,11 @@ where
                                 mirrored(from).display()
                             ),
                             Ok(()) => {
-                                let moved = target
-                                    .parent()
-                                    .map_or(Ok(()), std::fs::create_dir_all)
-                                    .and_then(|()| std::fs::rename(mirrored(from), &target));
-                                match moved {
-                                    Ok(()) => {
-                                        workspace_access = Access::Write;
-                                        "the local copy moved with it".to_string()
-                                    }
-                                    Err(why) => format!(
-                                        "the local copy {} could not be moved to {}: {why}",
-                                        mirrored(from).display(),
-                                        target.display()
-                                    ),
+                                let (message, wrote) = move_local(&mirrored(from), &target);
+                                if wrote {
+                                    workspace_access = Access::Write;
                                 }
+                                message
                             }
                         });
                     }
@@ -413,6 +403,35 @@ where
     }
 }
 
+/// Move a mirrored file and say what happened; the flag tells whether the destination was
+/// written. One rename moves the file itself, so an edit that replaces the source meanwhile is
+/// never deleted. An existing target is kept, never replaced.
+fn move_local(from: &std::path::Path, target: &std::path::Path) -> (String, bool) {
+    let moved = target
+        .parent()
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| workspace::rename_no_replace(from, target));
+    match moved {
+        Ok(()) => ("the local copy moved with it".to_string(), true),
+        Err(why) if why.kind() == std::io::ErrorKind::AlreadyExists => (
+            format!(
+                "the local copy {} was kept: {} already exists",
+                from.display(),
+                target.display()
+            ),
+            false,
+        ),
+        Err(why) => (
+            format!(
+                "the local copy {} could not be moved to {}: {why}",
+                from.display(),
+                target.display()
+            ),
+            false,
+        ),
+    }
+}
+
 /// Refuse a mirror path that is not safe to move or remove: one that climbs out of the mirror,
 /// passes through a link or a junction below the solution root, or resolves outside the mirror.
 /// What lies behind a link is not the mirror's to change. The error says why.
@@ -468,6 +487,23 @@ fn mirror_path_check(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_move_keeps_a_destination_that_exists_and_leaves_the_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let (from, target) = (dir.path().join("a.txt"), dir.path().join("b.txt"));
+        std::fs::write(&from, b"source").unwrap();
+        std::fs::write(&target, b"mine").unwrap();
+        let (message, wrote) = move_local(&from, &target);
+        assert!(!wrote && message.contains("was kept"), "{message}");
+        assert_eq!(std::fs::read(&from).unwrap(), b"source");
+        assert_eq!(std::fs::read(&target).unwrap(), b"mine");
+        std::fs::remove_file(&target).unwrap();
+        let (message, wrote) = move_local(&from, &target);
+        assert!(wrote && message.contains("moved"), "{message}");
+        assert!(!from.exists() && std::fs::read(&target).unwrap() == b"source");
+    }
+
     use crate::core::server::ServerError;
     use serde_json::Value;
 

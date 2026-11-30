@@ -2964,6 +2964,7 @@ dependencies = [
  "ureq",
  "url",
  "uuid",
+ "windows-sys 0.61.2",
  "winresource",
  "zeroize",
  "zip",

@@ -940,7 +940,7 @@ pub(crate) fn export_tool(
         action: ExportAction::Xml {
             what,
             out,
-            force: true,
+            force: arguments.overwrite,
         },
         profile,
     };
@@ -993,7 +993,7 @@ pub(crate) fn package_tool(
             action,
             project: arguments.project.as_ref().cloned(),
             out,
-            force: true,
+            force: arguments.overwrite,
         },
     )
     .map_err(ToolError::coded)?;

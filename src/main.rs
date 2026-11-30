@@ -557,15 +557,9 @@ fn init_cmd(parsed: &Init) -> u8 {
         eprintln!("{} nothing written; `twaco init --write` creates {}, and adds/refreshes marked guidance in AGENTS.md and CLAUDE.md", cli::style::prefix(), target.display());
         return OK;
     }
-    // Created new, never renamed over: whatever is at the name, a file or a link, stays.
-    let created = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&target)
-        .and_then(|mut file| std::io::Write::write_all(&mut file, proposal.toml.as_bytes()));
-    match created {
+    match twaco::core::init::write_config(&target, &proposal) {
         Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+        Err(twaco::core::init::WriteConfigError::Exists) => {
             eprintln!(
                 "{} {} exists and is never overwritten; remove it first to start again",
                 cli::style::prefix(),
@@ -573,7 +567,7 @@ fn init_cmd(parsed: &Init) -> u8 {
             );
             return FAILED;
         }
-        Err(error) => {
+        Err(twaco::core::init::WriteConfigError::Io(error)) => {
             eprintln!("{} {}: {error}", cli::style::prefix(), target.display());
             return FAILED;
         }

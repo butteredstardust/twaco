@@ -76,7 +76,6 @@ impl Plan {
     }
 
     fn write_all(&self, made: &mut Vec<PathBuf>) -> Result<(), String> {
-        use std::io::Write as _;
         for write in &self.files {
             let path = self.root.join(&write.path);
             if let Some(parent) = path.parent() {
@@ -87,13 +86,10 @@ impl Plan {
                 |error: std::io::Error| format!("cannot write {}: {error}", path.display());
             match &write.original {
                 None => {
-                    let mut file = std::fs::OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(&path)
-                        .map_err(failed)?;
+                    // Whole or not at all: a killed process leaves no partial file to block a
+                    // retry. A refused name is not pushed, so cleanup never removes it.
+                    crate::core::workspace::atomic_create(&path, &write.bytes).map_err(failed)?;
                     made.push(path.clone());
-                    file.write_all(&write.bytes).map_err(failed)?;
                 }
                 Some(original) => {
                     if std::fs::read(&path).ok().as_ref() != Some(original) {
@@ -1068,6 +1064,43 @@ mod tests {
         .unwrap();
         plan.apply().unwrap();
         plan
+    }
+
+    #[test]
+    fn creating_over_an_existing_file_is_refused_and_a_scaffold_leaves_no_temporary() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("Acme_Pumps");
+        let plan = new_extension(&root, &options("Acme_Pumps")).unwrap();
+        let first = plan
+            .files
+            .iter()
+            .find(|write| write.action == "create")
+            .unwrap();
+        let existing = root.join(&first.path);
+        std::fs::create_dir_all(existing.parent().unwrap()).unwrap();
+        std::fs::write(&existing, b"mine").unwrap();
+        let error = plan.write_all(&mut Vec::new()).unwrap_err();
+        assert!(error.contains("cannot write"), "{error}");
+        assert_eq!(std::fs::read(&existing).unwrap(), b"mine");
+        // A refused apply removes only what it made, never the file that held the name.
+        assert!(plan.apply().is_err());
+        assert_eq!(std::fs::read(&existing).unwrap(), b"mine");
+
+        let clean = temporary.path().join("Clean");
+        new_extension(&clean, &options("Clean"))
+            .unwrap()
+            .apply()
+            .unwrap();
+        let mut stack = vec![clean];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                assert!(!path.to_string_lossy().ends_with(".twaco-tmp"), "{path:?}");
+                if path.is_dir() {
+                    stack.push(path);
+                }
+            }
+        }
     }
 
     #[test]

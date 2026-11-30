@@ -262,12 +262,9 @@ pub fn apply(plan: &Plan) -> Result<Option<PathBuf>, String> {
     } else {
         None
     };
-    let staged = dir.join(format!(".twaco-configure-{}", std::process::id()));
-    std::fs::write(&staged, after).map_err(|e| format!("{}: {e}", staged.display()))?;
-    if let Err(error) = std::fs::rename(&staged, file) {
-        let _ = std::fs::remove_file(&staged);
-        return Err(format!("{}: {error}", file.display()));
-    }
+    // The synced temporary has an unpredictable name and keeps the file's mode.
+    super::workspace::atomic_replace(file, after.as_bytes())
+        .map_err(|e| format!("{}: {e}", file.display()))?;
     Ok(backup)
 }
 
@@ -425,6 +422,35 @@ mod tests {
             command: "C:/tools/twaco.exe".into(),
             args: vec!["mcp".into()],
             root: root.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn apply_replaces_the_file_and_leaves_no_temporary() {
+        let dir = tempfile::tempdir().unwrap();
+        let (project, home) = (dir.path().join("p"), dir.path().join("h"));
+        let file = home.join(".codex/config.toml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "model = \"x\"\n").unwrap();
+        let plan = super::plan(
+            Client::Codex,
+            Scope::User,
+            &entry(None),
+            &project,
+            &home,
+            false,
+        )
+        .unwrap();
+        apply(&plan).unwrap();
+        assert!(std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("[mcp_servers.twaco]"));
+        for entry in std::fs::read_dir(file.parent().unwrap()).unwrap() {
+            let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+            assert!(
+                !name.contains("twaco-configure") && !name.ends_with(".twaco-tmp"),
+                "{name}"
+            );
         }
     }
 

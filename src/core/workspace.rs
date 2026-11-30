@@ -906,6 +906,118 @@ pub(crate) fn atomic_create(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     result
 }
 
+/// Move `from` to `to` in one step, and refuse when `to` exists.
+///
+/// A single rename moves the very file at `from`, so an edit that replaces `from` meanwhile is
+/// never lost. The target never replaces anything: an existing target fails the call with
+/// `AlreadyExists`. WARNING: There is no fallback. A system or file system without such a rename
+/// fails with `Unsupported`, because a link followed by a remove deletes an edit saved between
+/// the two calls. The directories above `to` must exist.
+pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    rename_excl(from, to)
+}
+
+/// The error for a system that cannot move a file without replacing: it names the way out.
+fn unsupported_move() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "this file system cannot move a file without replacing; move the file by hand",
+    )
+}
+
+/// One atomic rename that fails when `to` exists. Returns `Unsupported` when the system cannot
+/// do that.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn rename_excl(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    const RENAME_NOREPLACE: libc::c_uint = 1;
+    let invalid = |_| std::io::Error::from(std::io::ErrorKind::InvalidInput);
+    let from = std::ffi::CString::new(from.as_os_str().as_bytes()).map_err(invalid)?;
+    let to = std::ffi::CString::new(to.as_os_str().as_bytes()).map_err(invalid)?;
+    // SAFETY: both pointers are NUL-terminated strings that outlive the call. The raw system
+    // call avoids a minimum C library version.
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            RENAME_NOREPLACE,
+        )
+    };
+    if result == 0 {
+        return Ok(());
+    }
+    Err(map_excl_error(std::io::Error::last_os_error()))
+}
+
+/// An old kernel or a file system without the flag reports `Unsupported`.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn map_excl_error(error: std::io::Error) -> std::io::Error {
+    match error.raw_os_error() {
+        Some(libc::EINVAL | libc::ENOSYS | libc::ENOTSUP) => unsupported_move(),
+        _ => error,
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn rename_excl(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let invalid = |_| std::io::Error::from(std::io::ErrorKind::InvalidInput);
+    let from = std::ffi::CString::new(from.as_os_str().as_bytes()).map_err(invalid)?;
+    let to = std::ffi::CString::new(to.as_os_str().as_bytes()).map_err(invalid)?;
+    // SAFETY: both pointers are NUL-terminated strings that outlive the call.
+    let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+    if result == 0 {
+        return Ok(());
+    }
+    Err(map_excl_error(std::io::Error::last_os_error()))
+}
+
+/// A file system without exclusive rename reports `Unsupported`.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn map_excl_error(error: std::io::Error) -> std::io::Error {
+    match error.raw_os_error() {
+        Some(libc::ENOTSUP) => unsupported_move(),
+        _ => error,
+    }
+}
+
+#[cfg(windows)]
+fn rename_excl(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS};
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+    let wide = |path: &Path| -> Vec<u16> { path.as_os_str().encode_wide().chain([0]).collect() };
+    let (from, to) = (wide(from), wide(to));
+    // SAFETY: both buffers are NUL-terminated and outlive the call. Flags 0 omit
+    // `MOVEFILE_REPLACE_EXISTING`, so an existing target fails the call.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } != 0 {
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    match error.raw_os_error().map(i64::from) {
+        Some(code)
+            if code == i64::from(ERROR_ALREADY_EXISTS) || code == i64::from(ERROR_FILE_EXISTS) =>
+        {
+            Err(std::io::ErrorKind::AlreadyExists.into())
+        }
+        _ => Err(error),
+    }
+}
+
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    windows
+)))]
+fn rename_excl(_from: &Path, _to: &Path) -> std::io::Result<()> {
+    Err(unsupported_move())
+}
+
 /// Make a rename in `directory` durable. On Unix the new name is only on disk once the directory
 /// is, so a power loss right after a write could otherwise bring back the old file. Best effort:
 /// some filesystems refuse to sync a directory, and the file itself is already synced. Windows
@@ -1114,6 +1226,63 @@ mod tests {
         assert!(atomic_create(&dir.join("folder"), b"x").is_err());
         assert!(dir.join("folder").is_dir());
         assert_eq!(hidden_temporaries(dir), 0);
+    }
+
+    #[test]
+    fn rename_no_replace_moves_the_same_file_and_refuses_an_existing_target() {
+        let dir_guard = tempfile::tempdir().unwrap();
+        let dir = dir_guard.path();
+        let (from, to) = (dir.join("from.txt"), dir.join("to.txt"));
+        std::fs::write(&from, b"source").unwrap();
+        #[cfg(unix)]
+        let inode = std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&from).unwrap());
+        rename_no_replace(&from, &to).unwrap();
+        assert!(!from.exists());
+        assert_eq!(std::fs::read(&to).unwrap(), b"source");
+        // The target is the source's own file, not a copy.
+        #[cfg(unix)]
+        assert_eq!(
+            std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&to).unwrap()),
+            inode
+        );
+        // A second move onto the existing target is refused and changes nothing.
+        std::fs::write(&from, b"other").unwrap();
+        let error = rename_no_replace(&from, &to).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&from).unwrap(), b"other");
+        assert_eq!(std::fs::read(&to).unwrap(), b"source");
+    }
+
+    #[test]
+    fn a_missing_no_replace_rename_reports_unsupported_and_tells_the_user_what_to_do() {
+        let error = unsupported_move();
+        assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+        assert!(
+            error.to_string().contains("move the file by hand"),
+            "{error}"
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn linux_errors_that_mean_no_exclusive_rename_map_to_unsupported() {
+        for code in [libc::EINVAL, libc::ENOSYS, libc::ENOTSUP] {
+            let mapped = map_excl_error(std::io::Error::from_raw_os_error(code));
+            assert_eq!(mapped.kind(), std::io::ErrorKind::Unsupported, "{code}");
+            assert!(mapped.to_string().contains("by hand"), "{code}");
+        }
+        let other = map_excl_error(std::io::Error::from_raw_os_error(libc::EEXIST));
+        assert_eq!(other.kind(), std::io::ErrorKind::AlreadyExists);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[test]
+    fn macos_enotsup_maps_to_unsupported_and_other_errors_pass() {
+        let mapped = map_excl_error(std::io::Error::from_raw_os_error(libc::ENOTSUP));
+        assert_eq!(mapped.kind(), std::io::ErrorKind::Unsupported);
+        assert!(mapped.to_string().contains("by hand"), "{mapped}");
+        let other = map_excl_error(std::io::Error::from_raw_os_error(libc::EEXIST));
+        assert_eq!(other.kind(), std::io::ErrorKind::AlreadyExists);
     }
 
     fn file(name: &str, project: &str, path: &str) -> EntityFile {

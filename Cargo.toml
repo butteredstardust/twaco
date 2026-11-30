@@ -64,6 +64,8 @@ libc = "0.2"
 # Windows cannot rename over a running executable; this moves the old one aside first.
 [target.'cfg(windows)'.dependencies]
 self-replace = "1.5.0"
+# `MoveFileExW` moves a file without replacing the target.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
 
 [features]
 # Lets a test make the process abort at a named point of a transaction. Not part of any build

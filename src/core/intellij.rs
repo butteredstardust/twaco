@@ -28,18 +28,38 @@ pub struct Install {
 
 impl Install {
     /// Write the files that are not already as twaco has them.
+    ///
+    /// WARNING: No rollback. When one file fails, the files before it stay written, and the
+    /// error names them. A file planned as `create` is never replaced if it appears meanwhile.
     pub fn apply(&self) -> Result<(), String> {
+        let mut written: Vec<String> = Vec::new();
         for ((path, state), (_, text)) in self.files.iter().zip(FILES) {
             if *state == "unchanged" {
                 continue;
             }
             let target = self.root.join(path);
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|error| format!("cannot create {}: {error}", parent.display()))?;
+            let result = match target.parent() {
+                Some(parent) => std::fs::create_dir_all(parent)
+                    .map_err(|error| format!("cannot create {}: {error}", parent.display())),
+                None => Ok(()),
             }
-            std::fs::write(&target, text)
-                .map_err(|error| format!("cannot write {}: {error}", target.display()))?;
+            .and_then(|()| {
+                // Each file appears whole or not at all, so a failure never damages it.
+                let written = if *state == "create" {
+                    crate::core::workspace::atomic_create(&target, text.as_bytes())
+                } else {
+                    crate::core::workspace::atomic_replace(&target, text.as_bytes())
+                };
+                written.map_err(|error| format!("cannot write {}: {error}", target.display()))
+            });
+            if let Err(error) = result {
+                return Err(if written.is_empty() {
+                    error
+                } else {
+                    format!("{error}; already written before it: {}", written.join(", "))
+                });
+            }
+            written.push(target.display().to_string());
         }
         Ok(())
     }
@@ -143,6 +163,59 @@ mod tests {
         let again = plan(&config);
         assert_eq!(again.files[0].1, "unchanged");
         assert_eq!(again.files[1].1, "replace");
+    }
+
+    #[test]
+    fn apply_replaces_a_file_whole_and_leaves_no_temporary() {
+        let dir = tempfile::tempdir().unwrap();
+        let tools = dir.path().join("tools");
+        std::fs::create_dir(&tools).unwrap();
+        std::fs::write(tools.join("twaco.xml"), "<toolSet/>").unwrap();
+        let install = plan(dir.path());
+        install.apply().unwrap();
+        assert_eq!(
+            std::fs::read_to_string(tools.join("twaco.xml")).unwrap(),
+            FILES[1].1
+        );
+        let leftovers = |d: &Path| {
+            std::fs::read_dir(d)
+                .unwrap()
+                .flatten()
+                .filter(|e| e.file_name().to_string_lossy().ends_with(".twaco-tmp"))
+                .count()
+        };
+        assert_eq!(leftovers(&tools), 0);
+        assert_eq!(leftovers(&dir.path().join("templates")), 0);
+    }
+
+    #[test]
+    fn a_file_planned_as_create_that_appears_before_the_write_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let install = plan(dir.path());
+        assert_eq!(install.files[0].1, "create");
+        let late = dir.path().join(&install.files[0].0);
+        std::fs::create_dir_all(late.parent().unwrap()).unwrap();
+        std::fs::write(&late, "mine").unwrap();
+        let error = install.apply().unwrap_err();
+        assert!(error.contains(&late.display().to_string()), "{error}");
+        assert_eq!(std::fs::read_to_string(&late).unwrap(), "mine");
+    }
+
+    #[test]
+    fn a_failed_write_names_its_file_and_the_files_already_written() {
+        let dir = tempfile::tempdir().unwrap();
+        // A directory where the second file belongs makes its rename fail.
+        std::fs::create_dir_all(dir.path().join("tools/twaco.xml")).unwrap();
+        let install = plan(dir.path());
+        let error = install.apply().unwrap_err();
+        let blocked = dir.path().join("tools/twaco.xml");
+        assert!(error.contains(&blocked.display().to_string()), "{error}");
+        assert!(error.contains("already written"), "{error}");
+        assert!(error.contains("ThingWorx.xml"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("templates/ThingWorx.xml")).unwrap(),
+            FILES[0].1
+        );
     }
 
     /// Each template's text with its variables at their defaults.

@@ -467,6 +467,27 @@ pub struct AgentFileChange {
     pub action: &'static str,
 }
 
+/// Why `write_config` wrote nothing.
+#[derive(Debug)]
+pub enum WriteConfigError {
+    /// A file or link already holds the name. It is left as it was.
+    Exists,
+    Io(std::io::Error),
+}
+
+/// Create `twaco.toml` at `path` from the proposal, never replacing what holds the name.
+///
+/// The file appears complete or not at all, so a failed write never blocks a retry.
+pub fn write_config(path: &Path, proposal: &Proposal) -> Result<(), WriteConfigError> {
+    super::workspace::atomic_create(path, proposal.toml.as_bytes()).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            WriteConfigError::Exists
+        } else {
+            WriteConfigError::Io(e)
+        }
+    })
+}
+
 /// Add or refresh only the marked guidance, preserving all other bytes and existing CRLF.
 /// Validates both files before writing either, refusing incomplete, reversed or repeated markers.
 pub fn write_agent_files(
@@ -474,6 +495,18 @@ pub fn write_agent_files(
     solution_name: &str,
     projects: &[String],
 ) -> std::io::Result<Vec<AgentFileChange>> {
+    let planned = plan_agent_files(root, solution_name, projects)?;
+    write_planned_agent_files(root, planned)
+}
+
+type PlannedAgentFile = (&'static str, Option<String>, &'static str);
+
+/// Read both files and decide the new text of each. Writes nothing.
+fn plan_agent_files(
+    root: &Path,
+    solution_name: &str,
+    projects: &[String],
+) -> std::io::Result<Vec<PlannedAgentFile>> {
     let mut planned = Vec::new();
     for (file, template) in agent_files(solution_name, projects) {
         let path = root.join(file);
@@ -517,11 +550,34 @@ pub fn write_agent_files(
             .map_err(|error| std::io::Error::new(error.kind(), format!("{file}: {error}")))?;
         planned.push((file, text, action));
     }
+    Ok(planned)
+}
+
+fn write_planned_agent_files(
+    root: &Path,
+    planned: Vec<PlannedAgentFile>,
+) -> std::io::Result<Vec<AgentFileChange>> {
     let mut changes = Vec::new();
     for (file, text, action) in planned {
         if let Some(text) = text {
-            super::workspace::atomic_replace(&root.join(file), text.as_bytes())
-                .map_err(|error| std::io::Error::new(error.kind(), format!("{file}: {error}")))?;
+            let path = root.join(file);
+            // An absent file is created, never replaced: a file that appears while twaco plans
+            // is the user's. Only a block in an existing file is refreshed in place.
+            let written = if action == "created file" {
+                super::workspace::atomic_create(&path, text.as_bytes())
+            } else {
+                super::workspace::atomic_replace(&path, text.as_bytes())
+            };
+            written.map_err(|error| {
+                if action == "created file" && error.kind() == std::io::ErrorKind::AlreadyExists {
+                    std::io::Error::new(
+                        error.kind(),
+                        format!("{file} appeared while twaco planned; it is kept. Run the command again"),
+                    )
+                } else {
+                    std::io::Error::new(error.kind(), format!("{file}: {error}"))
+                }
+            })?;
         }
         changes.push(AgentFileChange { file, action });
     }
@@ -531,6 +587,85 @@ pub fn write_agent_files(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn temporaries(dir: &Path) -> usize {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".twaco-tmp"))
+            .count()
+    }
+
+    #[test]
+    fn an_agent_file_that_appears_between_plan_and_write_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let planned = plan_agent_files(dir.path(), "Acme", &[]).unwrap();
+        assert!(planned
+            .iter()
+            .all(|(_, _, action)| *action == "created file"));
+        std::fs::write(dir.path().join("AGENTS.md"), "mine\n").unwrap();
+        let error = write_planned_agent_files(dir.path(), planned).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(error.to_string().contains("AGENTS.md"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("AGENTS.md")).unwrap(),
+            "mine\n"
+        );
+        assert_eq!(temporaries(dir.path()), 0);
+    }
+
+    #[test]
+    fn write_config_writes_the_whole_file_and_leaves_no_temporary() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("twaco.toml");
+        let proposal = Proposal {
+            toml: "[solution]\nname = \"S\"\n".into(),
+            ..Proposal::default()
+        };
+        write_config(&path, &proposal).unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), proposal.toml);
+        assert_eq!(temporaries(dir.path()), 0);
+    }
+
+    #[test]
+    fn write_config_refuses_an_existing_file_and_leaves_it_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("twaco.toml");
+        std::fs::write(&path, "mine = true\n").unwrap();
+        let proposal = Proposal {
+            toml: "new = true\n".into(),
+            ..Proposal::default()
+        };
+        assert!(matches!(
+            write_config(&path, &proposal),
+            Err(WriteConfigError::Exists)
+        ));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine = true\n");
+        assert_eq!(temporaries(dir.path()), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_config_refuses_a_symlink_and_leaves_its_target_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("elsewhere.toml");
+        std::fs::write(&target, "mine = true\n").unwrap();
+        let path = dir.path().join("twaco.toml");
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        let proposal = Proposal {
+            toml: "new = true\n".into(),
+            ..Proposal::default()
+        };
+        assert!(matches!(
+            write_config(&path, &proposal),
+            Err(WriteConfigError::Exists)
+        ));
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "mine = true\n");
+        assert!(std::fs::symlink_metadata(&path)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+    }
 
     #[test]
     fn a_quoted_value_reads_back_as_itself() {

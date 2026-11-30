@@ -3068,6 +3068,37 @@ fn package_reports_what_it_wrote_from_a_single_build() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn package_passes_the_callers_overwrite_to_core_so_a_dangling_link_is_kept() {
+    let (_dir, root) = solution_dir();
+    std::fs::create_dir_all(root.join("out")).unwrap();
+    let missing = root.join("out/missing.xml");
+    std::os::unix::fs::symlink(&missing, root.join("out/release.xml")).unwrap();
+    // `exists()` is false for a dangling link, so only the create-only write refuses it.
+    let kept = call(
+        &root,
+        "package",
+        json!({"action":"bundle","out":"out/release.xml"}),
+    );
+    assert_eq!(kept["isError"], true, "{kept}");
+    assert!(std::fs::symlink_metadata(root.join("out/release.xml"))
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert!(!missing.exists());
+    let forced = call(
+        &root,
+        "package",
+        json!({"action":"bundle","out":"out/release.xml","overwrite":true}),
+    );
+    assert_ne!(forced["isError"], true, "{forced}");
+    assert!(std::fs::symlink_metadata(root.join("out/release.xml"))
+        .unwrap()
+        .file_type()
+        .is_file());
+}
+
 fn call_tool(root: &Path, tool: &str, arguments: Value) -> (bool, Value) {
     let reply = converse(
         root,

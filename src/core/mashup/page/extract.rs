@@ -874,6 +874,26 @@ pub fn export(
         std::fs::create_dir_all(parent)
             .map_err(|e| invalid(format!("{}: {e}", parent.display())))?;
     }
+    write_outputs(
+        path,
+        beside.as_deref().zip(result.css.as_deref()),
+        &result.spec,
+        force,
+    )?;
+    Ok(result)
+}
+
+/// Write `page.css` (when there is one), then the spec.
+///
+/// WARNING: No rollback. When the spec write fails after `page.css` is written, `page.css`
+/// stays, and the error says so. Both names are checked before the first write, so the failure
+/// is rare.
+fn write_outputs(
+    path: &std::path::Path,
+    css: Option<(&std::path::Path, &str)>,
+    spec: &str,
+    force: bool,
+) -> Result<(), AuthoringError> {
     let write = |target: &std::path::Path, bytes: &[u8]| {
         let written = if force {
             workspace::atomic_replace(target, bytes)
@@ -892,74 +912,16 @@ pub fn export(
             }
         })
     };
-    let mut created = None;
-    if let (Some(css), Some(beside)) = (&result.css, &beside) {
+    if let Some((beside, css)) = css {
         write(beside, css.as_bytes())?;
-        created = CreatedFile::record(beside, css.as_bytes());
     }
-    if let Err(error) = write(path, result.spec.as_bytes()) {
-        // Keep a refusal clean: remove the stylesheet this call created without force, unless
-        // someone replaced it since.
-        if let (false, Some(created)) = (force, &created) {
-            if let Some(conflict) = created.remove_if_unchanged() {
-                return Err(invalid(format!("{error}; {conflict}")));
-            }
-        }
-        return Err(error);
-    }
-    Ok(result)
-}
-
-/// A file this run created, remembered so a rollback removes that file and no other.
-struct CreatedFile {
-    path: std::path::PathBuf,
-    bytes: Vec<u8>,
-    #[cfg(unix)]
-    identity: (u64, u64),
-}
-
-impl CreatedFile {
-    /// Remember the file at `path`, which this run just wrote with `bytes`.
-    fn record(path: &std::path::Path, bytes: &[u8]) -> Option<Self> {
-        #[cfg(unix)]
-        let identity = {
-            use std::os::unix::fs::MetadataExt;
-            let metadata = std::fs::symlink_metadata(path).ok()?;
-            (metadata.dev(), metadata.ino())
-        };
-        Some(Self {
-            path: path.to_path_buf(),
-            bytes: bytes.to_vec(),
-            #[cfg(unix)]
-            identity,
-        })
-    }
-
-    /// Whether the file at the path is still the one this run created.
-    fn is_unchanged(&self) -> bool {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            match std::fs::symlink_metadata(&self.path) {
-                Ok(metadata) if (metadata.dev(), metadata.ino()) == self.identity => {}
-                _ => return false,
-            }
-        }
-        std::fs::read(&self.path).is_ok_and(|held| held == self.bytes)
-    }
-
-    /// Remove the file when it is still the created one. Otherwise leave it and return the
-    /// conflict to report.
-    fn remove_if_unchanged(&self) -> Option<String> {
-        if self.is_unchanged() {
-            let _ = std::fs::remove_file(&self.path);
-            return None;
-        }
-        Some(format!(
-            "{} changed after this run created it, so it was left in place",
-            self.path.display()
-        ))
-    }
+    write(path, spec.as_bytes()).map_err(|error| match css {
+        Some((beside, _)) => invalid(format!(
+            "{error}; {} was written and is left in place",
+            beside.display()
+        )),
+        None => error,
+    })
 }
 
 /// A spec derived from content text, for the tests: no solution, no hand edits.
@@ -1014,41 +976,30 @@ mod refreshed_tests {
 }
 
 #[cfg(test)]
-mod created_file_tests {
+mod write_outputs_tests {
     use super::*;
 
     #[test]
-    fn a_rollback_removes_only_the_file_it_created() {
+    fn a_failed_spec_write_leaves_page_css_and_the_error_names_it() {
         let dir = tempfile::tempdir().unwrap();
+        // A directory at the spec path makes the spec write fail after page.css is written.
+        let spec = dir.path().join("page.yaml");
+        std::fs::create_dir(&spec).unwrap();
         let css = dir.path().join("page.css");
-
-        // Untouched: removed.
-        std::fs::write(&css, "a").unwrap();
-        let created = CreatedFile::record(&css, b"a").unwrap();
-        assert!(created.remove_if_unchanged().is_none());
-        assert!(!css.exists());
-
-        // Edited in place: kept.
-        std::fs::write(&css, "a").unwrap();
-        let created = CreatedFile::record(&css, b"a").unwrap();
-        std::fs::write(&css, "edited").unwrap();
-        let conflict = created.remove_if_unchanged().unwrap();
-        assert!(conflict.contains("page.css"), "{conflict}");
-        assert_eq!(std::fs::read(&css).unwrap(), b"edited");
+        let error = write_outputs(&spec, Some((&css, "a { }")), "name: x\n", true).unwrap_err();
+        let text = error.to_string();
+        assert!(text.contains("page.css was written"), "{text}");
+        assert!(text.contains("left in place"), "{text}");
+        assert_eq!(std::fs::read_to_string(&css).unwrap(), "a { }");
     }
 
-    #[cfg(unix)]
     #[test]
-    fn a_replacement_with_the_same_bytes_is_not_the_created_file() {
+    fn a_spec_refusal_without_a_stylesheet_is_unchanged() {
         let dir = tempfile::tempdir().unwrap();
-        let css = dir.path().join("page.css");
-        std::fs::write(&css, "a").unwrap();
-        let created = CreatedFile::record(&css, b"a").unwrap();
-        // Another writer renames its own file over the stylesheet, with equal bytes.
-        let other = dir.path().join("other");
-        std::fs::write(&other, "a").unwrap();
-        std::fs::rename(&other, &css).unwrap();
-        assert!(created.remove_if_unchanged().is_some());
-        assert!(css.exists());
+        let spec = dir.path().join("page.yaml");
+        std::fs::write(&spec, "mine").unwrap();
+        let error = write_outputs(&spec, None, "name: x\n", false).unwrap_err();
+        assert!(matches!(error, AuthoringError::Exists(_)), "{error}");
+        assert_eq!(std::fs::read_to_string(&spec).unwrap(), "mine");
     }
 }
