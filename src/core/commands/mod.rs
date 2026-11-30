@@ -14,6 +14,7 @@ pub mod deploy;
 pub mod entity_edit;
 pub mod entity_new;
 pub mod export;
+pub mod ext;
 pub mod extensions;
 pub mod extract;
 pub mod fmt;

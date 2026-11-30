@@ -182,7 +182,7 @@ where
         for (path, before) in &locks {
             match (before, std::fs::read(path).ok()) {
                 (Some(bytes), now) if now.as_ref() != Some(bytes) => {
-                    let _ = super::ext_new::replace_whole(path, bytes);
+                    let _ = replace(path, bytes);
                 }
                 (None, Some(_)) => {
                     let _ = std::fs::remove_file(path);
@@ -356,7 +356,7 @@ fn write_version(root: &Path, identity: &Identity, version: &str) -> Result<(), 
                 _ => None,
             };
             super::ext_widget::set_version(root, version).map_err(|error| match &before {
-                Some(bytes) => match super::ext_new::replace_whole(&metadata, bytes) {
+                Some(bytes) => match replace(&metadata, bytes) {
                     Ok(()) => error,
                     Err(why) => format!("{error}; and putting metadata.xml back failed: {why}"),
                 },
@@ -442,7 +442,8 @@ fn properties_with_version(text: &[u8], version: &str) -> Option<Vec<u8>> {
 }
 
 fn replace(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    super::ext_new::replace_whole(path, bytes)
+    super::workspace::atomic_replace(path, bytes)
+        .map_err(|error| format!("cannot write {}: {error}", path.display()))
 }
 
 #[cfg(test)]

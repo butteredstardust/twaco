@@ -1123,27 +1123,28 @@ pub(crate) fn ext_add_tool(
 }
 
 fn scaffold_result(plan: crate::core::ext_new::Plan, dry_run: bool) -> Result<Value, ToolError> {
-    if !dry_run {
-        plan.apply()
-            .map_err(|error| ToolError::with(ErrorCode::IoError, error))?;
-    }
-    let mut value = serde_json::to_value(&plan).expect("a plan serialises");
+    use crate::core::commands::ext as command;
+    let outcome = command::scaffold(
+        command::ScaffoldRequest {
+            plan,
+            apply: !dry_run,
+        },
+        &crate::core::ext_build::gradle_wrapper,
+    )
+    .map_err(ToolError::coded)?;
+    let plan = &outcome.plan;
+    let mut value = serde_json::to_value(plan).expect("a plan serialises");
     value["ok"] = json!(true);
     value["dry_run"] = json!(dry_run);
-    value["applied"] = json!(!dry_run);
+    value["applied"] = json!(outcome.applied);
     value["root"] = json!(plan.root.display().to_string());
-    if !dry_run {
-        // A new Gradle project gets its wrapper, so it builds where Gradle is not installed.
-        if plan.files.iter().any(|write| write.path == "build.gradle")
-            && !plan.root.join("gradlew").exists()
-        {
-            match crate::core::ext_build::gradle_wrapper(&plan.root) {
-                Ok(command) => value["wrapper"] = json!(command),
-                Err(error) => value["wrapper_error"] = json!(error),
-            }
-        }
-        let check = crate::core::ext_check::check(&plan.root);
-        value["check"] = serde_json::to_value(&check).expect("a report serialises");
+    match &outcome.wrapper {
+        Some(Ok(command)) => value["wrapper"] = json!(command),
+        Some(Err(error)) => value["wrapper_error"] = json!(error),
+        None => {}
+    }
+    if let Some(check) = &outcome.check {
+        value["check"] = serde_json::to_value(check).expect("a report serialises");
     }
     Ok(value)
 }
@@ -1157,17 +1158,20 @@ pub(crate) fn ext_build_tool(
         Some(given) if !given.trim().is_empty() => (super::in_path_in(root, given)?, given.clone()),
         _ => (root.to_path_buf(), ".".to_string()),
     };
-    let check = crate::core::ext_check::check(&folder);
-    if !check.findings.is_empty() {
-        return Err(ToolError::invalid(format!(
+    use crate::core::commands::ext as command;
+    // Everything here is local: a build tool that failed, or a zip that is not a package.
+    let built = command::build(&command::BuildRequest {
+        root: folder,
+        shown,
+    })
+    .map_err(|error| match error {
+        command::BuildError::Check(check) => ToolError::invalid(format!(
             "ext check finds {} problem(s); fix them first:\n{}",
             check.findings.len(),
             crate::core::ext_check::render(&check).trim_end()
-        )));
-    }
-    // Everything here is local: a build tool that failed, or a zip that is not a package.
-    let built = crate::core::ext_build::build(&folder, &shown)
-        .map_err(|error| ToolError::with(ErrorCode::InvalidData, error))?;
+        )),
+        error => ToolError::coded(error),
+    })?;
     let mut value = serde_json::to_value(&built).expect("a build serialises");
     value["ok"] = json!(true);
     value["passed"] = json!(built.problems.is_empty());

@@ -391,7 +391,10 @@ fn run_with(
         })
         .collect();
     if !status.success() {
+        // Known credential values go first. Keyword masking would otherwise cut a value such as
+        // `opaque-token:suffix` in the middle, so the value no longer matches and its start stays.
         let secrets = child::credential_values();
+        let text = child::redact(&text, &secrets);
         let lines: Vec<String> = text.lines().map(masked).collect();
         let mut tail = lines[lines.len().saturating_sub(30)..].join("\n");
         // The retry for an old webpack looks for this, which long diagnostics can push out.
@@ -571,7 +574,8 @@ fn pack(root: &Path, identity: &Identity) -> Result<PathBuf, String> {
         zip.finish()
             .map_err(|error| format!("cannot finish the zip: {error}"))?;
     }
-    super::ext_new::replace_whole(&path, buffer.get_ref())?;
+    super::workspace::atomic_replace(&path, buffer.get_ref())
+        .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
     Ok(path)
 }
 

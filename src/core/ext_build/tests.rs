@@ -276,6 +276,24 @@ fn a_failing_build_never_prints_a_credential_value() {
 
 #[cfg(unix)]
 #[test]
+fn a_password_that_contains_a_keyword_is_redacted_whole() {
+    let _credential = Credential::set("TWACO_EXT_BUILD_KEYWORD_PASSWORD", "opaque-token:suffix");
+    let root = tempfile::tempdir().unwrap();
+    let error = run_with(
+        root.path(),
+        "sh",
+        &["-c", "echo 'cannot sign with opaque-token:suffix'; exit 1"],
+        None,
+        Duration::from_secs(20),
+    )
+    .unwrap_err();
+    assert!(!error.contains("opaque"), "{error}");
+    assert!(!error.contains("suffix"), "{error}");
+    assert!(error.contains("<redacted>"), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
 fn a_timed_out_build_kills_the_processes_it_started() {
     let root = tempfile::tempdir().unwrap();
     let pid_file = root.path().join("pid");

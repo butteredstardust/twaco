@@ -262,8 +262,13 @@ pub(crate) fn run_to_completion(
 pub(crate) fn wait_until(child: &mut Child, job: &Job, timeout: Duration) -> Result<bool, String> {
     let deadline = std::time::Instant::now() + timeout;
     loop {
-        if has_exited(child).map_err(|error| error.to_string())? {
-            return Ok(false);
+        match has_exited(child) {
+            Ok(true) => return Ok(false),
+            Ok(false) => {}
+            Err(error) => {
+                stop_after_wait_error(child, job, &error);
+                return Err(error.to_string());
+            }
         }
         if std::time::Instant::now() >= deadline {
             kill_tree(child, job);
@@ -274,8 +279,34 @@ pub(crate) fn wait_until(child: &mut Child, job: &Job, timeout: Duration) -> Res
     }
 }
 
+/// Stop the child and its descendants after the wait itself failed, so no caller leaks them.
+///
+/// The leader is normally still unreaped, so the group id is still reserved and the kill is safe.
+/// WARNING: `ECHILD` means something else already reaped the leader. The group id may then belong
+/// to an unrelated group, so the kill is skipped.
+fn stop_after_wait_error(child: &mut Child, job: &Job, error: &std::io::Error) {
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(libc::ECHILD) {
+        return;
+    }
+    #[cfg(not(unix))]
+    let _ = error;
+    kill_tree(child, job);
+    let _ = child.wait();
+}
+
+// An error the next `has_exited` call on this thread returns instead of asking the system.
+#[cfg(test)]
+thread_local! {
+    static INJECTED_WAIT_ERROR: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
+}
+
 /// Report whether the child has exited, without reaping it on Unix.
 fn has_exited(child: &mut Child) -> std::io::Result<bool> {
+    #[cfg(test)]
+    if let Some(code) = INJECTED_WAIT_ERROR.with(std::cell::Cell::take) {
+        return Err(std::io::Error::from_raw_os_error(code));
+    }
     #[cfg(unix)]
     {
         // SAFETY: `siginfo_t` is plain data, and zero means no child reported.
@@ -758,6 +789,88 @@ mod tests {
         assert!(is_zombie(pid));
         assert_eq!(finish(&mut child, &job).unwrap().code(), Some(7));
         assert!(!is_zombie(pid));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_wait_kills_the_group_and_reaps_the_leader() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let script = format!("sleep 30 & echo $! > '{}'; sleep 30", pid_file.display());
+        let mut command = Command::new("sh");
+        command.args(["-c", &script]);
+        isolate(&mut command);
+        let mut child = command.spawn().unwrap();
+        let job = Job::new(&mut child).unwrap();
+        // Wait until the script has recorded its background process.
+        assert!((0..200).any(|_| {
+            let ready =
+                std::fs::read_to_string(&pid_file).is_ok_and(|text| !text.trim().is_empty());
+            if !ready {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            ready
+        }));
+        let leader = i32::try_from(child.id()).unwrap();
+        let background: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        INJECTED_WAIT_ERROR.with(|cell| cell.set(Some(libc::EINVAL)));
+        assert!(wait_until(&mut child, &job, Duration::from_secs(30)).is_err());
+        // The leader is reaped, not left as a zombie.
+        assert!(!is_zombie(leader));
+        // SAFETY: signal 0 only tests whether the process exists.
+        assert_ne!(unsafe { libc::kill(leader, 0) }, 0, "the leader is reaped");
+        let gone = (0..100).any(|_| {
+            // SAFETY: signal 0 only tests whether the process exists.
+            let alive = unsafe { libc::kill(background, 0) } == 0 && !is_zombie(background);
+            if alive {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            !alive
+        });
+        assert!(gone, "background process {background} survived");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_wait_error_for_a_reaped_leader_does_not_signal_its_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        // The leader exits at once and stays a zombie. The background process keeps the group.
+        let script = format!("sleep 30 & echo $! > '{}'", pid_file.display());
+        let mut command = Command::new("sh");
+        command.args(["-c", &script]);
+        isolate(&mut command);
+        let mut child = command.spawn().unwrap();
+        let job = Job::new(&mut child).unwrap();
+        assert!((0..200).any(|_| {
+            let ready =
+                std::fs::read_to_string(&pid_file).is_ok_and(|text| !text.trim().is_empty());
+            if !ready {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            ready
+        }));
+        let background: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        INJECTED_WAIT_ERROR.with(|cell| cell.set(Some(libc::ECHILD)));
+        assert!(wait_until(&mut child, &job, Duration::from_secs(10)).is_err());
+        // ECHILD means the group id may be foreign, so nothing was signalled.
+        // A kill acts at once, so the process must stay alive for a while to prove none ran.
+        for _ in 0..10 {
+            std::thread::sleep(Duration::from_millis(50));
+            // SAFETY: signal 0 only tests whether the process exists.
+            assert_eq!(unsafe { libc::kill(background, 0) }, 0);
+            assert!(!is_zombie(background));
+        }
+        // Clean up: the real leader is still ours, so stopping its group is safe here.
+        assert!(finish(&mut child, &job).is_some());
     }
 
     #[cfg(windows)]

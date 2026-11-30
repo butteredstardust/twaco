@@ -1876,6 +1876,36 @@ mod tests {
         assert!(!error.to_string().contains(secret), "{error}");
     }
 
+    /// The public request path returns the error to callers, so the credential must be gone from
+    /// the error they receive, not only from the scrub helper.
+    #[test]
+    fn a_failed_request_returns_an_error_without_the_credential_in_its_url() {
+        let secret = "pw-secret-67890";
+        // A closed port makes the request fail before any response, with the URL in the error.
+        let closed = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let client = Client::new(Profile {
+            url: format!("http://127.0.0.1:{closed}/Thingworx"),
+            username: "u".into(),
+            password: secret.into(),
+            app_key: None,
+            sdk: None,
+            extra: Default::default(),
+        });
+        let error = client
+            .fetch_web_file(&format!("Things/{secret}/Services"))
+            .unwrap_err();
+        assert!(
+            matches!(&error, ServerError::Transport { .. }),
+            "expected a transport failure, got {error:?}"
+        );
+        assert!(!format!("{error:?}").contains(secret), "{error:?}");
+        assert!(!error.to_string().contains(secret), "{error}");
+        assert!(error.to_string().contains("<redacted>"), "{error}");
+    }
+
     /// A refused install answers 406 with its report, which is read, and scrubbed like any error.
     #[test]
     fn an_upload_406_report_is_read_and_scrubbed() {
