@@ -62,17 +62,23 @@ pub struct Plan {
 
 impl Plan {
     /// Write every file, creating the folders it needs: a new file only where none is, an
-    /// update only over what was planned from, replaced whole. On a failure the files it made
-    /// are removed again.
+    /// update only over what was planned from, replaced whole.
+    ///
+    /// WARNING: No rollback. An editor may have replaced a file already written, so a failure
+    /// leaves every written file in place. The error names the files created before it.
     pub fn apply(&self) -> Result<(), String> {
         let mut made = Vec::new();
-        let result = self.write_all(&mut made);
-        if result.is_err() {
-            for path in made.iter().rev() {
-                let _ = std::fs::remove_file(path);
+        self.write_all(&mut made).map_err(|error| {
+            if made.is_empty() {
+                error
+            } else {
+                let names: Vec<String> = made.iter().map(|p| p.display().to_string()).collect();
+                format!(
+                    "{error}; already created and left in place: {}",
+                    names.join(", ")
+                )
             }
-        }
-        result
+        })
     }
 
     fn write_all(&self, made: &mut Vec<PathBuf>) -> Result<(), String> {
@@ -1082,7 +1088,7 @@ mod tests {
         let error = plan.write_all(&mut Vec::new()).unwrap_err();
         assert!(error.contains("cannot write"), "{error}");
         assert_eq!(std::fs::read(&existing).unwrap(), b"mine");
-        // A refused apply removes only what it made, never the file that held the name.
+        // A refused apply never replaces the file that held the name.
         assert!(plan.apply().is_err());
         assert_eq!(std::fs::read(&existing).unwrap(), b"mine");
 
@@ -1101,6 +1107,27 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_failed_apply_keeps_the_files_it_made_and_names_them() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("Acme_Pumps");
+        let plan = new_extension(&root, &options("Acme_Pumps")).unwrap();
+        let creates: Vec<&Write> = plan
+            .files
+            .iter()
+            .filter(|write| write.action == "create")
+            .collect();
+        assert!(creates.len() >= 2);
+        // The last file's name is taken by a folder, so its write fails after the others.
+        let blocked = root.join(&creates[creates.len() - 1].path);
+        std::fs::create_dir_all(&blocked).unwrap();
+        let error = plan.apply().unwrap_err();
+        assert!(error.contains("left in place"), "{error}");
+        let first = root.join(&creates[0].path);
+        assert!(error.contains(&first.display().to_string()), "{error}");
+        assert!(first.is_file(), "the created file stays");
     }
 
     #[test]
@@ -1322,7 +1349,7 @@ mod tests {
     }
 
     #[test]
-    fn an_apply_over_a_changed_metadata_xml_is_refused_and_undone() {
+    fn an_apply_over_a_changed_metadata_xml_is_refused_and_keeps_the_new_files() {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path().join("A");
         new_extension(&root, &options("A"))
@@ -1348,7 +1375,9 @@ mod tests {
         std::fs::write(&metadata, &edited).unwrap();
         let error = plan.apply().unwrap_err();
         assert!(error.contains("changed since it was read"), "{error}");
-        assert!(!root.join("ui/gauge/gauge.ide.js").exists());
+        let kept = root.join("ui/gauge/gauge.ide.js");
+        assert!(kept.exists(), "no rollback");
+        assert!(error.contains(&kept.display().to_string()), "{error}");
         assert_eq!(std::fs::read_to_string(&metadata).unwrap(), edited);
     }
 }

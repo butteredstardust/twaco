@@ -499,7 +499,8 @@ pub fn write_agent_files(
     write_planned_agent_files(root, planned)
 }
 
-type PlannedAgentFile = (&'static str, Option<String>, &'static str);
+/// File name, new text, action, and the text the plan read (absent when the file was missing).
+type PlannedAgentFile = (&'static str, Option<String>, &'static str, Option<String>);
 
 /// Read both files and decide the new text of each. Writes nothing.
 fn plan_agent_files(
@@ -511,13 +512,15 @@ fn plan_agent_files(
     for (file, template) in agent_files(solution_name, projects) {
         let path = root.join(file);
         let result = (|| -> std::io::Result<_> {
+            let mut original = None;
             let (text, action) = match std::fs::read_to_string(&path) {
                 Ok(old) => {
+                    original = Some(old.clone());
                     let newline = if old.contains("\r\n") { "\r\n" } else { "\n" };
                     let block = agent_block(&template)?.unwrap().replace('\n', newline);
                     if let Some(previous) = agent_block(&old)? {
                         if previous == block {
-                            return Ok((None, "unchanged twaco guidance"));
+                            return Ok((None, "unchanged twaco guidance", original));
                         }
                         let start = previous.as_ptr() as usize - old.as_ptr() as usize;
                         let end = start + previous.len();
@@ -544,11 +547,11 @@ fn plan_agent_files(
                 }
                 Err(error) => return Err(error),
             };
-            Ok((Some(text), action))
+            Ok((Some(text), action, original))
         })();
-        let (text, action) = result
+        let (text, action, original) = result
             .map_err(|error| std::io::Error::new(error.kind(), format!("{file}: {error}")))?;
-        planned.push((file, text, action));
+        planned.push((file, text, action, original));
     }
     Ok(planned)
 }
@@ -558,7 +561,7 @@ fn write_planned_agent_files(
     planned: Vec<PlannedAgentFile>,
 ) -> std::io::Result<Vec<AgentFileChange>> {
     let mut changes = Vec::new();
-    for (file, text, action) in planned {
+    for (file, text, action, original) in planned {
         if let Some(text) = text {
             let path = root.join(file);
             // An absent file is created, never replaced: a file that appears while twaco plans
@@ -566,6 +569,12 @@ fn write_planned_agent_files(
             let written = if action == "created file" {
                 super::workspace::atomic_create(&path, text.as_bytes())
             } else {
+                // A user edit saved since the plan read the file must not be lost.
+                if std::fs::read(&path).ok().as_deref() != original.as_deref().map(str::as_bytes) {
+                    return Err(std::io::Error::other(format!(
+                        "{file} changed while twaco planned; it is kept. Run the command again"
+                    )));
+                }
                 super::workspace::atomic_replace(&path, text.as_bytes())
             };
             written.map_err(|error| {
@@ -602,7 +611,7 @@ mod tests {
         let planned = plan_agent_files(dir.path(), "Acme", &[]).unwrap();
         assert!(planned
             .iter()
-            .all(|(_, _, action)| *action == "created file"));
+            .all(|(_, _, action, _)| *action == "created file"));
         std::fs::write(dir.path().join("AGENTS.md"), "mine\n").unwrap();
         let error = write_planned_agent_files(dir.path(), planned).unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
@@ -612,6 +621,50 @@ mod tests {
             "mine\n"
         );
         assert_eq!(temporaries(dir.path()), 0);
+    }
+
+    fn existing_agents(dir: &Path) -> Vec<PlannedAgentFile> {
+        std::fs::write(
+            dir.join("AGENTS.md"),
+            "# Mine\n\n<!-- twaco:begin -->\nold\n<!-- twaco:end -->\n",
+        )
+        .unwrap();
+        plan_agent_files(dir, "Acme", &[]).unwrap()
+    }
+
+    #[test]
+    fn an_agent_file_edited_between_plan_and_refresh_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let planned = existing_agents(dir.path());
+        let refreshed = planned
+            .iter()
+            .find(|(file, _, _, _)| *file == "AGENTS.md")
+            .unwrap();
+        assert_ne!(refreshed.2, "created file");
+        std::fs::write(dir.path().join("AGENTS.md"), "# Edited by the user\n").unwrap();
+        let error = write_planned_agent_files(dir.path(), planned).unwrap_err();
+        assert!(error.to_string().contains("AGENTS.md"), "{error}");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("AGENTS.md")).unwrap(),
+            "# Edited by the user\n"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_agent_file_refresh_publishes_atomically() {
+        let dir = tempfile::tempdir().unwrap();
+        let planned = existing_agents(dir.path());
+        let before = std::fs::read_to_string(dir.path().join("AGENTS.md")).unwrap();
+        // A hard link keeps the old inode: an atomic rename leaves it unchanged.
+        let old_inode = dir.path().join("old-inode");
+        std::fs::hard_link(dir.path().join("AGENTS.md"), &old_inode).unwrap();
+        write_planned_agent_files(dir.path(), planned).unwrap();
+        assert_ne!(
+            std::fs::read_to_string(dir.path().join("AGENTS.md")).unwrap(),
+            before
+        );
+        assert_eq!(std::fs::read_to_string(&old_inode).unwrap(), before);
     }
 
     #[test]

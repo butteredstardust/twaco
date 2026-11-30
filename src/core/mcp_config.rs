@@ -262,6 +262,21 @@ pub fn apply(plan: &Plan) -> Result<Option<PathBuf>, String> {
     } else {
         None
     };
+    if plan.before.is_none() {
+        // An absent config is created, never replaced: a file or dangling symlink that appears
+        // after the plan read is the user's.
+        super::workspace::atomic_create(file, after.as_bytes()).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                format!(
+                    "{} appeared after the plan read; it is kept, plan again",
+                    file.display()
+                )
+            } else {
+                format!("{}: {e}", file.display())
+            }
+        })?;
+        return Ok(backup);
+    }
     // The synced temporary has an unpredictable name and keeps the file's mode.
     super::workspace::atomic_replace(file, after.as_bytes())
         .map_err(|e| format!("{}: {e}", file.display()))?;
@@ -432,6 +447,11 @@ mod tests {
         let file = home.join(".codex/config.toml");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, "model = \"x\"\n").unwrap();
+        // A hard link keeps the old inode: an atomic rename leaves it unchanged.
+        #[cfg(unix)]
+        let old_inode = dir.path().join("old-inode");
+        #[cfg(unix)]
+        std::fs::hard_link(&file, &old_inode).unwrap();
         let plan = super::plan(
             Client::Codex,
             Scope::User,
@@ -442,6 +462,11 @@ mod tests {
         )
         .unwrap();
         apply(&plan).unwrap();
+        #[cfg(unix)]
+        assert_eq!(
+            std::fs::read_to_string(&old_inode).unwrap(),
+            "model = \"x\"\n"
+        );
         assert!(std::fs::read_to_string(&file)
             .unwrap()
             .contains("[mcp_servers.twaco]"));
@@ -452,6 +477,39 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    fn plan_codex(home: &Path, project: &Path) -> Plan {
+        super::plan(
+            Client::Codex,
+            Scope::User,
+            &entry(None),
+            project,
+            home,
+            false,
+        )
+        .unwrap()
+    }
+
+    /// The path reads as absent, so only the create-new publish refuses it.
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_symlink_at_the_config_path_is_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let (project, home) = (dir.path().join("p"), dir.path().join("h"));
+        let file = home.join(".codex/config.toml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let missing = dir.path().join("missing.toml");
+        std::os::unix::fs::symlink(&missing, &file).unwrap();
+        let plan = plan_codex(&home, &project);
+        assert!(plan.before.is_none());
+        let error = apply(&plan).unwrap_err();
+        assert!(error.contains("config.toml"), "{error}");
+        assert!(std::fs::symlink_metadata(&file)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(!missing.exists());
     }
 
     #[test]

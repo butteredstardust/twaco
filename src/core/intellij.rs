@@ -171,8 +171,15 @@ mod tests {
         let tools = dir.path().join("tools");
         std::fs::create_dir(&tools).unwrap();
         std::fs::write(tools.join("twaco.xml"), "<toolSet/>").unwrap();
+        // A hard link keeps the old inode: an atomic rename leaves it unchanged.
+        #[cfg(unix)]
+        let old_inode = dir.path().join("old-inode");
+        #[cfg(unix)]
+        std::fs::hard_link(tools.join("twaco.xml"), &old_inode).unwrap();
         let install = plan(dir.path());
         install.apply().unwrap();
+        #[cfg(unix)]
+        assert_eq!(std::fs::read_to_string(&old_inode).unwrap(), "<toolSet/>");
         assert_eq!(
             std::fs::read_to_string(tools.join("twaco.xml")).unwrap(),
             FILES[1].1
