@@ -2,6 +2,6 @@ $ twaco impact Audit --json --dot
 exit: 2
 
 --- stdout
-
+{"ok":false,"exit":2,"error":"--json and --dot are different outputs; pick one"}
 --- stderr
 twaco: --json and --dot are different outputs; pick one

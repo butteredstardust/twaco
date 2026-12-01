@@ -119,7 +119,7 @@ pub(crate) fn localization_cmd(solution: &Solution, args: &Localization) -> u8 {
                 !args.apply.apply,
                 args.detail.detail,
             );
-            println!(
+            outln!(
                 "{}",
                 serde_json::to_string_pretty(&report).expect("JSON values serialise")
             );
@@ -141,14 +141,14 @@ pub(crate) fn localization_cmd(solution: &Solution, args: &Localization) -> u8 {
             OK
         }
         Err(error) => {
-            eprintln!("{} localization: {error}", style::prefix());
+            errln!("{} localization: {error}", style::prefix());
             FAILED
         }
     }
 }
 
 fn usage(message: &str) -> u8 {
-    eprintln!("{} {message}", style::prefix());
+    errln!("{} {message}", style::prefix());
     FAILED
 }
 
@@ -170,7 +170,7 @@ fn state_name(state: State) -> &'static str {
 
 fn print_status(solution: &Solution, status: &localization::Status, args: &Localization) -> u8 {
     if args.json.json {
-        println!(
+        outln!(
             "{}",
             twaco::mcp::localization_status_json(solution, status, true)
         );
@@ -191,7 +191,7 @@ fn print_status(solution: &Solution, status: &localization::Status, args: &Local
             }
             all
         });
-        println!(
+        outln!(
             "{}/: {} tables, {} tokens: {} same, {} differs, {} local only, {} server only",
             relative(solution, &localization::root(solution)),
             tables.len(),
@@ -209,7 +209,7 @@ fn print_status(solution: &Solution, status: &localization::Status, args: &Local
                     format!(", {n} {what}")
                 }
             };
-            println!(
+            outln!(
                 "  {table:<9} {} tokens: {} same, {} differs{}{}{}",
                 count.iter().sum::<usize>(),
                 count[0],
@@ -233,7 +233,7 @@ fn print_status(solution: &Solution, status: &localization::Status, args: &Local
                     } else {
                         format!(": {}", item.different.join(", "))
                     };
-                    println!("      {:<12} {}{fields}", state_name(item.state), item.name);
+                    outln!("      {:<12} {}{fields}", state_name(item.state), item.name);
                 }
             }
         }
@@ -245,9 +245,11 @@ fn print_status(solution: &Solution, status: &localization::Status, args: &Local
                 Problem::Duplicate { .. } => 2,
             }] += 1;
         }
-        println!(
+        outln!(
             "problems: {} untranslated, {} not in Default, {} duplicates",
-            kinds[0], kinds[1], kinds[2]
+            kinds[0],
+            kinds[1],
+            kinds[2]
         );
         if args.detail.detail {
             for problem in &status.problems {
@@ -255,10 +257,10 @@ fn print_status(solution: &Solution, status: &localization::Status, args: &Local
             }
         }
         for (path, why) in &status.unreadable {
-            println!("unreadable: {}: {why}", relative(solution, path));
+            outln!("unreadable: {}: {why}", relative(solution, path));
         }
         if !args.detail.detail && status.compared.iter().any(|x| x.state != State::Same) {
-            println!("--detail lists every token");
+            outln!("--detail lists every token");
         }
     }
     status_exit(status)
@@ -279,12 +281,12 @@ fn status_exit(status: &localization::Status) -> u8 {
 
 fn print_problem(solution: &Solution, problem: &Problem) {
     match problem {
-        Problem::Untranslated { table, name } => println!("      untranslated  {table}/{name}"),
-        Problem::NotInDefault { table, name, file } => println!(
+        Problem::Untranslated { table, name } => outln!("      untranslated  {table}/{name}"),
+        Problem::NotInDefault { table, name, file } => outln!(
             "      not in Default  {table}/{name} ({})",
             relative(solution, file)
         ),
-        Problem::Duplicate { table, name, files } => println!(
+        Problem::Duplicate { table, name, files } => outln!(
             "      duplicate  {table}/{name} ({})",
             files
                 .iter()
@@ -302,16 +304,16 @@ fn print_files(
     detail: bool,
 ) {
     if files.is_empty() {
-        println!("nothing to do");
+        outln!("nothing to do");
         return;
     }
-    println!(
+    outln!(
         "{} {} file(s)",
         if applied { "wrote" } else { "plan:" },
         files.len()
     );
     for file in files {
-        println!(
+        outln!(
             "  {}: set {}, removed {}{}",
             relative(solution, &file.path),
             file.set.len(),
@@ -320,12 +322,12 @@ fn print_files(
         );
         if detail {
             for name in file.set.iter().chain(&file.removed) {
-                println!("    {name}");
+                outln!("    {name}");
             }
         }
     }
     if !applied {
-        println!("--apply to make the change");
+        outln!("--apply to make the change");
     }
 }
 
@@ -336,10 +338,10 @@ fn print_push(
     detail: bool,
 ) {
     if tables.is_empty() {
-        println!("nothing to do");
+        outln!("nothing to do");
         return;
     }
-    println!("{}", push_summary(tables.len(), applied));
+    outln!("{}", push_summary(tables.len(), applied));
     for table in tables {
         // A table whose only change is a prune is not imported.
         let imports = if table.create || !table.set.is_empty() {
@@ -347,7 +349,7 @@ fn print_push(
         } else {
             0
         };
-        println!(
+        outln!(
             "  {}: import {imports} file(s), set {}, delete {}{}",
             table.table,
             table.set.len(),
@@ -360,12 +362,12 @@ fn print_push(
         );
         if detail {
             for name in table.set.iter().chain(&table.delete) {
-                println!("    {name}");
+                outln!("    {name}");
             }
         }
     }
     if !applied {
-        println!("--apply to make the change");
+        outln!("--apply to make the change");
     }
 }
 

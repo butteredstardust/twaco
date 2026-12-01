@@ -36,7 +36,7 @@ pub(crate) fn test_cmd(solution: &Solution, args: &Test) -> u8 {
     };
     match command::execute(solution, &request, server::Client::new) {
         Ok(TestOutcome::Plan { cases, .. }) if args.json.json => {
-            println!(
+            outln!(
                 "{}",
                 serde_json::to_string_pretty(&plan_json(&cases)).expect("a plan serialises")
             );
@@ -45,7 +45,7 @@ pub(crate) fn test_cmd(solution: &Solution, args: &Test) -> u8 {
         Ok(TestOutcome::Plan { cases, .. }) => {
             let calls: usize = cases.iter().map(|case| case.users.len()).sum();
             for case in &cases {
-                println!(
+                outln!(
                     "{}: {}.{} as {}, expects {}",
                     case.name,
                     case.target,
@@ -54,7 +54,7 @@ pub(crate) fn test_cmd(solution: &Solution, args: &Test) -> u8 {
                     case.expect
                 );
             }
-            println!(
+            outln!(
                 "dry run: {} case(s), {calls} call(s); nothing was sent; pass --apply to run them",
                 cases.len()
             );
@@ -64,7 +64,7 @@ pub(crate) fn test_cmd(solution: &Solution, args: &Test) -> u8 {
             cases, outcomes, ..
         }) => {
             if args.json.json {
-                println!(
+                outln!(
                     "{}",
                     serde_json::to_string_pretty(&outcomes_json(&cases, &outcomes))
                         .expect("a result serialises")
@@ -79,7 +79,7 @@ pub(crate) fn test_cmd(solution: &Solution, args: &Test) -> u8 {
             }
         }
         Err(error) => {
-            eprintln!("{} test: {error}", style::prefix());
+            errln!("{} test: {error}", style::prefix());
             FAILED
         }
     }
@@ -93,17 +93,17 @@ fn print_outcomes(cases: &[Case], outcomes: &[twaco::core::testing::cases::Outco
     for outcome in outcomes {
         let case = &cases[outcome.case];
         match &outcome.failure {
-            Some(why) => println!(
+            Some(why) => outln!(
                 "{} {} as {}: {why}",
                 style::warn("fail"),
                 case.name,
                 outcome.user
             ),
-            None if all => println!("{} {} as {}", style::ok("pass"), case.name, outcome.user),
+            None if all => outln!("{} {} as {}", style::ok("pass"), case.name, outcome.user),
             None => {}
         }
     }
-    println!(
+    outln!(
         "{} call(s): {} passed, {failed} failed",
         outcomes.len(),
         outcomes.len() - failed

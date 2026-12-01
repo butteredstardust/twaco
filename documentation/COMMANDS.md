@@ -1149,4 +1149,7 @@ Flags described once for the commands that list them, and exit codes.
 <command> --help            one command, and its flags
 
 exit: 0 done, 1 a --check found work, 2 failed
+
+A failed command with --json prints one JSON value on stdout when it printed none itself:
+{"ok": false, "exit": <code>, "error": "<message>"}
 ```

@@ -16,6 +16,7 @@ use twaco::core::commands::{self};
 use twaco::core::config::Solution;
 use twaco::core::workspace;
 
+#[macro_use]
 mod cli;
 
 use clap::FromArgMatches as _;
@@ -114,12 +115,29 @@ fn update_notice(command: &str) {
     }
 }
 
+/// Print the failure envelope when `--json` is on and the command failed without output, then
+/// return the exit code. See `cli::output`.
+fn finish(code: u8) -> ExitCode {
+    cli::output::finish(code);
+    ExitCode::from(code)
+}
+
+/// True when the arguments hold `--json` before any `--` terminator.
+fn args_hold_json(args: &[String]) -> bool {
+    args.iter()
+        .take_while(|arg| arg.as_str() != "--")
+        .any(|arg| arg == "--json")
+}
+
 fn run_command(args: &[String]) -> ExitCode {
+    // A failed `--json` command prints one JSON value on stdout. The raw arguments decide until
+    // clap has matched the command.
+    cli::output::set_json_mode(args_hold_json(args));
     // clap refuses what no command takes, with a suggestion; it answers --help and --version
     // (exit 0) and a usage error (exit 2, FAILED) itself.
     if let Some(hint) = cli::mashup::recipe_columns_hint(args) {
-        eprintln!("{} {hint}", cli::style::prefix());
-        return ExitCode::from(2);
+        errln!("{} {hint}", cli::style::prefix());
+        return finish(2);
     }
     let words = std::iter::once("twaco".to_string()).chain(args.iter().cloned());
     let matches = match cli::spec::tree().try_get_matches_from(words) {
@@ -130,24 +148,36 @@ fn run_command(args: &[String]) -> ExitCode {
             // writes them.
             let plain = matches!(
                 error.kind(),
-                clap::error::ErrorKind::DisplayHelp
-                    | clap::error::ErrorKind::DisplayVersion
-                    | clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
             );
             if plain {
                 let _ = error.print();
+                return ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(FAILED));
+            } else if matches!(
+                error.kind(),
+                clap::error::ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
+            ) {
+                // Clap lists the choices on stderr and exits 2: a failure, so `--json` gets
+                // its envelope.
+                cli::output::error_text(&error.render().to_string(), false);
             } else {
                 let text = error.render().to_string();
-                eprint!(
+                err!(
                     "{} {}",
                     cli::style::prefix(),
                     text.strip_prefix("error: ").unwrap_or(&text)
                 );
             }
-            return ExitCode::from(u8::try_from(error.exit_code()).unwrap_or(FAILED));
+            return finish(u8::try_from(error.exit_code()).unwrap_or(FAILED));
         }
     };
     let (_, matched) = cli::spec::matched(&matches);
+    // The matched command decides: JSON mode is on only when it declares `--json` and the flag
+    // is set. The raw-argument guess above covers errors before a match.
+    cli::output::set_json_mode(matches!(
+        matched.try_get_one::<bool>("json"),
+        Ok(Some(true))
+    ));
     // The command's struct, and what clap cannot check refused here, before the solution is
     // looked for.
     let parsed = Command::from_arg_matches(&matches)
@@ -156,8 +186,8 @@ fn run_command(args: &[String]) -> ExitCode {
     let command = match parsed {
         Ok(command) => command,
         Err(why) => {
-            eprintln!("{} {why}", cli::style::prefix());
-            return ExitCode::from(FAILED);
+            errln!("{} {why}", cli::style::prefix());
+            return finish(FAILED);
         }
     };
     let (log, log_file) = cli::spec::log_options(matched);
@@ -173,7 +203,7 @@ fn run_command(args: &[String]) -> ExitCode {
         elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         "command finished"
     );
-    ExitCode::from(code)
+    finish(code)
 }
 
 /// Run one command and return its exit code.
@@ -279,7 +309,7 @@ fn dispatch(command: Command) -> u8 {
                     entity_new_cmd(&Solution::bare(&here), &new)
                 }
                 Err(e) => {
-                    eprintln!("{} {e}", cli::style::prefix());
+                    errln!("{} {e}", cli::style::prefix());
                     FAILED
                 }
             }
@@ -409,7 +439,7 @@ fn init_cmd(parsed: &Init) -> u8 {
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     if !parsed.from_server.is_empty() {
         if parsed.write || parsed.agents {
-            eprintln!(
+            errln!(
                 "{} init --from-server does not take --write or --agents",
                 cli::style::prefix()
             );
@@ -426,7 +456,7 @@ fn init_cmd(parsed: &Init) -> u8 {
         );
         return match result {
             Ok(outcome) if parsed.json.json => {
-                println!(
+                outln!(
                     "{}",
                     twaco::core::commands::init_server::outcome_json(&outcome)
                 );
@@ -440,22 +470,22 @@ fn init_cmd(parsed: &Init) -> u8 {
                 let outcome = outcome.result;
                 if parsed.missing {
                     for note in outcome.notes {
-                        eprintln!("{} {note}", cli::style::prefix());
+                        errln!("{} {note}", cli::style::prefix());
                     }
                     if outcome.created.is_empty() {
-                        println!("nothing missing");
+                        outln!("nothing missing");
                     } else {
                         for path in &outcome.created {
-                            println!("{path}");
+                            outln!("{path}");
                         }
                     }
                     if !outcome.applied {
-                        eprintln!(
+                        errln!(
                             "{} nothing written; pass --apply to create the missing files",
                             cli::style::prefix()
                         );
                     }
-                    println!(
+                    outln!(
                         "{} entity file(s) {}",
                         outcome.created.len(),
                         if outcome.applied {
@@ -465,7 +495,7 @@ fn init_cmd(parsed: &Init) -> u8 {
                         }
                     );
                 } else {
-                    println!(
+                    outln!(
                         "{} project(s), {} entity file(s){}",
                         outcome.projects.len(),
                         outcome.entities.values().sum::<usize>(),
@@ -480,26 +510,27 @@ fn init_cmd(parsed: &Init) -> u8 {
                         }
                     );
                     for (collection, count) in &outcome.entities {
-                        println!("{collection}: {count}");
+                        outln!("{collection}: {count}");
                     }
-                    print!("{}", outcome.toml);
+                    out!("{}", outcome.toml);
                     for note in outcome.notes {
-                        eprintln!("{} {note}", cli::style::prefix());
+                        errln!("{} {note}", cli::style::prefix());
                     }
                     if !outcome.applied {
-                        eprintln!(
+                        errln!(
                             "{} nothing written; pass --apply to create the repository",
                             cli::style::prefix()
                         );
                     }
                     if outcome.applied {
-                        println!("baseline recorded for {} entities", outcome.recorded);
-                        println!(
+                        outln!("baseline recorded for {} entities", outcome.recorded);
+                        outln!(
                             "localization: {} file(s) written, {} token(s) pulled",
-                            outcome.localization_files, outcome.localization_tokens
+                            outcome.localization_files,
+                            outcome.localization_tokens
                         );
                         for entity in &outcome.not_in_sync {
-                            eprintln!("{} not in sync: {entity}", cli::style::prefix());
+                            errln!("{} not in sync: {entity}", cli::style::prefix());
                         }
                     }
                 }
@@ -510,14 +541,14 @@ fn init_cmd(parsed: &Init) -> u8 {
                 }
             }
             Err(error) => {
-                eprintln!("{} {error}", cli::style::prefix());
+                errln!("{} {error}", cli::style::prefix());
                 FAILED
             }
         };
     }
     if parsed.apply.apply || parsed.json.json || parsed.profile.profile.is_some() || parsed.missing
     {
-        eprintln!(
+        errln!(
             "{} --apply, --json, --profile and --missing require --from-server",
             cli::style::prefix()
         );
@@ -531,13 +562,13 @@ fn init_cmd(parsed: &Init) -> u8 {
             return match Solution::discover(&here) {
                 Ok(solution) => write_agent_files(&solution),
                 Err(error) => {
-                    eprintln!("{} {error}", cli::style::prefix());
+                    errln!("{} {error}", cli::style::prefix());
                     FAILED
                 }
             };
         }
         (true, true) => {
-            eprintln!(
+            errln!(
                 "{} init takes --write or --agents, not both",
                 cli::style::prefix()
             );
@@ -546,21 +577,21 @@ fn init_cmd(parsed: &Init) -> u8 {
     };
     let proposal = twaco::core::init::propose(&here);
     for note in &proposal.notes {
-        eprintln!("{} {note}", cli::style::prefix());
+        errln!("{} {note}", cli::style::prefix());
     }
     if proposal.projects == 0 {
         return FAILED;
     }
     let target = here.join(twaco::core::config::CONFIG_FILE);
     if !write {
-        print!("{}", proposal.toml);
-        eprintln!("{} nothing written; `twaco init --write` creates {}, and adds/refreshes marked guidance in AGENTS.md and CLAUDE.md", cli::style::prefix(), target.display());
+        out!("{}", proposal.toml);
+        errln!("{} nothing written; `twaco init --write` creates {}, and adds/refreshes marked guidance in AGENTS.md and CLAUDE.md", cli::style::prefix(), target.display());
         return OK;
     }
     match twaco::core::init::write_config(&target, &proposal) {
         Ok(()) => {}
         Err(twaco::core::init::WriteConfigError::Exists) => {
-            eprintln!(
+            errln!(
                 "{} {} exists and is never overwritten; remove it first to start again",
                 cli::style::prefix(),
                 target.display()
@@ -568,14 +599,14 @@ fn init_cmd(parsed: &Init) -> u8 {
             return FAILED;
         }
         Err(twaco::core::init::WriteConfigError::Io(error)) => {
-            eprintln!("{} {}: {error}", cli::style::prefix(), target.display());
+            errln!("{} {}: {error}", cli::style::prefix(), target.display());
             return FAILED;
         }
     }
     // Prove it loads, so a proposal twaco cannot read is never left behind silently.
     match Solution::load(&target) {
         Ok(solution) => {
-            println!(
+            outln!(
                 "wrote {} with {} project(s); `twaco doctor` checks the rest",
                 target.display(),
                 solution.projects.len()
@@ -583,7 +614,7 @@ fn init_cmd(parsed: &Init) -> u8 {
             write_agent_files(&solution)
         }
         Err(error) => {
-            eprintln!(
+            errln!(
                 "{} the written config does not load: {error}",
                 cli::style::prefix()
             );
@@ -607,7 +638,7 @@ fn doctor_cmd(parsed: &Doctor) -> u8 {
     let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let items = twaco::core::doctor::diagnose(&here, parsed.profile.name());
     if parsed.json.json {
-        println!("{}", twaco::core::doctor::report_json(&items));
+        outln!("{}", twaco::core::doctor::report_json(&items));
         return if items
             .iter()
             .any(|item| item.health == twaco::core::doctor::Health::Fail)
@@ -624,7 +655,7 @@ fn doctor_cmd(parsed: &Doctor) -> u8 {
             twaco::core::doctor::Health::Warn => "warn",
             twaco::core::doctor::Health::Fail => "FAIL",
         };
-        println!("  {mark}  {:<15} {}", item.subject, item.detail);
+        outln!("  {mark}  {:<15} {}", item.subject, item.detail);
     }
     let failed = items
         .iter()
@@ -687,7 +718,7 @@ fn mcp_cmd(parsed: &Mcp) -> u8 {
             )
         }
         Some((word, _)) => {
-            eprintln!(
+            errln!(
                 "{} mcp: {word:?} is not an mcp subcommand; `twaco mcp` serves, `twaco mcp configure <client>` registers it",
                 cli::style::prefix()
             );
@@ -703,15 +734,17 @@ fn mcp_cmd(parsed: &Mcp) -> u8 {
         None => twaco::mcp::Selection::ALL,
         Some(Ok(selection)) => selection,
         Some(Err(why)) => {
-            eprintln!("{} mcp: {why}", cli::style::prefix());
+            errln!("{} mcp: {why}", cli::style::prefix());
             return FAILED;
         }
     };
     let stdin = std::io::stdin();
+    // The MCP server owns stdout from here on.
+    cli::output::mark_stdout();
     match twaco::mcp::serve_tools(&root, &selection, stdin.lock(), std::io::stdout()) {
         Ok(()) => OK,
         Err(error) => {
-            eprintln!("{} mcp: {error}", cli::style::prefix());
+            errln!("{} mcp: {error}", cli::style::prefix());
             FAILED
         }
     }
@@ -730,20 +763,20 @@ struct Completions {
 /// twaco parses with, so it offers exactly the commands, flags and actions twaco takes.
 fn completions_cmd(parsed: &Completions) -> u8 {
     let Some(shell) = parsed.shell else {
-        eprintln!(
+        errln!(
             "{} completions needs a shell: bash, elvish, fish, powershell or zsh",
             cli::style::prefix()
         );
         return FAILED;
     };
-    // Written whole through print!, so a reader that leaves early is quiet, as for any output.
+    // Written whole through out!, so a reader that leaves early is quiet, as for any output.
     let mut tree = cli::spec::tree();
     if shell == clap_complete::Shell::Zsh {
         tree = escape_colons_for_zsh(tree);
     }
     let mut script = Vec::new();
     clap_complete::generate(shell, &mut tree, "twaco", &mut script);
-    print!("{}", String::from_utf8_lossy(&script));
+    out!("{}", String::from_utf8_lossy(&script));
     OK
 }
 
@@ -774,13 +807,13 @@ fn escape_colons_for_zsh(command: clap::Command) -> clap::Command {
 }
 
 /// Exit quietly when stdout's reader has gone, as `twaco projects | head` does once it has its
-/// lines. `println!` panics on a closed pipe, and a panic there is noise. The exit is 141, what
+/// lines. `outln!` panics on a closed pipe, and a panic there is noise. The exit is 141, what
 /// a shell reports for a process its pipe closed: the command's own result is unknown at this
 /// point, so it must not read as success.
 ///
 /// This reads std's panic message, which std does not promise to keep. The alternatives cost
 /// more: restoring `SIGPIPE` needs the crate's first `unsafe` and covers only Unix, and fallible
-/// writes would replace some 800 `println!`s. `offline.rs`'s closed-pipe test runs on all three
+/// writes would replace some 800 `outln!`s. `offline.rs`'s closed-pipe test runs on all three
 /// CI systems, so a change in the message fails there first.
 fn quiet_when_the_reader_leaves() {
     let default = std::panic::take_hook();
@@ -817,7 +850,7 @@ fn run(command: impl FnOnce(&Solution) -> u8) -> u8 {
     match Solution::discover(&here) {
         Ok(solution) => command(&solution),
         Err(e) => {
-            eprintln!("{} {e}", cli::style::prefix());
+            errln!("{} {e}", cli::style::prefix());
             FAILED
         }
     }
@@ -835,11 +868,11 @@ fn projects_cmd(solution: &Solution, parsed: &Projects) -> u8 {
         let report = match workspace::projects_json(solution) {
             Ok(report) => report,
             Err(error) => {
-                eprintln!("{} {error}", cli::style::prefix());
+                errln!("{} {error}", cli::style::prefix());
                 return FAILED;
             }
         };
-        println!("{report}");
+        outln!("{report}");
         return if report["unreadable"]
             .as_array()
             .is_some_and(|items| !items.is_empty())
@@ -852,7 +885,7 @@ fn projects_cmd(solution: &Solution, parsed: &Projects) -> u8 {
     let order = match solution.deploy_order() {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("{} {e}", cli::style::prefix());
+            errln!("{} {e}", cli::style::prefix());
             return FAILED;
         }
     };
@@ -861,43 +894,45 @@ fn projects_cmd(solution: &Solution, parsed: &Projects) -> u8 {
     } else {
         &solution.solution.name
     };
-    println!("solution {label}  root {}", solution.root.display());
-    println!("sidecars {}", solution.src_root().display());
-    println!();
-    println!("deploy order:");
+    outln!("solution {label}  root {}", solution.root.display());
+    outln!("sidecars {}", solution.src_root().display());
+    outln!();
+    outln!("deploy order:");
     for (index, project) in order.iter().enumerate() {
         let root = solution.project_root(project);
         let missing = if root.is_dir() { "" } else { "   [missing]" };
-        println!("  {}. {}", index + 1, project.name);
-        println!("       root {}{}", root.display(), missing);
+        outln!("  {}. {}", index + 1, project.name);
+        outln!("       root {}{}", root.display(), missing);
         if !project.depends_on.is_empty() {
-            println!("       after {}", project.depends_on.join(", "));
+            outln!("       after {}", project.depends_on.join(", "));
         }
     }
 
     let found = workspace::discover(solution);
-    println!();
-    println!("{} entity document(s)", found.entities.len());
+    outln!();
+    outln!("{} entity document(s)", found.entities.len());
 
     // An entity whose own projectName disagrees with the folder it sits in imports into the
     // wrong project and nothing else notices, so it is reported here, where a person would look.
     let misfiled: Vec<&workspace::EntityFile> =
         found.entities.iter().filter(|e| e.is_misfiled()).collect();
     if !misfiled.is_empty() {
-        println!();
-        println!("{} misfiled entity document(s):", misfiled.len());
+        outln!();
+        outln!("{} misfiled entity document(s):", misfiled.len());
         for entity in &misfiled {
-            println!(
+            outln!(
                 "  {} says {} but is filed under {}",
-                entity.info.name, entity.info.project, entity.found_under
+                entity.info.name,
+                entity.info.project,
+                entity.found_under
             );
         }
     }
     if !found.unreadable.is_empty() {
-        eprintln!();
-        eprintln!("{} file(s) could not be read:", found.unreadable.len());
+        errln!();
+        errln!("{} file(s) could not be read:", found.unreadable.len());
         for problem in &found.unreadable {
-            eprintln!("  {problem}");
+            errln!("  {problem}");
         }
         return FAILED;
     }

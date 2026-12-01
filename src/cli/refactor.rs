@@ -40,7 +40,7 @@ pub(crate) struct Adopt {
 /// `--json` gives the same report as the MCP `adopt_report` tool; `--detail` adds each differing node.
 pub(crate) fn adopt_cmd(solution: &Solution, args: &Adopt) -> u8 {
     if args.operands.len() != 1 {
-        eprintln!(
+        errln!(
             "{} adopt needs the path of one <Entities> export",
             style::prefix()
         );
@@ -52,7 +52,7 @@ pub(crate) fn adopt_cmd(solution: &Solution, args: &Adopt) -> u8 {
             "ui" => Some(adopt::Kind::Ui),
             "backend" => Some(adopt::Kind::Backend),
             _ => {
-                eprintln!(
+                errln!(
                     "{} --only needs `ui` or `backend`, not `{value}`",
                     style::prefix()
                 );
@@ -60,14 +60,14 @@ pub(crate) fn adopt_cmd(solution: &Solution, args: &Adopt) -> u8 {
             }
         },
         _ => {
-            eprintln!("{} --only needs one of `ui` or `backend`", style::prefix());
+            errln!("{} --only needs one of `ui` or `backend`", style::prefix());
             return FAILED;
         }
     };
     let takes = match parse_takes(args.take.as_deref()) {
         Ok(takes) => takes,
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -77,17 +77,17 @@ pub(crate) fn adopt_cmd(solution: &Solution, args: &Adopt) -> u8 {
         {
             Ok(suggestions) if suggestions.is_empty() => {
                 if args.json.json {
-                    println!("{}", serde_json::json!({ "notes": [adopt::NO_BASE_NOTE] }));
+                    outln!("{}", serde_json::json!({ "notes": [adopt::NO_BASE_NOTE] }));
                 } else {
-                    println!("{}", adopt::NO_BASE_NOTE);
+                    outln!("{}", adopt::NO_BASE_NOTE);
                 }
             }
             Ok(suggestions) => {
                 if args.json.json {
-                    println!("{}", adopt::suggestions_json(&suggestions));
+                    outln!("{}", adopt::suggestions_json(&suggestions));
                 } else {
                     for suggestion in suggestions {
-                        println!(
+                        outln!(
                             "{}  {}  {}  {}  {}/{}",
                             suggestion.handoff.name,
                             suggestion.handoff.commit.as_deref().unwrap_or("none"),
@@ -106,7 +106,7 @@ pub(crate) fn adopt_cmd(solution: &Solution, args: &Adopt) -> u8 {
                 }
             }
             Err(error) => {
-                eprintln!("{} {error}", style::prefix());
+                errln!("{} {error}", style::prefix());
                 return FAILED;
             }
         }
@@ -130,7 +130,7 @@ pub(crate) fn adopt_cmd(solution: &Solution, args: &Adopt) -> u8 {
         Ok(outcome) => outcome,
         Err(error) => {
             print_notices(&notices);
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -156,7 +156,7 @@ pub(crate) fn adopt_cmd(solution: &Solution, args: &Adopt) -> u8 {
                 summary.extend(result.clone());
             }
         }
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&summary).expect("JSON values serialise")
         );
@@ -167,21 +167,21 @@ pub(crate) fn adopt_cmd(solution: &Solution, args: &Adopt) -> u8 {
         // A conflict, a kept or a skipped entity is reported beside what was written, not as
         // something that was.
         let written = outcome.applied().count();
-        println!("\n=== applied ({written}) ===");
+        outln!("\n=== applied ({written}) ===");
         for line in outcome.applied() {
-            println!("  {}", line.text);
+            outln!("  {}", line.text);
         }
         let left = outcome.not_applied().count();
         if left > 0 {
-            println!("\n=== not applied ({left}) ===");
+            outln!("\n=== not applied ({left}) ===");
             for line in outcome.not_applied() {
-                println!("  {}", line.text);
+                outln!("  {}", line.text);
             }
         }
         print_types_refresh(&outcome.types);
-        println!("\n{}", next_step_text(&outcome.next_steps(&report)));
+        outln!("\n{}", next_step_text(&outcome.next_steps(&report)));
         if reverts > 0 {
-            println!(
+            outln!(
                 "The {reverts} service difference(s) above were not applied; they need a person."
             );
         }
@@ -191,7 +191,7 @@ pub(crate) fn adopt_cmd(solution: &Solution, args: &Adopt) -> u8 {
         outcome.unmapped_arguments(&report).count() + outcome.unmapped_defaults(&report).count()
     });
     if unmappable > 0 {
-        eprintln!(
+        errln!(
             "{} {unmappable} retyped value(s) remain unmapped",
             style::prefix()
         );
@@ -241,7 +241,7 @@ pub(crate) struct Handoff {
 
 pub(crate) fn handoff_cmd(solution: &Solution, args: &Handoff) -> u8 {
     let Some(action) = args.operands.first().map(String::as_str) else {
-        eprintln!(
+        errln!(
             "{} handoff needs `list` or `record <file.xml>... --name <name>`",
             style::prefix()
         );
@@ -251,7 +251,7 @@ pub(crate) fn handoff_cmd(solution: &Solution, args: &Handoff) -> u8 {
         "list" if args.operands.len() == 1 => commands::handoff::HandoffRequest::List,
         "record" => {
             let Some(name) = args.name.as_ref() else {
-                eprintln!("{} handoff record needs --name <name>", style::prefix());
+                errln!("{} handoff record needs --name <name>", style::prefix());
                 return FAILED;
             };
             let files = args.operands[1..].iter().map(PathBuf::from).collect();
@@ -261,7 +261,7 @@ pub(crate) fn handoff_cmd(solution: &Solution, args: &Handoff) -> u8 {
             }
         }
         _ => {
-            eprintln!(
+            errln!(
                 "{} handoff needs `list` or `record <file.xml>... --name <name>`",
                 style::prefix()
             );
@@ -279,7 +279,7 @@ pub(crate) fn handoff_cmd(solution: &Solution, args: &Handoff) -> u8 {
             Ok(outcome) => outcome,
             Err(error) => {
                 print_notices(&notices);
-                eprintln!("{} {error}", style::prefix());
+                errln!("{} {error}", style::prefix());
                 return FAILED;
             }
         };
@@ -287,10 +287,10 @@ pub(crate) fn handoff_cmd(solution: &Solution, args: &Handoff) -> u8 {
     match outcome {
         commands::handoff::HandoffOutcome::Listed { handoffs, .. } => {
             if handoffs.is_empty() {
-                println!("no recorded handoffs");
+                outln!("no recorded handoffs");
             }
             for handoff in handoffs {
-                println!(
+                outln!(
                     "{}  {}  {}  {}  {}",
                     handoff.name,
                     jiff::Timestamp::from_millisecond(handoff.created as i64)
@@ -302,7 +302,7 @@ pub(crate) fn handoff_cmd(solution: &Solution, args: &Handoff) -> u8 {
                 );
             }
         }
-        commands::handoff::HandoffOutcome::Planned { name, files, .. } => println!(
+        commands::handoff::HandoffOutcome::Planned { name, files, .. } => outln!(
             "would record handoff {name}: {}",
             files
                 .iter()
@@ -310,7 +310,7 @@ pub(crate) fn handoff_cmd(solution: &Solution, args: &Handoff) -> u8 {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
-        commands::handoff::HandoffOutcome::Recorded { handoff, .. } => println!(
+        commands::handoff::HandoffOutcome::Recorded { handoff, .. } => outln!(
             "recorded handoff {}: {}",
             handoff.name,
             handoff.files.join(", ")
@@ -405,7 +405,7 @@ pub(crate) fn rename_cmd(solution: &Solution, command: &Rename) -> u8 {
     let mut request = match rename::Request::from_names(kind, &args.operands) {
         Ok(request) => request,
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -436,7 +436,7 @@ pub(crate) fn rename_cmd(solution: &Solution, command: &Rename) -> u8 {
         Ok(outcome) => outcome,
         Err(error) => {
             print_notices(&notices);
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -448,7 +448,7 @@ pub(crate) fn rename_cmd(solution: &Solution, command: &Rename) -> u8 {
         print_rename_outcome(solution, outcome, args.text, args.detail.detail);
     }
     if let Some(failed) = outcome.verification_problems() {
-        eprintln!("{} the rename is applied, but verification found problems; fix the {failed} listed above", style::prefix());
+        errln!("{} the rename is applied, but verification found problems; fix the {failed} listed above", style::prefix());
         FAILED
     } else if outcome.sql_write_failed() {
         FAILED
@@ -469,9 +469,9 @@ fn print_rename_outcome(
     } else {
         "a plan, nothing was written (pass --apply)"
     };
-    println!("{}: {state}", plan.headline());
+    outln!("{}: {state}", plan.headline());
     for (label, text) in plan.summary_rows(include_outside, detail) {
-        println!("  {label:<14} {text}");
+        outln!("  {label:<14} {text}");
     }
     let counts = plan.counts();
     let review = [
@@ -484,18 +484,18 @@ fn print_rename_outcome(
     .iter()
     .map(|count| count.review)
     .sum::<usize>();
-    println!(
+    outln!(
         "  review         {review} occurrence{} left for a person",
         if review == 1 { "" } else { "s" }
     );
     if !plan.named.is_empty() {
-        println!(
+        outln!(
             "  file names     {} file(s) are named for the old name and were not renamed",
             plan.named.len()
         );
     }
     if !plan.skipped.is_empty() {
-        println!(
+        outln!(
             "  skipped        {} files that are not text",
             plan.skipped.len()
         );
@@ -503,7 +503,7 @@ fn print_rename_outcome(
     if let Some(script) = &outcome.sql {
         let path = display_relative(solution, &script.path);
         if let Some(error) = &script.write_error {
-            println!(
+            outln!(
                 "  database       could not write {path} ({error})\n\n{}",
                 script.text
             );
@@ -513,7 +513,7 @@ fn print_rename_outcome(
             } else {
                 "would be written to"
             };
-            println!("  database       a migration {verb} {path}");
+            outln!("  database       a migration {verb} {path}");
         }
     }
 
@@ -523,11 +523,11 @@ fn print_rename_outcome(
             .as_ref()
             .filter(|script| script.write_error.is_none())
         {
-            println!("\n{}", script.text);
+            outln!("\n{}", script.text);
         }
         for change in plan.changes.iter().chain(&plan.outside) {
             for finding in &change.findings {
-                println!(
+                outln!(
                     "{}:{}  {}",
                     display_relative(solution, &change.path),
                     finding.line,
@@ -536,7 +536,7 @@ fn print_rename_outcome(
             }
         }
         for path in &plan.named {
-            println!("{}", display_relative(solution, path));
+            outln!("{}", display_relative(solution, path));
         }
     } else if review > 0 {
         let findings = plan
@@ -552,7 +552,7 @@ fn print_rename_outcome(
             })
             .collect::<Vec<_>>();
         for (change, finding) in findings.iter().take(10) {
-            println!(
+            outln!(
                 "{}:{}  {}",
                 display_relative(solution, &change.path),
                 finding.line,
@@ -560,31 +560,31 @@ fn print_rename_outcome(
             );
         }
         if findings.len() > 10 {
-            println!("and {} more", findings.len() - 10);
+            outln!("and {} more", findings.len() - 10);
         }
     }
 
     if let Some(verification) = &outcome.verification {
-        println!("\nverified");
+        outln!("\nverified");
         if verification.sync_problems.is_empty() {
-            println!("  sync: in step");
+            outln!("  sync: in step");
         } else {
             for entity in &verification.sync_problems {
-                println!("  sync: {entity} needs attention");
+                outln!("  sync: {entity} needs attention");
             }
         }
         if verification.blocking_gates.is_empty() {
-            println!("  check: all gates pass");
+            outln!("  check: all gates pass");
         } else {
             for gate in &verification.blocking_gates {
-                println!("  check: {gate} fails");
+                outln!("  check: {gate} fails");
             }
         }
     }
     if !outcome.follow_up.is_empty() {
-        println!("\nNot carried over by a rename:");
+        outln!("\nNot carried over by a rename:");
         for item in &outcome.follow_up {
-            println!("  - {item}");
+            outln!("  - {item}");
         }
     }
     if matches!(
@@ -595,15 +595,15 @@ fn print_rename_outcome(
             | rename::Kind::Table
             | rename::Kind::Property
     ) {
-        println!("Next: twaco check; commit; twaco deploy --apply.");
+        outln!("Next: twaco check; commit; twaco deploy --apply.");
     } else {
-        println!("Next: twaco check; commit; twaco deploy --apply; then delete the old entities from each server.");
+        outln!("Next: twaco check; commit; twaco deploy --apply; then delete the old entities from each server.");
     }
 }
 
 fn print_rename_json(solution: &Solution, outcome: &rename::Outcome, include_outside: bool) {
     let value = rename::summary_json(solution, outcome, include_outside, usize::MAX);
-    println!(
+    outln!(
         "{}",
         serde_json::to_string_pretty(&value).expect("rename result serialises")
     );
@@ -611,11 +611,11 @@ fn print_rename_json(solution: &Solution, outcome: &rename::Outcome, include_out
 
 fn print_adopt_report(solution: &Solution, report: &adopt::Report, detail: bool) {
     match &report.base {
-        Some(base) => println!("base: {base}"),
-        None => println!("base: none"),
+        Some(base) => outln!("base: {base}"),
+        None => outln!("base: none"),
     }
     for note in &report.notes {
-        println!("note: {note}");
+        outln!("note: {note}");
     }
     for (heading, changes) in [
         ("theirs", &[adopt::Change::Theirs][..]),
@@ -638,9 +638,9 @@ fn print_adopt_report(solution: &Solution, report: &adopt::Report, detail: bool)
         if entities.is_empty() && services.is_empty() {
             continue;
         }
-        println!("\n=== {heading} ({}) ===", entities.len() + services.len());
+        outln!("\n=== {heading} ({}) ===", entities.len() + services.len());
         for entry in entities {
-            println!(
+            outln!(
                 "  {}  {}  ({})",
                 entry.change.as_str(),
                 entry.entity.path(),
@@ -648,7 +648,7 @@ fn print_adopt_report(solution: &Solution, report: &adopt::Report, detail: bool)
             );
         }
         for service in services {
-            println!(
+            outln!(
                 "  {}  {}.{}  (backend)",
                 service.change.as_str(),
                 service.entity,
@@ -656,9 +656,9 @@ fn print_adopt_report(solution: &Solution, report: &adopt::Report, detail: bool)
             );
         }
     }
-    println!("=== services the export would change ===");
+    outln!("=== services the export would change ===");
     if report.services.is_empty() {
-        println!("  none: every service in the export matches the repository");
+        outln!("  none: every service in the export matches the repository");
     }
     for service in &report.services {
         let mut notes = Vec::new();
@@ -673,18 +673,14 @@ fn print_adopt_report(solution: &Solution, report: &adopt::Report, detail: bool)
         } else {
             format!("  ({})", notes.join("; "))
         };
-        println!("  {}.{}{suffix}", service.entity, service.service);
-        println!("      {}", display_relative(solution, &service.source));
+        outln!("  {}.{}{suffix}", service.entity, service.service);
+        outln!("      {}", display_relative(solution, &service.source));
     }
     let reverts = report.reverts().count();
     if reverts > 0 {
-        println!(
-            "\n  {reverts} service(s) differ and are not marked generated. Each is either the"
-        );
-        println!(
-            "  designer's change to adopt or one of ours they never had: read the diff before"
-        );
-        println!("  importing, and redeploy the entity afterwards.");
+        outln!("\n  {reverts} service(s) differ and are not marked generated. Each is either the");
+        outln!("  designer's change to adopt or one of ours they never had: read the diff before");
+        outln!("  importing, and redeploy the entity afterwards.");
     }
     if !report.unmatched_services.is_empty() {
         let shown: Vec<&str> = report
@@ -693,7 +689,7 @@ fn print_adopt_report(solution: &Solution, report: &adopt::Report, detail: bool)
             .take(5)
             .map(String::as_str)
             .collect();
-        println!(
+        outln!(
             "\n  {} exported service(s) have no counterpart here: {}",
             report.unmatched_services.len(),
             shown.join(", ")
@@ -701,7 +697,7 @@ fn print_adopt_report(solution: &Solution, report: &adopt::Report, detail: bool)
     }
 
     let new: Vec<&adopt::EntityReport> = report.with_status(adopt::Status::New).collect();
-    println!("\n=== new entities ({}) ===", new.len());
+    outln!("\n=== new entities ({}) ===", new.len());
     for entry in &new {
         let project = if entry.project.is_empty() {
             " (no projectName)".to_string()
@@ -710,28 +706,27 @@ fn print_adopt_report(solution: &Solution, report: &adopt::Report, detail: bool)
         } else {
             format!(" (project {})", entry.project)
         };
-        println!(
+        outln!(
             "  {:16} {}{project}",
-            entry.entity.collection, entry.entity.name
+            entry.entity.collection,
+            entry.entity.name
         );
     }
 
-    println!(
+    outln!(
         "\n=== here but not in the export ({}) ===",
         report.absent.len()
     );
     for entity in &report.absent {
-        println!("  {:16} {}", entity.collection, entity.name);
+        outln!("  {:16} {}", entity.collection, entity.name);
     }
     if !report.absent.is_empty() {
-        println!(
-            "  The export does not say whether these were deleted or never left their server."
-        );
-        println!("  Ask before dropping one: an import will not remove them either way.");
+        outln!("  The export does not say whether these were deleted or never left their server.");
+        outln!("  Ask before dropping one: an import will not remove them either way.");
     }
 
     let changed: Vec<&adopt::EntityReport> = report.with_status(adopt::Status::Changed).collect();
-    println!("\n=== changed entities ({}) ===", changed.len());
+    outln!("\n=== changed entities ({}) ===", changed.len());
     for entry in &changed {
         let mut extra = Vec::new();
         if entry.volatile_ids > 0 {
@@ -745,7 +740,7 @@ fn print_adopt_report(solution: &Solution, report: &adopt::Report, detail: bool)
         } else {
             format!("  [{}]", extra.join(", "))
         };
-        println!(
+        outln!(
             "  {:16} {}  ({} node(s)){suffix}",
             entry.entity.collection,
             entry.entity.name,
@@ -760,19 +755,19 @@ fn print_adopt_report(solution: &Solution, report: &adopt::Report, detail: bool)
                 Some(text) => text.clone(),
             };
             for difference in &entry.differences {
-                println!("    {}", difference.path);
-                println!("      export: {}", side(&difference.export));
-                println!("      repo  : {}", side(&difference.repo));
+                outln!("    {}", difference.path);
+                outln!("      export: {}", side(&difference.export));
+                outln!("      repo  : {}", side(&difference.repo));
             }
         }
     }
 
     let retyped = report.type_changes();
     if !retyped.is_empty() {
-        println!("\n=== base-type changes ({}) ===", retyped.len());
-        println!("  A caller of the old type now sends what the other side does not expect.");
+        outln!("\n=== base-type changes ({}) ===", retyped.len());
+        outln!("  A caller of the old type now sends what the other side does not expect.");
         for (entity, difference) in &retyped {
-            println!(
+            outln!(
                 "  {}  {}: {} -> {}",
                 entity.path(),
                 difference.path,
@@ -782,14 +777,18 @@ fn print_adopt_report(solution: &Solution, report: &adopt::Report, detail: bool)
         }
     }
     if !report.retyped_arguments.is_empty() || !report.retyped_defaults.is_empty() {
-        println!("\n=== retyped service parameters ===");
+        outln!("\n=== retyped service parameters ===");
         for argument in &report.retyped_arguments {
             match (argument.mapped_source(), argument.unmappable_why()) {
-                (Some(mapped), _) => println!(
+                (Some(mapped), _) => outln!(
                     "  {} line {}: {} {} -> {}",
-                    argument.caller, argument.line, argument.parameter, argument.literal, mapped
+                    argument.caller,
+                    argument.line,
+                    argument.parameter,
+                    argument.literal,
+                    mapped
                 ),
-                (_, Some(why)) => println!(
+                (_, Some(why)) => outln!(
                     "  {} line {}: {} {}: cannot map to {} ({why})",
                     argument.caller,
                     argument.line,
@@ -797,7 +796,7 @@ fn print_adopt_report(solution: &Solution, report: &adopt::Report, detail: bool)
                     argument.literal,
                     argument.to
                 ),
-                _ => println!(
+                _ => outln!(
                     "  {} line {}: {} {} accepted by {}",
                     argument.caller,
                     argument.line,
@@ -808,7 +807,7 @@ fn print_adopt_report(solution: &Solution, report: &adopt::Report, detail: bool)
             }
         }
         for default in &report.retyped_defaults {
-            println!(
+            outln!(
                 "  {} {}.{} default {:?}: cannot map to {} ({})",
                 default.entity,
                 default.service,
@@ -823,10 +822,10 @@ fn print_adopt_report(solution: &Solution, report: &adopt::Report, detail: bool)
     let identical = report.with_status(adopt::Status::Identical).count();
     let ignored: usize = report.entities.iter().map(|e| e.ignored).sum();
     let volatile: usize = report.entities.iter().map(|e| e.volatile_ids).sum();
-    println!("\n=== identical: {identical} entities ===");
-    println!("    {volatile} regenerated binding/event ids and {ignored} configured-ignore node(s) were not counted as changes");
+    outln!("\n=== identical: {identical} entities ===");
+    outln!("    {volatile} regenerated binding/event ids and {ignored} configured-ignore node(s) were not counted as changes");
     if !detail && !changed.is_empty() {
-        println!("run with --detail to see each differing node");
+        outln!("run with --detail to see each differing node");
     }
 }
 
@@ -861,7 +860,7 @@ pub(crate) struct NewBuildingBlock {
 /// Create a building block as files and register its project. Plans unless --apply.
 pub(crate) fn new_building_block_cmd(solution: &Solution, args: &NewBuildingBlock) -> u8 {
     let [name] = args.operands.as_slice() else {
-        eprintln!(
+        errln!(
             "{} new building-block needs one <name>, such as Acme.Orders",
             style::prefix()
         );
@@ -872,7 +871,7 @@ pub(crate) fn new_building_block_cmd(solution: &Solution, args: &NewBuildingBloc
         Some(word) => match newblock::BlockType::from_word(word) {
             Some(kind) => kind,
             None => {
-                eprintln!("{} --type is standard, abstract or implementation, not {word:?} (ui and test blocks are not created here yet)", style::prefix());
+                errln!("{} --type is standard, abstract or implementation, not {word:?} (ui and test blocks are not created here yet)", style::prefix());
                 return FAILED;
             }
         },
@@ -901,7 +900,7 @@ pub(crate) fn new_building_block_cmd(solution: &Solution, args: &NewBuildingBloc
         Ok(outcome) => outcome,
         Err(error) => {
             print_notices(&notices);
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -919,13 +918,13 @@ pub(crate) fn new_building_block_cmd(solution: &Solution, args: &NewBuildingBloc
             "scope": "repository", "deploy_command": format!("twaco deploy --only-projects {} --apply", request_name),
             "files": files, "twaco_toml": plan.config_addition, "notes": plan.notes,
         });
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&value).expect("new block plan serialises")
         );
         return OK;
     }
-    println!(
+    outln!(
         "new building-block {} ({}): {}",
         request_name,
         request_kind.word(),
@@ -936,17 +935,17 @@ pub(crate) fn new_building_block_cmd(solution: &Solution, args: &NewBuildingBloc
         }
     );
     for file in &files {
-        println!("  {file}");
+        outln!("  {file}");
     }
-    println!(
+    outln!(
         "  twaco.toml gets:{}",
         plan.config_addition.trim_end().replace('\n', "\n    ")
     );
     for note in &plan.notes {
-        println!("  note: {note}");
+        outln!("  note: {note}");
     }
     if apply {
-        println!("Next: twaco check; commit; twaco deploy --apply to create it on the server.");
+        outln!("Next: twaco check; commit; twaco deploy --apply to create it on the server.");
     }
     OK
 }
@@ -968,11 +967,11 @@ pub(crate) struct Reproject {
 /// `twaco reproject <entity>... --to <project>`: move entities to another project.
 pub(crate) fn reproject_cmd(solution: &Solution, args: &Reproject) -> u8 {
     let Some(to) = args.to.as_ref() else {
-        eprintln!("{} reproject needs --to <project>", style::prefix());
+        errln!("{} reproject needs --to <project>", style::prefix());
         return FAILED;
     };
     if args.operands.is_empty() {
-        eprintln!("{} reproject needs at least one <entity>", style::prefix());
+        errln!("{} reproject needs at least one <entity>", style::prefix());
         return FAILED;
     }
     let apply = args.apply.apply;
@@ -989,14 +988,14 @@ pub(crate) fn reproject_cmd(solution: &Solution, args: &Reproject) -> u8 {
         Ok(outcome) => outcome,
         Err(error) => {
             print_notices(&notices);
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
     print_notices(&notices);
     let plan = outcome.plan();
     if args.json.json {
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&twaco::core::reproject::plan_json(solution, plan, apply))
                 .expect("a plan serialises")
@@ -1007,12 +1006,15 @@ pub(crate) fn reproject_cmd(solution: &Solution, args: &Reproject) -> u8 {
     for item in &plan.moves {
         let verb = if apply { "moved" } else { "would move" };
         if item.new_path == item.old_path {
-            println!(
+            outln!(
                 "{verb} {}/{} from {} to {}",
-                item.collection, item.name, item.from, plan.to
+                item.collection,
+                item.name,
+                item.from,
+                plan.to
             );
         } else {
-            println!(
+            outln!(
                 "{verb} {}/{} from {} to {}: {} -> {}",
                 item.collection,
                 item.name,
@@ -1024,10 +1026,10 @@ pub(crate) fn reproject_cmd(solution: &Solution, args: &Reproject) -> u8 {
         }
     }
     for warning in &plan.warnings {
-        println!("{} {warning}", style::warn("deploy order:"));
+        outln!("{} {warning}", style::warn("deploy order:"));
     }
     if !apply {
-        println!("dry run: nothing was written; pass --apply");
+        outln!("dry run: nothing was written; pass --apply");
     }
     OK
 }
@@ -1058,7 +1060,7 @@ pub(crate) struct Retemplate {
 /// still referenced is refused unless --accept-loss.
 pub(crate) fn retemplate_cmd(solution: &Solution, args: &Retemplate) -> u8 {
     let [entity] = args.operands.as_slice() else {
-        eprintln!("{} retemplate needs one <entity>", style::prefix());
+        errln!("{} retemplate needs one <entity>", style::prefix());
         return FAILED;
     };
     let list = |value: &Option<String>| -> Vec<String> {
@@ -1091,7 +1093,7 @@ pub(crate) fn retemplate_cmd(solution: &Solution, args: &Retemplate) -> u8 {
         Ok(outcome) => outcome,
         Err(error) => {
             print_notices(&notices);
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -1104,13 +1106,13 @@ pub(crate) fn retemplate_cmd(solution: &Solution, args: &Retemplate) -> u8 {
             "affected": plan.affected, "gained": plan.gained, "lost": plan.lost,
             "needs_accept_loss": plan.blocked, "notes": plan.notes,
         });
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&value).expect("retemplate plan serialises")
         );
         return OK;
     }
-    println!(
+    outln!(
         "retemplate {}: {}",
         plan.request.entity,
         if apply {
@@ -1119,7 +1121,7 @@ pub(crate) fn retemplate_cmd(solution: &Solution, args: &Retemplate) -> u8 {
             "a plan, nothing was written (pass --apply)"
         }
     );
-    println!("  {}", plan.file_relative(solution));
+    outln!("  {}", plan.file_relative(solution));
     let detail = args.detail.detail;
     let shown = |items: &[retemplate::Change]| -> String {
         if items.is_empty() {
@@ -1149,16 +1151,16 @@ pub(crate) fn retemplate_cmd(solution: &Solution, args: &Retemplate) -> u8 {
             if limit < items.len() { ", ..." } else { "" }
         )
     };
-    println!(
+    outln!(
         "  affects        {} entit{}",
         plan.affected.len(),
         if plan.affected.len() == 1 { "y" } else { "ies" }
     );
-    println!("  gains          {}", shown(&plan.gained));
-    println!("  loses          {}", shown(&plan.lost));
+    outln!("  gains          {}", shown(&plan.gained));
+    outln!("  loses          {}", shown(&plan.lost));
     for change in &plan.lost {
         if change.orphaned > 0 {
-            println!(
+            outln!(
                 "  holds          {} {} is held by {} entit{}",
                 change.kind,
                 change.name,
@@ -1172,11 +1174,11 @@ pub(crate) fn retemplate_cmd(solution: &Solution, args: &Retemplate) -> u8 {
             change.references.len().min(3)
         };
         for line in change.references.iter().take(limit) {
-            println!("  references     {} {}: {line}", change.kind, change.name);
+            outln!("  references     {} {}: {line}", change.kind, change.name);
         }
     }
     for note in &plan.notes {
-        println!("  note: {note}");
+        outln!("  note: {note}");
     }
     if !plan.blocked.is_empty() && !apply {
         let shown_reasons = if detail {
@@ -1184,7 +1186,7 @@ pub(crate) fn retemplate_cmd(solution: &Solution, args: &Retemplate) -> u8 {
         } else {
             plan.blocked.len().min(3)
         };
-        println!(
+        outln!(
             "needs --accept-loss: {} reason(s): {}{}",
             plan.blocked.len(),
             plan.blocked[..shown_reasons].join("; "),
@@ -1196,7 +1198,7 @@ pub(crate) fn retemplate_cmd(solution: &Solution, args: &Retemplate) -> u8 {
         );
     }
     if apply {
-        println!("Next: twaco check; commit; twaco deploy --apply.");
+        outln!("Next: twaco check; commit; twaco deploy --apply.");
     }
     OK
 }
@@ -1274,7 +1276,7 @@ pub(crate) fn relocate_cmd(
         .expect("the route has a verb and a member");
     let member = relocate::Member::from_word(word).expect("the route names a member");
     let [from, to, name] = args.operands.as_slice() else {
-        eprintln!("{} {route} needs <from> <to> <name>", style::prefix());
+        errln!("{} {route} needs <from> <to> <name>", style::prefix());
         return FAILED;
     };
     let request = relocate::Request {
@@ -1297,7 +1299,7 @@ pub(crate) fn relocate_cmd(
         Ok(outcome) => outcome,
         Err(error) => {
             print_notices(&notices);
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -1312,12 +1314,12 @@ pub(crate) fn relocate_cmd(
             "files": plan.files(solution), "callers": plan.callers, "notes": plan.notes,
             "out_of_step": problems,
         });
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&value).expect("relocation serialises")
         );
     } else {
-        println!(
+        outln!(
             "{verb} {word} {}.{} -> {}.{}: {}",
             plan.request.from,
             plan.request.name,
@@ -1330,10 +1332,10 @@ pub(crate) fn relocate_cmd(
             }
         );
         for file in plan.files(solution) {
-            println!("  {file}");
+            outln!("  {file}");
         }
         for note in &plan.notes {
-            println!("  note: {note}");
+            outln!("  note: {note}");
         }
         let shown = if args.detail.detail {
             plan.callers.first.len()
@@ -1341,13 +1343,13 @@ pub(crate) fn relocate_cmd(
             plan.callers.first.len().min(3)
         };
         for line in plan.callers.first.iter().take(shown) {
-            println!("  caller: {line}");
+            outln!("  caller: {line}");
         }
         for entity in problems {
-            println!("  out of step: {entity} needs attention");
+            outln!("  out of step: {entity} needs attention");
         }
         if apply {
-            println!("Next: twaco check; commit; twaco deploy --apply. Property values stored on Things are not moved.");
+            outln!("Next: twaco check; commit; twaco deploy --apply. Property values stored on Things are not moved.");
         }
     }
     if problems.is_empty() {

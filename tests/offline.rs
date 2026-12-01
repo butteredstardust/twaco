@@ -3665,3 +3665,171 @@ fn a_rename_reports_ok_in_its_json() {
     assert_eq!(value["applied"], true, "{value}");
     assert_eq!(value["ok"], true, "{value}");
 }
+
+/// Run twaco in `root` with an empty environment and return the output.
+fn run_failing(root: &Path, args: &[&str]) -> std::process::Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_twaco"));
+    command.current_dir(root).args(args).env_clear();
+    for key in ["PATH", "SystemRoot", "TEMP", "TMP"] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    command.output().unwrap()
+}
+
+/// A solution with one Thing and a profile whose password is `password`.
+fn envelope_solution(password: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join("Things")).unwrap();
+    std::fs::create_dir_all(root.join(".twaco/profiles")).unwrap();
+    std::fs::write(root.join("twaco.toml"), "[[project]]\nname='Acme.App'\n").unwrap();
+    std::fs::write(root.join("Things/Acme.Thing.xml"), r#"<Entities><Things><Thing name="Acme.Thing" projectName="Acme.App"/></Things></Entities>"#).unwrap();
+    std::fs::write(
+        root.join(".twaco/profiles/default.toml"),
+        format!("url='http://127.0.0.1:9/Thingworx/'\nusername='u'\npassword='{password}'\n"),
+    )
+    .unwrap();
+    dir
+}
+
+/// Assert the failure envelope: one JSON value on stdout, `ok` false, the exit code, an error.
+fn assert_envelope(output: &std::process::Output) -> serde_json::Value {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let value: serde_json::Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|e| panic!("stdout is not one JSON value ({e}): {stdout:?}"));
+    assert_eq!(value["ok"], false, "{stdout}");
+    assert_eq!(
+        value["exit"].as_i64(),
+        i64::from(output.status.code().unwrap()).into(),
+        "{stdout}"
+    );
+    assert_ne!(output.status.code(), Some(0));
+    assert!(value["error"].as_str().is_some_and(|e| !e.is_empty()));
+    assert!(!value["error"].as_str().unwrap().starts_with("twaco:"));
+    value
+}
+
+#[test]
+fn a_failed_json_command_outside_a_solution_prints_the_envelope() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = run_failing(dir.path(), &["projects", "--json"]);
+    let value = assert_envelope(&output);
+    assert!(value["error"]
+        .as_str()
+        .unwrap()
+        .contains("no twaco.toml found"));
+}
+
+#[test]
+fn a_json_command_that_fails_after_discovery_prints_the_envelope() {
+    let dir = envelope_solution("p");
+    for args in [
+        ["url", "Nope.Thing", "--json"],
+        ["catalog", "Nope", "--json"],
+    ] {
+        let output = run_failing(dir.path(), &args);
+        let value = assert_envelope(&output);
+        assert!(
+            value["error"].as_str().unwrap().contains("Nope"),
+            "{args:?}: {value}"
+        );
+    }
+}
+
+#[test]
+fn a_command_with_its_own_failure_json_prints_exactly_one_value() {
+    let dir = envelope_solution("p");
+    let output = run_failing(dir.path(), &["entity", "push", "Nope", "--json"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let value: serde_json::Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|e| panic!("stdout is not one JSON value ({e}): {stdout:?}"));
+    // The command's own shape stays; the envelope adds no second value.
+    assert_eq!(value["ok"], false);
+    assert!(value.get("backup").is_some(), "{stdout}");
+    assert_eq!(output.status.code(), Some(2));
+}
+
+#[test]
+fn a_json_usage_error_prints_the_envelope() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = run_failing(dir.path(), &["projects", "--bogus", "--json"]);
+    let value = assert_envelope(&output);
+    assert!(value["error"].as_str().unwrap().contains("--bogus"));
+}
+
+#[test]
+fn a_failure_without_json_leaves_stdout_empty() {
+    let dir = envelope_solution("p");
+    for args in [["projects"], ["url"]] {
+        let outside = tempfile::tempdir().unwrap();
+        let output = run_failing(outside.path(), &args);
+        assert_ne!(output.status.code(), Some(0));
+        assert!(output.stdout.is_empty(), "{args:?}");
+    }
+    let output = run_failing(dir.path(), &["url", "Nope.Thing"]);
+    assert_ne!(output.status.code(), Some(0));
+    assert!(output.stdout.is_empty());
+    assert!(!output.stderr.is_empty());
+}
+
+#[test]
+fn a_failed_server_call_in_json_mode_never_shows_the_password() {
+    use std::io::{Read, Write};
+    let password = "hunter2-unique-pw";
+    let dir = envelope_solution(password);
+    // A server that fails and echoes the password it was given in the error body.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut bytes = [0; 8192];
+            let read = stream.read(&mut bytes).unwrap_or(0);
+            let request = String::from_utf8_lossy(&bytes[..read]).to_string();
+            let body = format!(
+                "denied; request was: {request}; password {}",
+                "hunter2-unique-pw"
+            );
+            let reply = format!(
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(reply.as_bytes());
+        }
+    });
+    std::fs::write(
+        dir.path().join(".twaco/profiles/default.toml"),
+        format!("url='http://{address}/Thingworx/'\nusername='u'\npassword='{password}'\n"),
+    )
+    .unwrap();
+    let output = run_failing(
+        dir.path(),
+        &["entity", "pull", "Acme.Thing", "--apply", "--json"],
+    );
+    assert_envelope(&output);
+    assert!(!String::from_utf8_lossy(&output.stdout).contains(password));
+    assert!(!String::from_utf8_lossy(&output.stderr).contains(password));
+}
+
+#[test]
+fn a_command_without_a_json_flag_gets_no_envelope_for_a_literal_json_flag_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = run_failing(dir.path(), &["sync", "--project", "--json"]);
+    assert_ne!(output.status.code(), Some(0));
+    assert!(output.stdout.is_empty(), "{:?}", output.stdout);
+    assert!(!output.stderr.is_empty());
+}
+
+#[test]
+fn a_group_without_a_command_and_with_json_prints_the_envelope() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [["entity", "--json"], ["mashup", "--json"]] {
+        let output = run_failing(dir.path(), &args);
+        assert_envelope(&output);
+    }
+    // Without --json the listing stays on stderr and stdout stays empty.
+    let output = run_failing(dir.path(), &["entity"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+}

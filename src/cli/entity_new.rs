@@ -609,7 +609,7 @@ pub(crate) fn entity_new_cmd(solution: &Solution, new: &NewEntity) -> u8 {
         }
     };
     let [name] = operands.as_slice() else {
-        eprintln!("{} {} needs one <name>", style::prefix(), new.path());
+        errln!("{} {} needs one <name>", style::prefix(), new.path());
         return FAILED;
     };
     let request = commands::entity_new::Request {
@@ -623,35 +623,35 @@ pub(crate) fn entity_new_cmd(solution: &Solution, new: &NewEntity) -> u8 {
         Ok(outcome) => outcome,
         Err(error) => {
             print_notices(&notices);
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
     print_notices(&notices);
     for note in &outcome.fetched {
-        eprintln!("{} {note}", style::prefix());
+        errln!("{} {note}", style::prefix());
     }
     let report = entity::new::plan_json(solution, &outcome.plan, outcome.applied);
     for warning in report["warnings"].as_array().into_iter().flatten() {
         eprintln!("{} {}", style::prefix(), warning.as_str().unwrap());
     }
     if json {
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&report).expect("new entity plan serialises")
         );
         return OK;
     }
     let plan = &outcome.plan;
-    println!(
+    outln!(
         "repository only; deploy with: {}",
         report["deploy_command"].as_str().unwrap()
     );
     if plan.request.kind == Kind::Thing {
-        println!("{}", report["note"].as_str().unwrap());
+        outln!("{}", report["note"].as_str().unwrap());
     }
     match plan.request.kind {
-        Kind::Timer => println!(
+        Kind::Timer => outln!(
             "{} timer {} in project {} (every {} as {})",
             if outcome.applied {
                 "created"
@@ -663,7 +663,7 @@ pub(crate) fn entity_new_cmd(solution: &Solution, new: &NewEntity) -> u8 {
             plan.request.every.as_deref().unwrap_or("60s"),
             plan.request.run_as.as_deref().unwrap()
         ),
-        Kind::Scheduler => println!(
+        Kind::Scheduler => outln!(
             "{} scheduler {} in project {} (cron {} as {})",
             if outcome.applied {
                 "created"
@@ -675,7 +675,7 @@ pub(crate) fn entity_new_cmd(solution: &Solution, new: &NewEntity) -> u8 {
             plan.cron.as_deref().unwrap(),
             plan.request.run_as.as_deref().unwrap()
         ),
-        Kind::Project => println!(
+        Kind::Project => outln!(
             "{} project {}",
             if outcome.applied {
                 "created"
@@ -684,7 +684,7 @@ pub(crate) fn entity_new_cmd(solution: &Solution, new: &NewEntity) -> u8 {
             },
             plan.request.name,
         ),
-        _ => println!(
+        _ => outln!(
             "{} {} {} in project {}",
             if outcome.applied {
                 "created"
@@ -696,7 +696,7 @@ pub(crate) fn entity_new_cmd(solution: &Solution, new: &NewEntity) -> u8 {
             plan.project
         ),
     }
-    println!(
+    outln!(
         "  files: {}",
         report["files"]
             .as_array()
@@ -707,7 +707,7 @@ pub(crate) fn entity_new_cmd(solution: &Solution, new: &NewEntity) -> u8 {
             .join(", ")
     );
     if let Some(code) = &plan.script {
-        println!(
+        outln!(
             "  runs on its {} event: {}",
             if plan.request.kind == Kind::Timer {
                 "Timer"
@@ -718,10 +718,10 @@ pub(crate) fn entity_new_cmd(solution: &Solution, new: &NewEntity) -> u8 {
         );
     }
     if let Some(config) = report["twaco_toml"].as_str() {
-        println!("  twaco.toml: {config}");
+        outln!("  twaco.toml: {config}");
     }
     if !outcome.applied {
-        println!("run again with --apply to write it");
+        outln!("run again with --apply to write it");
     }
     OK
 }

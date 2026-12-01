@@ -42,12 +42,12 @@ pub(crate) fn users_cmd(solution: &Solution, args: &Users) -> u8 {
         Some(UsersVerb::Seed) => UsersAction::Seed { mode },
         Some(UsersVerb::Delete) => UsersAction::Delete { mode },
         None => {
-            eprintln!("{} users takes: list | seed | delete", style::prefix());
+            errln!("{} users takes: list | seed | delete", style::prefix());
             return FAILED;
         }
     };
     if action == UsersAction::List && args.apply.apply {
-        eprintln!(
+        errln!(
             "{} users list changes nothing; leave out --apply",
             style::prefix()
         );
@@ -60,7 +60,7 @@ pub(crate) fn users_cmd(solution: &Solution, args: &Users) -> u8 {
     match command::execute(solution, &request, server::Client::new) {
         Ok(UsersOutcome::Listed { users, .. }) => {
             if args.json.json {
-                println!("{}", json(&users));
+                outln!("{}", json(&users));
             } else {
                 print_users(&users);
             }
@@ -72,13 +72,13 @@ pub(crate) fn users_cmd(solution: &Solution, args: &Users) -> u8 {
         }
         Ok(UsersOutcome::Changed { changed, .. }) => {
             if changed.steps.is_empty() {
-                println!("nothing to do");
+                outln!("nothing to do");
             }
             for step in &changed.steps {
                 if changed.applied {
-                    println!("{}: {step}", style::ok("done"));
+                    outln!("{}: {step}", style::ok("done"));
                 } else {
-                    println!("would {step}");
+                    outln!("would {step}");
                 }
             }
             if changed.applied {
@@ -90,13 +90,13 @@ pub(crate) fn users_cmd(solution: &Solution, args: &Users) -> u8 {
                 }
             } else {
                 if !changed.steps.is_empty() {
-                    println!("dry run: no change was sent; pass --apply");
+                    outln!("dry run: no change was sent; pass --apply");
                 }
                 OK
             }
         }
         Err(error) => {
-            eprintln!("{} users: {error}", style::prefix());
+            errln!("{} users: {error}", style::prefix());
             FAILED
         }
     }
@@ -123,14 +123,14 @@ fn print_users(users: &[UserState]) {
                 None => "present (no test_password to sign in with)".to_string(),
             }
         };
-        println!("{}: {state}", user.name);
+        outln!("{}: {state}", user.name);
         for (group, membership) in &user.groups {
             let text = match membership {
                 Membership::Member => "member".to_string(),
                 Membership::Missing => style::warn("not a member").to_string(),
                 Membership::NoGroup => style::warn("group not on the server").to_string(),
             };
-            println!("  {group}: {text}");
+            outln!("  {group}: {text}");
         }
     }
 }

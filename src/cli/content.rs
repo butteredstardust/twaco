@@ -42,7 +42,7 @@ pub(crate) fn search_cmd(solution: &Solution, args: &Search) -> u8 {
         None => search::DEFAULT_LIMIT,
         Some(Ok(limit)) => limit,
         Some(Err(_)) => {
-            eprintln!("{} --limit takes a number", style::prefix());
+            errln!("{} --limit takes a number", style::prefix());
             return FAILED;
         }
     };
@@ -54,7 +54,7 @@ pub(crate) fn search_cmd(solution: &Solution, args: &Search) -> u8 {
     {
         Ok(since) => since,
         Err(error) => {
-            eprintln!("{} search: {error}", style::prefix());
+            errln!("{} search: {error}", style::prefix());
             return FAILED;
         }
     };
@@ -75,14 +75,14 @@ pub(crate) fn search_cmd(solution: &Solution, args: &Search) -> u8 {
     let profile = match profile::load(&solution.root, profile_name) {
         Ok(profile) => profile,
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
     let outcome = match search::search(&server::Client::new(profile), &query) {
         Ok(outcome) => outcome,
         Err(error) => {
-            eprintln!("{} search: {error}", style::prefix());
+            errln!("{} search: {error}", style::prefix());
             return FAILED;
         }
     };
@@ -99,7 +99,7 @@ pub(crate) fn search_cmd(solution: &Solution, args: &Search) -> u8 {
         if let Some(note) = &outcome.note {
             value["note"] = serde_json::json!(note);
         }
-        println!("{value}");
+        outln!("{value}");
         return OK;
     }
     let width = outcome
@@ -122,9 +122,9 @@ pub(crate) fn search_cmd(solution: &Solution, args: &Search) -> u8 {
         if !found.description.is_empty() {
             line.push_str(&format!("  {}", found.description.replace('\n', " ")));
         }
-        println!("{}", line.trim_end());
+        outln!("{}", line.trim_end());
     }
-    println!(
+    outln!(
         "{} {}{}{}",
         outcome.entities.len(),
         if outcome.entities.len() == 1 {
@@ -142,7 +142,7 @@ pub(crate) fn search_cmd(solution: &Solution, args: &Search) -> u8 {
         }
     );
     if outcome.more {
-        println!(
+        outln!(
             "more match; --limit raises the {limit} shown, or narrow with --type or --project{}",
             if modified_since.is_some() {
                 " or a later --modified-since (the limit keeps the newest)"
@@ -152,7 +152,7 @@ pub(crate) fn search_cmd(solution: &Solution, args: &Search) -> u8 {
         );
     }
     if let Some(note) = &outcome.note {
-        println!("note: {note}");
+        outln!("note: {note}");
     }
     OK
 }
@@ -257,12 +257,12 @@ pub(crate) fn export_cmd(solution: &Solution, args: &Export) -> u8 {
                     unreachable!()
                 };
                 if apply {
-                    println!("done: {plan}");
+                    outln!("done: {plan}");
                     if let Some(link) = link {
-                        println!("download: {link}");
+                        outln!("download: {link}");
                     }
                 } else {
-                    println!("would {plan}; nothing sent (pass --apply)");
+                    outln!("would {plan}; nothing sent (pass --apply)");
                 }
                 return Ok(());
             }
@@ -290,7 +290,7 @@ pub(crate) fn export_cmd(solution: &Solution, args: &Export) -> u8 {
             .iter()
             .map(|(c, n)| format!("{n} {c}"))
             .collect();
-        println!(
+        outln!(
             "{} bytes to {}: {}",
             exported.xml.len(),
             out.display(),
@@ -305,7 +305,7 @@ pub(crate) fn export_cmd(solution: &Solution, args: &Export) -> u8 {
     match result {
         Ok(()) => OK,
         Err(why) => {
-            eprintln!("{} export: {why}", style::prefix());
+            errln!("{} export: {why}", style::prefix());
             FAILED
         }
     }
@@ -386,23 +386,23 @@ pub(crate) fn import_cmd(solution: &Solution, args: &Import) -> u8 {
             };
             let (total, before, after) = (imported.total, imported.differ, imported.still_differ);
             let shown = if args.detail.detail { usize::MAX } else { 20 };
-            println!(
+            outln!(
                 "{total} entities in {repository}:{path}; {} differ from the server",
                 before.len()
             );
             for d in before.iter().take(shown) {
-                println!("  {}", differs_line(d));
+                outln!("  {}", differs_line(d));
             }
             match after {
-                None => println!("nothing sent (pass --apply to import them)"),
+                None => outln!("nothing sent (pass --apply to import them)"),
                 Some(after) => {
-                    println!(
+                    outln!(
                         "imported; {} still differ{}",
                         after.len(),
                         if after.is_empty() { "" } else { ":" }
                     );
                     for d in after.iter().take(shown) {
-                        println!("  {}", differs_line(d));
+                        outln!("  {}", differs_line(d));
                     }
                 }
             }
@@ -440,21 +440,21 @@ pub(crate) fn import_cmd(solution: &Solution, args: &Import) -> u8 {
             };
             let shown = if args.detail.detail { usize::MAX } else { 20 };
             for key in plan.replaced.iter().take(shown) {
-                println!("  replaces {key}");
+                outln!("  replaces {key}");
             }
             for key in plan.new.iter().take(shown) {
-                println!("  adds     {key}");
+                outln!("  adds     {key}");
             }
             for entry in plan.server_owned.iter().take(shown) {
                 if !entry.parts.is_empty() {
-                    println!(
+                    outln!(
                         "  {}: keeps the server's {}",
                         entry.entity,
                         entry.parts.join(", ")
                     );
                 }
                 if !entry.clears.is_empty() {
-                    println!(
+                    outln!(
                         "  {}: the import clears the server's {} (an encrypted value cannot be \
                          carried); a deploy hook must set it again",
                         entry.entity,
@@ -462,10 +462,10 @@ pub(crate) fn import_cmd(solution: &Solution, args: &Import) -> u8 {
                     );
                 }
                 if !entry.repository_values.is_empty() {
-                    println!("  {}: sends the repository's {} as written (the server's encrypted value cannot be carried); keep a plain value there, since an exported, already-encrypted value is encrypted again", entry.entity, entry.repository_values.join(", "));
+                    outln!("  {}: sends the repository's {} as written (the server's encrypted value cannot be carried); keep a plain value there, since an exported, already-encrypted value is encrypted again", entry.entity, entry.repository_values.join(", "));
                 }
             }
-            println!(
+            outln!(
                 "{} {} new and {} replaced entities{}",
                 if plan.applied {
                     "imported:"
@@ -489,7 +489,7 @@ pub(crate) fn import_cmd(solution: &Solution, args: &Import) -> u8 {
     match result {
         Ok(()) => OK,
         Err(why) => {
-            eprintln!("{} import: {why}", style::prefix());
+            errln!("{} import: {why}", style::prefix());
             FAILED
         }
     }
@@ -520,13 +520,13 @@ pub(crate) struct Package {
 pub(crate) fn package_cmd(solution: &Solution, args: &Package) -> u8 {
     use twaco::core::commands::package::{self, PackageAction, PackageRequest};
     let Some(out) = args.out.clone() else {
-        eprintln!("{} package: package needs --out <file>", style::prefix());
+        errln!("{} package: package needs --out <file>", style::prefix());
         return FAILED;
     };
     let action = match args.operands.as_slice() {
         [name] if name == "bundle" => match (args.backend_only, args.frontend_only) {
             (true, true) => {
-                eprintln!(
+                errln!(
                     "{} package: --backend-only and --frontend-only say different things",
                     style::prefix()
                 );
@@ -547,7 +547,7 @@ pub(crate) fn package_cmd(solution: &Solution, args: &Package) -> u8 {
             editable: args.editable,
         },
         _ => {
-            eprintln!(
+            errln!(
                 "{} package: package takes: bundle | source-control | extension",
                 style::prefix()
             );
@@ -564,7 +564,7 @@ pub(crate) fn package_cmd(solution: &Solution, args: &Package) -> u8 {
         },
     ) {
         Ok(outcome) => {
-            println!(
+            outln!(
                 "{} bytes to {}: {}",
                 outcome.bytes,
                 outcome.out.display(),
@@ -573,7 +573,7 @@ pub(crate) fn package_cmd(solution: &Solution, args: &Package) -> u8 {
             OK
         }
         Err(error) => {
-            eprintln!("{} package: {error}", style::prefix());
+            errln!("{} package: {error}", style::prefix());
             FAILED
         }
     }
@@ -654,7 +654,7 @@ fn local_only(args: &Ext, command: &str) -> bool {
     if args.profile.profile.is_none() {
         return true;
     }
-    eprintln!(
+    errln!(
         "{} ext {command} works on local files and uses no server: --profile does not apply",
         style::prefix()
     );
@@ -672,7 +672,7 @@ fn scaffold_flags_fit(args: &Ext, command: &str, allowed: &[&str]) -> bool {
     if unwanted.is_empty() {
         return true;
     }
-    eprintln!(
+    errln!(
         "{} ext {command} does not take {}",
         style::prefix(),
         unwanted.join(", ")
@@ -686,7 +686,7 @@ pub(crate) fn ext_intellij_cmd(args: &Ext) -> u8 {
         return FAILED;
     }
     if args.operands.len() != 1 {
-        eprintln!("{} ext intellij takes no operand", style::prefix());
+        errln!("{} ext intellij takes no operand", style::prefix());
         return FAILED;
     }
     let config = match args.scaffold.dir.clone() {
@@ -694,7 +694,7 @@ pub(crate) fn ext_intellij_cmd(args: &Ext) -> u8 {
         None => match twaco::core::intellij::newest_config() {
             Ok(config) => config,
             Err(error) => {
-                eprintln!("{} {error}", style::prefix());
+                errln!("{} {error}", style::prefix());
                 return FAILED;
             }
         },
@@ -703,24 +703,24 @@ pub(crate) fn ext_intellij_cmd(args: &Ext) -> u8 {
     let applied = args.apply.apply;
     if applied {
         if let Err(error) = install.apply() {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     }
     if args.json.json {
         let mut value = serde_json::to_value(&install).expect("an install serialises");
         value["applied"] = serde_json::json!(applied);
-        println!("{value}");
+        outln!("{value}");
         return OK;
     }
-    println!("IntelliJ configuration: {}", install.config);
+    outln!("IntelliJ configuration: {}", install.config);
     for (path, state) in &install.files {
-        println!("  {state:<9} {path}");
+        outln!("  {state:<9} {path}");
     }
     if applied {
-        println!("restart IntelliJ: Settings > Editor > Live Templates > ThingWorx, and Tools > External Tools > twaco");
+        outln!("restart IntelliJ: Settings > Editor > Live Templates > ThingWorx, and Tools > External Tools > twaco");
     } else {
-        println!("run again with --apply to write them");
+        outln!("run again with --apply to write them");
     }
     OK
 }
@@ -754,7 +754,7 @@ pub(crate) fn ext_new_cmd(args: &Ext) -> u8 {
         return FAILED;
     }
     let [_, name] = args.operands.as_slice() else {
-        eprintln!("{} ext new needs one <name>", style::prefix());
+        errln!("{} ext new needs one <name>", style::prefix());
         return FAILED;
     };
     let scaffold = &args.scaffold;
@@ -793,7 +793,7 @@ pub(crate) fn ext_new_cmd(args: &Ext) -> u8 {
 pub(crate) fn ext_add_cmd(args: &Ext) -> u8 {
     use twaco::core::ext_new::Kind;
     let [_, kind, name] = args.operands.as_slice() else {
-        eprintln!(
+        errln!(
             "{} ext add needs <kind> <name>: {}",
             style::prefix(),
             Kind::WORDS
@@ -801,7 +801,7 @@ pub(crate) fn ext_add_cmd(args: &Ext) -> u8 {
         return FAILED;
     };
     let Some(kind) = Kind::parse(kind) else {
-        eprintln!(
+        errln!(
             "{} ext add: {kind:?} is not a kind; use {}",
             style::prefix(),
             Kind::WORDS
@@ -856,7 +856,7 @@ fn finish_scaffold(
     ) {
         Ok(outcome) => outcome,
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -878,10 +878,10 @@ fn finish_scaffold(
             Some(Err(error)) => value["wrapper_error"] = serde_json::json!(error),
             None => {}
         }
-        println!("{value}");
+        outln!("{value}");
         return OK;
     }
-    println!(
+    outln!(
         "{} {} in {}",
         if applied { "created" } else { "would create" },
         plan.summary,
@@ -892,21 +892,21 @@ fn finish_scaffold(
         if write.path.starts_with("twx-lib/") {
             libraries += 1;
         } else {
-            println!("  {:<6} {}", write.action, write.path);
+            outln!("  {:<6} {}", write.action, write.path);
         }
     }
     if libraries > 0 {
-        println!("  create twx-lib/: {libraries} jar(s) from the Extension SDK");
+        outln!("  create twx-lib/: {libraries} jar(s) from the Extension SDK");
     }
     for note in &plan.notes {
         if matches!(wrapper, Some(Ok(_))) && note.contains("gradle wrapper") {
             continue;
         }
-        println!("note: {note}");
+        outln!("note: {note}");
     }
     match &wrapper {
-        Some(Ok(command)) => println!("ran {command}: the project builds with gradlew build"),
-        Some(Err(error)) => println!(
+        Some(Ok(command)) => outln!("ran {command}: the project builds with gradlew build"),
+        Some(Err(error)) => outln!(
             "note: the Gradle wrapper was not added ({}); run `gradle wrapper` once",
             error.lines().next().unwrap_or_default()
         ),
@@ -914,10 +914,10 @@ fn finish_scaffold(
     }
     match check {
         Some(check) if !check.findings.is_empty() => {
-            print!("{}", twaco::core::ext_check::render(&check));
+            out!("{}", twaco::core::ext_check::render(&check));
         }
-        Some(_) => println!("ext check: no finding"),
-        None => println!("run again with --apply to write it"),
+        Some(_) => outln!("ext check: no finding"),
+        None => outln!("run again with --apply to write it"),
     }
     OK
 }
@@ -934,12 +934,12 @@ pub(crate) fn ext_build_cmd(args: &Ext) -> u8 {
         ),
         [_, root] => (std::path::PathBuf::from(root), root.clone()),
         _ => {
-            eprintln!("{} ext build takes at most one <root>", style::prefix());
+            errln!("{} ext build takes at most one <root>", style::prefix());
             return FAILED;
         }
     };
     if args.apply.apply {
-        eprintln!(
+        errln!(
             "{} ext build writes only the project's own build output; --apply has nothing to do",
             style::prefix()
         );
@@ -949,36 +949,36 @@ pub(crate) fn ext_build_cmd(args: &Ext) -> u8 {
     let built = match twaco::core::commands::ext::build(&request) {
         Ok(built) => built,
         Err(twaco::core::commands::ext::BuildError::Check(check)) => {
-            print!("{}", twaco::core::ext_check::render(&check));
-            eprintln!(
+            out!("{}", twaco::core::ext_check::render(&check));
+            errln!(
                 "{} ext check finds problems; fix them first",
                 style::prefix()
             );
             return FAILED;
         }
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
     if args.json.json {
-        println!(
+        outln!(
             "{}",
             serde_json::to_string(&built).expect("a build serialises")
         );
     } else {
         for command in &built.build {
-            println!("ran {command}");
+            outln!("ran {command}");
         }
-        println!("{} {} -> {}", built.package, built.version, built.zip);
+        outln!("{} {} -> {}", built.package, built.version, built.zip);
         if !built.widgets.is_empty() {
-            println!("  widgets: {}", built.widgets.join(", "));
+            outln!("  widgets: {}", built.widgets.join(", "));
         }
         for entity in &built.entities {
-            println!("  {entity}");
+            outln!("  {entity}");
         }
         for problem in &built.problems {
-            println!("{} {problem}", style::warn("problem:"));
+            outln!("{} {problem}", style::warn("problem:"));
         }
     }
     if built.problems.is_empty() {
@@ -1000,7 +1000,7 @@ pub(crate) fn ext_check_cmd(args: &Ext) -> u8 {
         [_] => std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
         [_, root] => std::path::PathBuf::from(root),
         _ => {
-            eprintln!(
+            errln!(
                 "{} ext check takes at most one <root>",
                 super::style::prefix()
             );
@@ -1008,7 +1008,7 @@ pub(crate) fn ext_check_cmd(args: &Ext) -> u8 {
         }
     };
     if args.apply.apply {
-        eprintln!(
+        errln!(
             "{} ext check only reads; --apply has nothing to do",
             super::style::prefix()
         );
@@ -1016,12 +1016,12 @@ pub(crate) fn ext_check_cmd(args: &Ext) -> u8 {
     }
     let report = twaco::core::ext_check::check(&root);
     if args.json.json {
-        println!(
+        outln!(
             "{}",
             serde_json::to_string(&report).expect("a report serialises")
         );
     } else {
-        print!("{}", twaco::core::ext_check::render(&report));
+        out!("{}", twaco::core::ext_check::render(&report));
     }
     if report.findings.is_empty() {
         OK
@@ -1067,15 +1067,15 @@ pub(crate) fn ext_cmd(solution: &Solution, args: &Ext) -> u8 {
             };
             for p in &packages {
                 if args.json.json {
-                    println!(
+                    outln!(
                         "{}",
                         serde_json::json!({ "name": p.name, "version": p.version, "vendor": p.vendor, "minimumThingWorxVersion": p.minimum_thingworx, "group": p.group, "artifact": p.artifact })
                     );
                 } else {
-                    println!("{:<48} {:<20} {}", p.name, p.version, p.vendor);
+                    outln!("{:<48} {:<20} {}", p.name, p.version, p.vendor);
                 }
             }
-            eprintln!("{} package(s)", packages.len());
+            errln!("{} package(s)", packages.len());
             Ok(())
         }
         ["show", name] => {
@@ -1099,7 +1099,7 @@ pub(crate) fn ext_cmd(solution: &Solution, args: &Ext) -> u8 {
                 unreachable!()
             };
             let p = &shown.package;
-            println!(
+            outln!(
                 "{} {} by {} (needs ThingWorx {})",
                 p.name,
                 p.version,
@@ -1107,9 +1107,9 @@ pub(crate) fn ext_cmd(solution: &Solution, args: &Ext) -> u8 {
                 p.minimum_thingworx
             );
             if !p.description.is_empty() {
-                println!("  {}", p.description);
+                outln!("  {}", p.description);
             }
-            println!("{} extension(s):", shown.extensions.len());
+            outln!("{} extension(s):", shown.extensions.len());
             for row in &shown.extensions {
                 let name = row
                     .get("name")
@@ -1120,9 +1120,9 @@ pub(crate) fn ext_cmd(solution: &Solution, args: &Ext) -> u8 {
                     .or_else(|| row.get("type"))
                     .and_then(serde_json::Value::as_str)
                     .unwrap_or("");
-                println!("  {name} {kind}");
+                outln!("  {name} {kind}");
             }
-            println!("{} in use", shown.in_use.len());
+            outln!("{} in use", shown.in_use.len());
             Ok(())
         }
         ["import", file] => {
@@ -1156,22 +1156,22 @@ pub(crate) fn ext_cmd(solution: &Solution, args: &Ext) -> u8 {
             let imported = match outcome {
                 command::ExtensionOutcome::Imported { imported, .. } => imported,
                 command::ExtensionOutcome::Bundle { entries, .. } => {
-                    println!("a bundle of {} extension package(s)", entries.len());
+                    outln!("a bundle of {} extension package(s)", entries.len());
                     for entry in &entries {
-                        println!("  {}", entry.line());
+                        outln!("  {}", entry.line());
                     }
                     if entries.iter().any(|entry| entry.failed()) {
                         return Err("the bundle import stopped at a failed package; fix it and run the import again, which skips what is installed".to_string());
                     }
                     if !args.apply.apply {
-                        println!("the server validated what it could and installed nothing (pass --apply)");
+                        outln!("the server validated what it could and installed nothing (pass --apply)");
                     } else {
                         let waiting = entries
                             .iter()
                             .filter(|entry| entry.waits_for_restart())
                             .count();
                         if waiting > 0 {
-                            println!("restart ThingWorx, then run the same import again for the {waiting} package(s) waiting on a restart");
+                            outln!("restart ThingWorx, then run the same import again for the {waiting} package(s) waiting on a restart");
                         }
                     }
                     return Ok(());
@@ -1179,17 +1179,17 @@ pub(crate) fn ext_cmd(solution: &Solution, args: &Ext) -> u8 {
                 _ => unreachable!(),
             };
             if imported.retried {
-                println!("the install hit a transient Windows error (CSS resources in use) and was sent once more");
+                outln!("the install hit a transient Windows error (CSS resources in use) and was sent once more");
             }
             if imported.queued {
-                println!(
+                outln!(
                     "queued: {}; the server installs it at its next restart",
                     imported.plan
                 );
             } else if imported.applied {
-                println!("done: {}; the package list now shows it", imported.plan);
+                outln!("done: {}; the package list now shows it", imported.plan);
             } else {
-                println!(
+                outln!(
                     "would {}; the server validated it and installed nothing (pass --apply)",
                     imported.plan
                 );
@@ -1222,9 +1222,9 @@ pub(crate) fn ext_cmd(solution: &Solution, args: &Ext) -> u8 {
                 unreachable!()
             };
             if args.apply.apply {
-                println!("done: {plan}; it is gone from the package list");
+                outln!("done: {plan}; it is gone from the package list");
             } else {
-                println!("would {plan}; nothing sent (pass --apply)");
+                outln!("would {plan}; nothing sent (pass --apply)");
             }
             Ok(())
         }
@@ -1246,7 +1246,7 @@ pub(crate) fn ext_cmd(solution: &Solution, args: &Ext) -> u8 {
             let deployed =
                 ext_deploy::deploy(solution, &request, server::Client::new, &progress)?;
             if args.json.json {
-                println!(
+                outln!(
                     "{}",
                     serde_json::to_string(&deployed).expect("a deploy report serialises")
                 );
@@ -1271,20 +1271,20 @@ pub(crate) fn ext_cmd(solution: &Solution, args: &Ext) -> u8 {
     match result {
         Ok(()) => OK,
         Err(why) => {
-            eprintln!("{} ext: {why}", style::prefix());
+            errln!("{} ext: {why}", style::prefix());
             FAILED
         }
     }
 }
 
 fn print_deployed(deployed: &twaco::core::ext_deploy::Deployed) {
-    println!("extension {} ({})", deployed.extension, deployed.root);
+    outln!("extension {} ({})", deployed.extension, deployed.root);
     if let Some(command) = &deployed.build {
-        println!("  built: {command}");
+        outln!("  built: {command}");
     }
-    println!("  package: {}", deployed.zip);
+    outln!("  package: {}", deployed.zip);
     if let Some(bump) = &deployed.bump {
-        println!(
+        outln!(
             "  version: {bump}{}",
             if deployed.applied {
                 ""
@@ -1294,22 +1294,22 @@ fn print_deployed(deployed: &twaco::core::ext_deploy::Deployed) {
         );
     }
     if deployed.queued {
-        println!(
+        outln!(
             "queued: {}; the server installs it at its next restart",
             deployed.plan
         );
     } else if deployed.applied {
-        println!(
+        outln!(
             "done: {}; the server lists what metadata.xml declares",
             deployed.plan
         );
     } else if deployed.validated {
-        println!(
+        outln!(
             "would {}; the server validated the package and installed nothing (pass --apply)",
             deployed.plan
         );
     } else {
-        println!(
+        outln!(
             "would {}; not validated, since the package still carries the installed version \
              (pass --apply to bump, build and install)",
             deployed.plan
@@ -1367,7 +1367,7 @@ pub(crate) fn repo_cmd(solution: &Solution, args: &Repo) -> u8 {
                 unreachable!()
             };
             for name in repositories {
-                println!("{name}");
+                outln!("{name}");
             }
             Ok(())
         }
@@ -1396,20 +1396,20 @@ pub(crate) fn repo_cmd(solution: &Solution, args: &Repo) -> u8 {
             };
             if args.json.json {
                 for folder in &listing.folders {
-                    println!("{}", serde_json::json!({ "path": folder, "type": "folder" }));
+                    outln!("{}", serde_json::json!({ "path": folder, "type": "folder" }));
                 }
                 for file in &listing.files {
-                    println!("{}", serde_json::json!({ "path": file.path, "type": "file", "size": file.size, "modified": twaco::core::logs::iso(file.modified) }));
+                    outln!("{}", serde_json::json!({ "path": file.path, "type": "file", "size": file.size, "modified": twaco::core::logs::iso(file.modified) }));
                 }
             } else {
                 for folder in &listing.folders {
-                    println!("{folder}/");
+                    outln!("{folder}/");
                 }
                 for file in &listing.files {
-                    println!("{:>12}  {}  {}", file.size, twaco::core::logs::local(file.modified), file.path);
+                    outln!("{:>12}  {}  {}", file.size, twaco::core::logs::local(file.modified), file.path);
                 }
             }
-            eprintln!("{} folder(s), {} file(s)", listing.folders.len(), listing.files.len());
+            errln!("{} folder(s), {} file(s)", listing.folders.len(), listing.files.len());
             Ok(())
         }
         ["get", repository, path] => {
@@ -1438,10 +1438,11 @@ pub(crate) fn repo_cmd(solution: &Solution, args: &Repo) -> u8 {
             match out {
                 None => {
                     use std::io::Write;
+                    crate::cli::output::mark_stdout();
                     std::io::stdout().write_all(&bytes).map_err(|e| e.to_string())
                 }
                 Some(out) => {
-                    eprintln!("{} bytes to {}", bytes.len(), out.display());
+                    errln!("{} bytes to {}", bytes.len(), out.display());
                     Ok(())
                 }
             }
@@ -1470,16 +1471,16 @@ pub(crate) fn repo_cmd(solution: &Solution, args: &Repo) -> u8 {
             for item in &compared {
                 *counts.entry(item.state.label()).or_insert(0usize) += 1;
                 if args.json.json {
-                    println!(
+                    outln!(
                         "{}",
                         serde_json::json!({ "path": item.path, "state": item.state.label(), "local_size": item.local_size, "remote_size": item.remote_size })
                     );
                 } else if item.state != repo::State::Same {
-                    println!("{:<11} {}", item.state.label(), item.path);
+                    outln!("{:<11} {}", item.state.label(), item.path);
                 }
             }
             let summary: Vec<String> = counts.iter().map(|(state, n)| format!("{n} {state}")).collect();
-            eprintln!(
+            errln!(
                 "{} against {}: {}",
                 repository,
                 root.display(),
@@ -1529,12 +1530,12 @@ pub(crate) fn repo_cmd(solution: &Solution, args: &Repo) -> u8 {
                 (repo::Direction::Pull, false) => "would download",
             };
             for path in &synced.copied {
-                println!("{verb} {path}");
+                outln!("{verb} {path}");
             }
             for path in &synced.left {
-                println!("left alone (only {}) {path}", if way == repo::Direction::Push { "on the server" } else { "here" });
+                outln!("left alone (only {}) {path}", if way == repo::Direction::Push { "on the server" } else { "here" });
             }
-            println!(
+            outln!(
                 "{verb} {} file(s); {} the same; {} left alone{}",
                 synced.copied.len(),
                 synced.same,
@@ -1553,7 +1554,7 @@ pub(crate) fn repo_cmd(solution: &Solution, args: &Repo) -> u8 {
     match result {
         Ok(()) => OK,
         Err(why) => {
-            eprintln!("{} repo: {why}", style::prefix());
+            errln!("{} repo: {why}", style::prefix());
             FAILED
         }
     }
@@ -1595,14 +1596,14 @@ fn repo_change(
         unreachable!()
     };
     if planned.nothing {
-        println!("{}: nothing to do", planned.plan);
+        outln!("{}: nothing to do", planned.plan);
     } else if planned.applied {
-        println!("done: {} in {repository}, read back", planned.plan);
+        outln!("done: {} in {repository}, read back", planned.plan);
         if let Some(local) = &planned.local {
-            println!("{local}");
+            outln!("{local}");
         }
     } else {
-        println!(
+        outln!(
             "would {} in {repository}; nothing sent (pass --apply)",
             planned.plan
         );

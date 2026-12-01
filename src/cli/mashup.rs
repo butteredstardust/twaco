@@ -732,7 +732,7 @@ pub(crate) struct MashupNew {
 /// `twaco mashup new <name>`: plan a new mashup, or create it with `--apply`.
 pub(crate) fn mashup_new_cmd(solution: &Solution, args: &MashupNew) -> u8 {
     let [name] = args.operands.as_slice() else {
-        eprintln!("{} mashup new needs one <name>", style::prefix());
+        errln!("{} mashup new needs one <name>", style::prefix());
         return FAILED;
     };
     if let Some(spec) = &args.spec {
@@ -751,7 +751,7 @@ pub(crate) fn mashup_new_cmd(solution: &Solution, args: &MashupNew) -> u8 {
             || !args.tabs.is_empty()
             || !args.replacements.is_empty()
         {
-            eprintln!(
+            errln!(
                 "{} --spec accepts only --project, --apply and --json",
                 style::prefix()
             );
@@ -767,14 +767,14 @@ pub(crate) fn mashup_new_cmd(solution: &Solution, args: &MashupNew) -> u8 {
         );
     }
     if args.gadget && args.template.is_some() {
-        eprintln!(
+        errln!(
             "{} --gadget cannot be used with --template",
             style::prefix()
         );
         return FAILED;
     }
     if args.template.is_some() && args.layout.is_some() {
-        eprintln!("{} give --template or --layout, not both", style::prefix());
+        errln!("{} give --template or --layout, not both", style::prefix());
         return FAILED;
     }
     if args.from.is_some() {
@@ -790,7 +790,7 @@ pub(crate) fn mashup_new_cmd(solution: &Solution, args: &MashupNew) -> u8 {
             ("--theme", args.theme.is_some()),
         ] {
             if present {
-                eprintln!("{} --from cannot be used with {flag}", style::prefix());
+                errln!("{} --from cannot be used with {flag}", style::prefix());
                 return FAILED;
             }
         }
@@ -829,14 +829,14 @@ pub(crate) fn mashup_new_cmd(solution: &Solution, args: &MashupNew) -> u8 {
         Ok(outcome) => outcome,
         Err(error) => {
             print_notices(&notices);
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
     print_notices(&notices);
     let report = mashup::authoring::new_plan_json(solution, &outcome.plan, outcome.applied);
     if args.json.json {
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&report).expect("a plan serialises")
         );
@@ -845,14 +845,14 @@ pub(crate) fn mashup_new_cmd(solution: &Solution, args: &MashupNew) -> u8 {
     let plan = &outcome.plan;
     if plan.from.is_some() {
         for line in mashup::authoring::copy_summary_lines(solution, plan, outcome.applied) {
-            println!("{line}");
+            outln!("{line}");
         }
         // Visibility and PermissionGroup notices are notes: a copy must show them too.
         for note in &plan.notes {
-            println!("  note: {note}");
+            outln!("  note: {note}");
         }
         if !outcome.applied {
-            println!("run again with --apply to write it");
+            outln!("run again with --apply to write it");
         }
         return OK;
     }
@@ -861,7 +861,7 @@ pub(crate) fn mashup_new_cmd(solution: &Solution, args: &MashupNew) -> u8 {
     } else {
         "mashup"
     };
-    println!(
+    outln!(
         "{} {kind} {} in project {} ({} template, theme {})",
         if outcome.applied {
             "created"
@@ -873,14 +873,14 @@ pub(crate) fn mashup_new_cmd(solution: &Solution, args: &MashupNew) -> u8 {
         plan.template.name,
         plan.theme
     );
-    println!(
+    outln!(
         "  slots: {}",
         mashup::authoring::template_slots(&plan.template).join(", ")
     );
     let parameters =
         twaco::core::mashup::describe::mashup_parameters(&plan.entity).unwrap_or_default();
     if !parameters.is_empty() {
-        println!(
+        outln!(
             "  parameters: {}",
             parameters
                 .iter()
@@ -890,39 +890,41 @@ pub(crate) fn mashup_new_cmd(solution: &Solution, args: &MashupNew) -> u8 {
         );
     }
     for file in report["files"].as_array().into_iter().flatten() {
-        println!("  {}", file.as_str().unwrap_or_default());
+        outln!("  {}", file.as_str().unwrap_or_default());
     }
     if plan.visibility.is_empty() {
-        println!("  visible to: nobody yet (--visibility grants it)");
+        outln!("  visible to: nobody yet (--visibility grants it)");
     } else {
         for principal in &plan.visibility {
-            println!("  visible to: {}/{}", principal.kind, principal.name);
+            outln!("  visible to: {}/{}", principal.kind, principal.name);
         }
     }
     for widget in plan.widgets.iter().skip(1) {
-        println!(
+        outln!(
             "  widget {} ({}, {})",
-            widget.id, widget.type_id, widget.display_name
+            widget.id,
+            widget.type_id,
+            widget.display_name
         );
     }
     for (index, (label, child)) in plan.tabs.iter().enumerate() {
         match child {
-            Some(child) => println!("  tab {}: {label} shows {child}", index + 1),
-            None => println!("  tab {}: {label} (empty)", index + 1),
+            Some(child) => outln!("  tab {}: {label} shows {child}", index + 1),
+            None => outln!("  tab {}: {label} (empty)", index + 1),
         }
     }
     for note in &plan.notes {
-        println!("  note: {note}");
+        outln!("  note: {note}");
     }
     for (source, property) in &plan.menus {
         if property == "PrimaryNavMenu" {
-            println!("  menu: Menu {source} -> {property} (DataSource menuentity)");
+            outln!("  menu: Menu {source} -> {property} (DataSource menuentity)");
         } else {
-            println!("  menu: {source} -> {property}, loaded with the page");
+            outln!("  menu: {source} -> {property}, loaded with the page");
         }
     }
     if !outcome.applied {
-        println!("run again with --apply to write it");
+        outln!("run again with --apply to write it");
     }
     OK
 }
@@ -931,14 +933,14 @@ pub(crate) fn mashup_new_cmd(solution: &Solution, args: &MashupNew) -> u8 {
 /// `twaco mashup recipe <recipe> <mashup> [<widget>] ...`: plan one recipe, or apply it.
 pub(crate) fn mashup_recipe_cmd(solution: &Solution, args: &MashupRecipe) -> u8 {
     if args.operands.first().is_some_and(|s| s == "component") && args.operands.len() != 4 {
-        eprintln!("mashup recipe component needs <mashup> <name> <container> and --set id=<id>");
+        errln!("mashup recipe component needs <mashup> <name> <container> and --set id=<id>");
         return FAILED;
     }
     let mut component_kind = None;
     let (name, mashup, widget, button) = match args.operands.as_slice() {
         [name, mashup, component, container] if name == "component" => {
             if args.kind.is_some() {
-                eprintln!("component name is already given as an operand; omit --kind");
+                errln!("component name is already given as an operand; omit --kind");
                 return FAILED;
             }
             component_kind = Some(component.clone());
@@ -950,7 +952,7 @@ pub(crate) fn mashup_recipe_cmd(solution: &Solution, args: &MashupRecipe) -> u8 
             (name, mashup, Some(widget.clone()), Some(button.clone()))
         }
         _ => {
-            eprintln!(
+            errln!(
                 "{} mashup recipe needs <recipe> <mashup> [<widget>] (slider-action needs <slider> <button>); the recipes are {}",
                 style::prefix(),
                 mashup::authoring::RECIPES.join(", ")
@@ -962,24 +964,24 @@ pub(crate) fn mashup_recipe_cmd(solution: &Solution, args: &MashupRecipe) -> u8 
         None => None,
         Some(Ok(seconds)) => Some(seconds),
         Some(Err(_)) => {
-            eprintln!("{} --every takes whole seconds", style::prefix());
+            errln!("{} --every takes whole seconds", style::prefix());
             return FAILED;
         }
     };
     if args.params.len() > 1 {
-        eprintln!("{} give --param once", style::prefix());
+        errln!("{} give --param once", style::prefix());
         return FAILED;
     }
     let width = match args.width.clone().map(|text| text.parse::<u32>()) {
         None => None,
         Some(Ok(pixels)) if pixels > 0 => Some(pixels),
         Some(_) => {
-            eprintln!("{} --width takes a whole number of pixels", style::prefix());
+            errln!("{} --width takes a whole number of pixels", style::prefix());
             return FAILED;
         }
     };
     if name != "label-pairs" && args.fields.len() > 1 {
-        eprintln!("{} give --field once for {name}", style::prefix());
+        errln!("{} give --field once for {name}", style::prefix());
         return FAILED;
     }
     let recipe_args = mashup::authoring::RecipeArgs {
@@ -1069,7 +1071,7 @@ pub(crate) fn mashup_recipe_cmd(solution: &Solution, args: &MashupRecipe) -> u8 
     let recipe = match mashup::authoring::Recipe::from_args(name, &recipe_args) {
         Ok(recipe) => recipe,
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -1090,27 +1092,28 @@ pub(crate) fn mashup_recipe_cmd(solution: &Solution, args: &MashupRecipe) -> u8 
         Ok(outcome) => outcome,
         Err(error) => {
             print_notices(&notices);
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
     print_notices(&notices);
     let report = mashup::authoring::recipe_plan_json(solution, &outcome.plan, outcome.applied);
     if args.json.json {
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&report).expect("a recipe plan serialises")
         );
         return OK;
     }
     if outcome.unchanged {
-        println!(
+        outln!(
             "recipe {} already in {}; nothing to write",
-            outcome.plan.name, mashup
+            outcome.plan.name,
+            mashup
         );
         return OK;
     }
-    println!(
+    outln!(
         "{} recipe {} in {}",
         if outcome.applied {
             "wrote"
@@ -1121,18 +1124,18 @@ pub(crate) fn mashup_recipe_cmd(solution: &Solution, args: &MashupRecipe) -> u8 
         mashup
     );
     for id in &outcome.plan.added {
-        println!("  added {id}");
+        outln!("  added {id}");
     }
     for id in &outcome.plan.removed {
-        println!("  remove {id}");
+        outln!("  remove {id}");
     }
     if args.detail.detail || !["panel", "slider-action"].contains(&outcome.plan.name) {
         for line in &outcome.plan.wired {
-            println!("  {line}");
+            outln!("  {line}");
         }
     }
     if !outcome.applied {
-        println!("run again with --apply to write it");
+        outln!("run again with --apply to write it");
     }
     OK
 }
@@ -1140,18 +1143,18 @@ pub(crate) fn mashup_recipe_cmd(solution: &Solution, args: &MashupRecipe) -> u8 
 /// `twaco mashup event add <mashup> <name> --when <address>`: plan a child event, or apply it.
 pub(crate) fn mashup_event_cmd(solution: &Solution, args: &MashupEvent) -> u8 {
     let [action, mashup, name] = args.operands.as_slice() else {
-        eprintln!(
+        errln!(
             "{} mashup event needs add <mashup> <name> --when <address>",
             style::prefix()
         );
         return FAILED;
     };
     if action != "add" {
-        eprintln!("{} mashup event takes add", style::prefix());
+        errln!("{} mashup event takes add", style::prefix());
         return FAILED;
     }
     let Some(when) = args.when.as_ref() else {
-        eprintln!(
+        errln!(
             "{} mashup event add needs --when <address>: the event in {mashup} that fires it",
             style::prefix()
         );
@@ -1175,20 +1178,20 @@ pub(crate) fn mashup_event_cmd(solution: &Solution, args: &MashupEvent) -> u8 {
         Ok(outcome) => outcome,
         Err(error) => {
             print_notices(&notices);
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
     print_notices(&notices);
     let report = mashup::authoring::parameter_plan_json(solution, &outcome.plan, outcome.applied);
     if args.json.json {
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&report).expect("event plan serialises")
         );
         return OK;
     }
-    println!(
+    outln!(
         "{} event {name} in {mashup}, fired on {when}",
         if outcome.applied {
             "added"
@@ -1197,12 +1200,12 @@ pub(crate) fn mashup_event_cmd(solution: &Solution, args: &MashupEvent) -> u8 {
         }
     );
     for (widget, parent) in &outcome.plan.refreshed {
-        println!("  copy of the parameters refreshed: {widget} in {parent}");
+        outln!("  copy of the parameters refreshed: {widget} in {parent}");
     }
-    println!(
+    outln!(
         "  a parent reacts with: twaco mashup on <parent> --event ui:<container>.{name} --invoke <handler>"
     );
-    println!(
+    outln!(
         "  files: {}",
         report["files"]
             .as_array()
@@ -1213,14 +1216,14 @@ pub(crate) fn mashup_event_cmd(solution: &Solution, args: &MashupEvent) -> u8 {
             .join(", ")
     );
     if !outcome.applied {
-        println!("run again with --apply to write it");
+        outln!("run again with --apply to write it");
     }
     OK
 }
 
 pub(crate) fn mashup_param_cmd(solution: &Solution, args: &MashupParam) -> u8 {
     let (Some(action), [mashup, name]) = (args.action, args.operands.as_slice()) else {
-        eprintln!(
+        errln!(
             "{} mashup param needs add|set|remove <mashup> <name>",
             style::prefix()
         );
@@ -1234,7 +1237,7 @@ pub(crate) fn mashup_param_cmd(solution: &Solution, args: &MashupParam) -> u8 {
     // Given bare, `--default` is empty.
     let given = args.default.as_ref().filter(|value| !value.is_empty());
     if args.default.is_some() && given.is_none() {
-        eprintln!("{} --default needs a value", style::prefix());
+        errln!("{} --default needs a value", style::prefix());
         return FAILED;
     }
     let default = if args.no_default {
@@ -1245,7 +1248,7 @@ pub(crate) fn mashup_param_cmd(solution: &Solution, args: &MashupParam) -> u8 {
         mashup::authoring::ParameterDefault::Unchanged
     };
     if args.no_default && given.is_some() {
-        eprintln!(
+        errln!(
             "{} give --default or --no-default, not both",
             style::prefix()
         );
@@ -1275,14 +1278,14 @@ pub(crate) fn mashup_param_cmd(solution: &Solution, args: &MashupParam) -> u8 {
         Ok(outcome) => outcome,
         Err(error) => {
             print_notices(&notices);
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
     print_notices(&notices);
     let report = mashup::authoring::parameter_plan_json(solution, &outcome.plan, outcome.applied);
     if args.json.json {
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&report).expect("parameter plan serialises")
         );
@@ -1293,7 +1296,7 @@ pub(crate) fn mashup_param_cmd(solution: &Solution, args: &MashupParam) -> u8 {
         mashup::authoring::ParameterAction::Set => ("change", "changed"),
         mashup::authoring::ParameterAction::Remove => ("remove", "removed"),
     };
-    println!(
+    outln!(
         "{} parameter {}{} in {}",
         if outcome.applied {
             verb.1.to_string()
@@ -1309,15 +1312,15 @@ pub(crate) fn mashup_param_cmd(solution: &Solution, args: &MashupParam) -> u8 {
         outcome.plan.mashup
     );
     for (widget, parent) in &outcome.plan.refreshed {
-        println!("  copy of the parameters refreshed: {widget} in {parent}");
+        outln!("  copy of the parameters refreshed: {widget} in {parent}");
     }
     for binding in &outcome.plan.retyped {
-        println!("  bindings retyped: {binding}");
+        outln!("  bindings retyped: {binding}");
     }
     for binding in &outcome.plan.removed {
-        println!("  bindings removed: {binding}");
+        outln!("  bindings removed: {binding}");
     }
-    println!(
+    outln!(
         "  files: {}",
         report["files"]
             .as_array()
@@ -1328,7 +1331,7 @@ pub(crate) fn mashup_param_cmd(solution: &Solution, args: &MashupParam) -> u8 {
             .join(", ")
     );
     if !outcome.applied {
-        println!("run again with --apply to write it");
+        outln!("run again with --apply to write it");
     }
     OK
 }
@@ -1339,7 +1342,7 @@ pub(crate) fn mashup_templates_cmd(args: &MashupTemplates) -> u8 {
         [] => None,
         [name] => Some(name),
         _ => {
-            eprintln!(
+            errln!(
                 "{} mashup templates takes at most one <name>",
                 style::prefix()
             );
@@ -1350,20 +1353,20 @@ pub(crate) fn mashup_templates_cmd(args: &MashupTemplates) -> u8 {
         Some(name) => match twaco::core::mashup::templates_view::detail(name) {
             Ok(Some(template)) => {
                 if args.json.json {
-                    println!(
+                    outln!(
                         "{}",
                         serde_json::to_string_pretty(&template).expect("template serialises")
                     );
                 } else {
-                    println!("{}: {}", template.name, template.summary);
+                    outln!("{}: {}", template.name, template.summary);
                     if !template.aliases.is_empty() {
-                        println!("aliases: {}", template.aliases.join(", "));
+                        outln!("aliases: {}", template.aliases.join(", "));
                     }
                     for line in twaco::core::mashup::templates_view::tree_lines(&template) {
-                        println!("  {line}");
+                        outln!("  {line}");
                     }
                     if let Some(slot) = &template.master_slot {
-                        println!("with --master, the page mashup container goes in {slot}");
+                        outln!("with --master, the page mashup container goes in {slot}");
                     }
                 }
                 OK
@@ -1377,40 +1380,40 @@ pub(crate) fn mashup_templates_cmd(args: &MashupTemplates) -> u8 {
                             .join(", ")
                     })
                     .unwrap_or_default();
-                eprintln!(
+                errln!(
                     "{} unknown template `{name}`; the templates are {names}",
                     style::prefix()
                 );
                 FAILED
             }
             Err(error) => {
-                eprintln!("{} {error}", style::prefix());
+                errln!("{} {error}", style::prefix());
                 FAILED
             }
         },
         None => match twaco::core::mashup::templates_view::list() {
             Ok(templates) => {
                 if args.json.json {
-                    println!(
+                    outln!(
                         "{}",
                         serde_json::to_string_pretty(&templates).expect("templates serialise")
                     );
                 } else {
-                    println!("Mashup templates");
+                    outln!("Mashup templates");
                     for template in templates {
                         let aliases = if template.aliases.is_empty() {
                             String::new()
                         } else {
                             format!(" (also {})", template.aliases.join(", "))
                         };
-                        println!("  {:<15} {}{aliases}", template.name, template.summary);
-                        println!("  {:<15} slots: {}", "", template.slots.join(", "));
+                        outln!("  {:<15} {}{aliases}", template.name, template.summary);
+                        outln!("  {:<15} slots: {}", "", template.slots.join(", "));
                     }
                 }
                 OK
             }
             Err(error) => {
-                eprintln!("{} {error}", style::prefix());
+                errln!("{} {error}", style::prefix());
                 FAILED
             }
         },
@@ -1435,7 +1438,7 @@ fn placement_from_flags(
     .filter_map(|(flag, value)| value.map(|value| (flag, value)))
     .collect();
     if placements.len() > 1 {
-        eprintln!(
+        errln!(
             "{} give one of --in, --right-of, --left-of, --above, --below",
             style::prefix()
         );
@@ -1462,7 +1465,7 @@ fn placement_from_flags(
             side: Side::End,
         }),
         (true, _) => {
-            eprintln!("{} --end goes with --right-of <widget>", style::prefix());
+            errln!("{} --end goes with --right-of <widget>", style::prefix());
             return Err(());
         }
     };
@@ -1470,7 +1473,7 @@ fn placement_from_flags(
         (false, placement) => placement,
         (true, Some(Placement::In(column))) => Some(Placement::Bottom(column)),
         (true, _) => {
-            eprintln!("{} --bottom goes with --in <column>", style::prefix());
+            errln!("{} --bottom goes with --in <column>", style::prefix());
             return Err(());
         }
     };
@@ -1484,7 +1487,7 @@ fn placement_from_flags(
             }),
         ) => Some(Placement::BelowInColumn(anchor)),
         (true, _) => {
-            eprintln!("{} --in-column goes with --below <widget>", style::prefix());
+            errln!("{} --in-column goes with --below <widget>", style::prefix());
             return Err(());
         }
     };
@@ -1527,7 +1530,7 @@ fn operand_problem(command: &str, needs: &str, operands: &[String], expected: us
 /// `twaco mashup add <mashup> <widget>`: plan a catalogue widget insertion, or apply it.
 pub(crate) fn mashup_add_cmd(solution: &Solution, args: &MashupAdd) -> u8 {
     let [mashup, widget] = args.operands.as_slice() else {
-        eprintln!(
+        errln!(
             "{} {}",
             style::prefix(),
             operand_problem("mashup add", "<mashup> and <widget>", &args.operands, 2)
@@ -1551,7 +1554,7 @@ pub(crate) fn mashup_add_cmd(solution: &Solution, args: &MashupAdd) -> u8 {
     {
         Ok(properties) => properties,
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -1584,14 +1587,14 @@ pub(crate) fn mashup_add_cmd(solution: &Solution, args: &MashupAdd) -> u8 {
         Ok(outcome) => outcome,
         Err(error) => {
             print_notices(&notices);
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
     print_notices(&notices);
     let report = mashup::authoring::add_plan_json(solution, &outcome.plan, outcome.applied);
     if args.json.json {
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&report).expect("an add plan serialises")
         );
@@ -1612,7 +1615,7 @@ pub(crate) fn mashup_add_cmd(solution: &Solution, args: &MashupAdd) -> u8 {
         Some(("--below", value)) => format!("below {value}"),
         Some(_) => unreachable!("only placement flags are collected"),
     };
-    println!(
+    outln!(
         "{} {} ({label}) to {} {where_}",
         if outcome.applied {
             "added"
@@ -1623,16 +1626,16 @@ pub(crate) fn mashup_add_cmd(solution: &Solution, args: &MashupAdd) -> u8 {
         plan.edit.mashup
     );
     for note in &plan.notes {
-        println!("  {note}");
+        outln!("  {note}");
     }
     if !plan.container_tree.is_empty() {
-        println!("  resulting container tree");
+        outln!("  resulting container tree");
         for line in &plan.container_tree {
-            println!("    {line}");
+            outln!("    {line}");
         }
     }
     for container in &plan.container_contents {
-        println!(
+        outln!(
             "  new container {} (holds {})",
             container.id,
             container.holds.join(", ")
@@ -1643,10 +1646,10 @@ pub(crate) fn mashup_add_cmd(solution: &Solution, args: &MashupAdd) -> u8 {
             Some(("--above" | "--below", _)) => "column",
             _ => "row",
         };
-        println!("  {flipped} now lays out as a {direction}");
+        outln!("  {flipped} now lays out as a {direction}");
     }
     for wrapped in &plan.placed.wrapped {
-        println!("  moved {wrapped} into its own container");
+        outln!("  moved {wrapped} into its own container");
     }
     let files = report["files"]
         .as_array()
@@ -1654,12 +1657,12 @@ pub(crate) fn mashup_add_cmd(solution: &Solution, args: &MashupAdd) -> u8 {
         .flatten()
         .filter_map(|file| file.as_str())
         .collect::<Vec<_>>();
-    println!("  files: {}", files.join(", "));
+    outln!("  files: {}", files.join(", "));
     if !outcome.applied {
-        println!("run again with --apply to write it");
+        outln!("run again with --apply to write it");
     }
     for step in report["next_steps"].as_array().into_iter().flatten() {
-        println!("{}", step.as_str().expect("a next step is text"));
+        outln!("{}", step.as_str().expect("a next step is text"));
     }
     OK
 }
@@ -1667,7 +1670,7 @@ pub(crate) fn mashup_add_cmd(solution: &Solution, args: &MashupAdd) -> u8 {
 /// Copy state formatting from a repository StateDefinition.
 pub(crate) fn mashup_state_format_set_cmd(solution: &Solution, args: &MashupStateFormatSet) -> u8 {
     if args.operands.len() != 2 || args.state.is_none() {
-        eprintln!(
+        errln!(
             "{} mashup state-format set needs <mashup> <widget> and --state <name>",
             style::prefix()
         );
@@ -1695,12 +1698,12 @@ pub(crate) fn mashup_state_format_set_cmd(solution: &Solution, args: &MashupStat
     print_notices(&notices);
     match outcome {
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             FAILED
         }
         Ok(outcome) => {
             if args.json.json {
-                println!(
+                outln!(
                     "{}",
                     serde_json::to_string_pretty(&mashup::authoring::set_plan_json(
                         solution,
@@ -1710,7 +1713,7 @@ pub(crate) fn mashup_state_format_set_cmd(solution: &Solution, args: &MashupStat
                     .unwrap()
                 );
             } else {
-                println!(
+                outln!(
                     "{} {} state-format properties on {}",
                     if outcome.applied { "set" } else { "would set" },
                     outcome.plan.changed.len(),
@@ -1725,14 +1728,14 @@ pub(crate) fn mashup_state_format_set_cmd(solution: &Solution, args: &MashupStat
 /// `twaco mashup collection add`: insert a collection cell and bind its data in one edit.
 pub(crate) fn mashup_collection_add_cmd(solution: &Solution, args: &MashupCollectionAdd) -> u8 {
     let [mashup_name, cell] = args.operands.as_slice() else {
-        eprintln!(
+        errln!(
             "{} mashup collection add needs <parent> and <cell-mashup>",
             style::prefix()
         );
         return FAILED;
     };
     let Some(data) = &args.data else {
-        eprintln!(
+        errln!(
             "{} mashup collection add needs --data <address>",
             style::prefix()
         );
@@ -1749,7 +1752,7 @@ pub(crate) fn mashup_collection_add_cmd(solution: &Solution, args: &MashupCollec
     .filter_map(|(flag, value)| value.map(|value| (flag, value)))
     .collect();
     if placements.len() > 1 {
-        eprintln!(
+        errln!(
             "{} give one of --in, --right-of, --left-of, --above, --below",
             style::prefix()
         );
@@ -1779,7 +1782,7 @@ pub(crate) fn mashup_collection_add_cmd(solution: &Solution, args: &MashupCollec
     {
         Ok(mappings) => mappings,
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -1788,7 +1791,7 @@ pub(crate) fn mashup_collection_add_cmd(solution: &Solution, args: &MashupCollec
         Some(name) => match mashup::authoring::CollectionPreset::parse(name) {
             Some(preset) => Some(preset),
             None => {
-                eprintln!(
+                errln!(
                     "{} --preset {name:?} is not a collection preset; the one there is: cards",
                     style::prefix()
                 );
@@ -1823,7 +1826,7 @@ pub(crate) fn mashup_collection_add_cmd(solution: &Solution, args: &MashupCollec
         Ok(outcome) => outcome,
         Err(error) => {
             print_notices(&notices);
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -1831,13 +1834,13 @@ pub(crate) fn mashup_collection_add_cmd(solution: &Solution, args: &MashupCollec
     let report =
         mashup::authoring::collection_add_plan_json(solution, &outcome.plan, outcome.applied);
     if args.json.json {
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&report).expect("a collection plan serialises")
         );
         return OK;
     }
-    println!(
+    outln!(
         "{} collection {} using {}",
         if outcome.applied {
             "added"
@@ -1847,7 +1850,7 @@ pub(crate) fn mashup_collection_add_cmd(solution: &Solution, args: &MashupCollec
         outcome.plan.id,
         outcome.plan.cell
     );
-    println!(
+    outln!(
         "  mappings: {}",
         outcome
             .plan
@@ -1858,26 +1861,26 @@ pub(crate) fn mashup_collection_add_cmd(solution: &Solution, args: &MashupCollec
             .join(", ")
     );
     if let Some(uid) = &outcome.plan.uid {
-        println!("  uid: {uid}");
+        outln!("  uid: {uid}");
     }
-    println!("  binding: {}", outcome.plan.binding);
+    outln!("  binding: {}", outcome.plan.binding);
     match (outcome.plan.cell_width, outcome.plan.cell_height) {
         (None, None) => {}
         (width, height) => {
             let px = |size: Option<u32>| size.map_or("default".to_string(), |n| format!("{n}px"));
-            println!("  cell: {} x {}", px(width), px(height));
+            outln!("  cell: {} x {}", px(width), px(height));
         }
     }
     if let Some(preset) = outcome.plan.preset {
-        println!("  preset: {}", preset.name());
+        outln!("  preset: {}", preset.name());
     }
     if let Some((menu, events)) = &outcome.plan.menu {
-        println!("  menu: {menu} ({})", events.join(", "));
+        outln!("  menu: {menu} ({})", events.join(", "));
     }
     for note in &outcome.plan.notes {
-        println!("  note: {note}");
+        outln!("  note: {note}");
     }
-    println!(
+    outln!(
         "  files: {}",
         report["files"]
             .as_array()
@@ -1893,7 +1896,7 @@ pub(crate) fn mashup_collection_add_cmd(solution: &Solution, args: &MashupCollec
 /// `twaco mashup set <mashup> <widget>`: set checked widget properties in one edit.
 pub(crate) fn mashup_set_cmd(solution: &Solution, args: &MashupSet) -> u8 {
     let [mashup_name, widget] = args.operands.as_slice() else {
-        eprintln!(
+        errln!(
             "{} {}",
             style::prefix(),
             operand_problem("mashup set", "<mashup> and <widget>", &args.operands, 2)
@@ -1921,14 +1924,14 @@ pub(crate) fn mashup_set_cmd(solution: &Solution, args: &MashupSet) -> u8 {
             properties
         }
         Ok(_) => {
-            eprintln!(
+            errln!(
                 "{} mashup set needs --prop <name=value>, --style <property=value> or --style-from <mashup:widget>",
                 style::prefix()
             );
             return FAILED;
         }
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -1953,20 +1956,20 @@ pub(crate) fn mashup_set_cmd(solution: &Solution, args: &MashupSet) -> u8 {
         Ok(outcome) => outcome,
         Err(error) => {
             print_notices(&notices);
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
     print_notices(&notices);
     let report = mashup::authoring::set_plan_json(solution, &outcome.plan, outcome.applied);
     if args.json.json {
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&report).expect("a set plan serialises")
         );
     } else if let Some(copy) = &outcome.plan.style_copy {
         if copy.copied {
-            println!(
+            outln!(
                 "{} the style of {}:{} to {}:{}",
                 if outcome.applied {
                     "copied"
@@ -1979,9 +1982,10 @@ pub(crate) fn mashup_set_cmd(solution: &Solution, args: &MashupSet) -> u8 {
                 outcome.plan.widget
             );
         } else {
-            println!(
+            outln!(
                 "nothing to copy: {}:{} has no style entry",
-                copy.reference_mashup, copy.reference_widget
+                copy.reference_mashup,
+                copy.reference_widget
             );
         }
         for change in &outcome.plan.changed {
@@ -1989,7 +1993,7 @@ pub(crate) fn mashup_set_cmd(solution: &Solution, args: &MashupSet) -> u8 {
                 continue;
             }
             let after = compact_json(&change.after);
-            println!(
+            outln!(
                 "{} {}.{} = {after}",
                 if outcome.applied { "set" } else { "would set" },
                 outcome.plan.widget,
@@ -1997,14 +2001,15 @@ pub(crate) fn mashup_set_cmd(solution: &Solution, args: &MashupSet) -> u8 {
             );
         }
     } else if outcome.plan.changed.is_empty() {
-        println!(
+        outln!(
             "unchanged {} in {}",
-            outcome.plan.widget, outcome.plan.mashup
+            outcome.plan.widget,
+            outcome.plan.mashup
         );
     } else {
         for change in &outcome.plan.changed {
             let after = compact_json(&change.after);
-            println!(
+            outln!(
                 "{} {}.{} = {after}",
                 if outcome.applied { "set" } else { "would set" },
                 outcome.plan.widget,
@@ -2014,7 +2019,7 @@ pub(crate) fn mashup_set_cmd(solution: &Solution, args: &MashupSet) -> u8 {
     }
     if !args.json.json {
         for note in &outcome.plan.notes {
-            println!("  {note}");
+            outln!("  {note}");
         }
     }
     OK
@@ -2032,7 +2037,7 @@ fn compact_json(value: &serde_json::Value) -> String {
 /// `twaco mashup add-contained <parent> <child>`: place a child mashup as a container.
 pub(crate) fn mashup_add_contained_cmd(solution: &Solution, args: &MashupAddContained) -> u8 {
     let [mashup, child] = args.operands.as_slice() else {
-        eprintln!(
+        errln!(
             "{} mashup add-contained needs <parent> and <child>",
             style::prefix()
         );
@@ -2049,7 +2054,7 @@ pub(crate) fn mashup_add_contained_cmd(solution: &Solution, args: &MashupAddCont
     .filter_map(|(flag, value)| value.map(|value| (flag, value)))
     .collect();
     if placements.len() > 1 {
-        eprintln!(
+        errln!(
             "{} give one of --in, --right-of, --left-of, --above, --below",
             style::prefix()
         );
@@ -2075,7 +2080,7 @@ pub(crate) fn mashup_add_contained_cmd(solution: &Solution, args: &MashupAddCont
     {
         Ok(settings) => settings,
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -2098,7 +2103,7 @@ pub(crate) fn mashup_add_contained_cmd(solution: &Solution, args: &MashupAddCont
         Ok(outcome) => outcome,
         Err(error) => {
             print_notices(&notices);
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -2106,7 +2111,7 @@ pub(crate) fn mashup_add_contained_cmd(solution: &Solution, args: &MashupAddCont
     let report =
         mashup::authoring::add_contained_plan_json(solution, &outcome.plan, outcome.applied);
     if args.json.json {
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&report).expect("a contained plan serialises")
         );
@@ -2121,7 +2126,7 @@ pub(crate) fn mashup_add_contained_cmd(solution: &Solution, args: &MashupAddCont
         Some(("--below", value)) => format!("below {value}"),
         Some(_) => unreachable!(),
     };
-    println!(
+    outln!(
         "{} {} showing {} {where_}",
         if outcome.applied {
             "added"
@@ -2132,7 +2137,7 @@ pub(crate) fn mashup_add_contained_cmd(solution: &Solution, args: &MashupAddCont
         outcome.plan.child
     );
     for note in &outcome.plan.notes {
-        println!("  {note}");
+        outln!("  {note}");
     }
     let parameters = outcome
         .plan
@@ -2152,9 +2157,9 @@ pub(crate) fn mashup_add_contained_cmd(solution: &Solution, args: &MashupAddCont
         )
         .collect::<Vec<_>>();
     if !parameters.is_empty() {
-        println!("  parameters: {}", parameters.join(", "));
+        outln!("  parameters: {}", parameters.join(", "));
     }
-    println!(
+    outln!(
         "  files: {}",
         report["files"]
             .as_array()
@@ -2165,7 +2170,7 @@ pub(crate) fn mashup_add_contained_cmd(solution: &Solution, args: &MashupAddCont
             .join(", ")
     );
     if !outcome.applied {
-        println!("run again with --apply to write it");
+        outln!("run again with --apply to write it");
     }
     OK
 }
@@ -2173,11 +2178,11 @@ pub(crate) fn mashup_add_contained_cmd(solution: &Solution, args: &MashupAddCont
 /// `twaco mashup bind <mashup> --from <address> --to <address>`: plan a data binding or apply it.
 pub(crate) fn mashup_bind_cmd(solution: &Solution, args: &MashupBind) -> u8 {
     let [mashup] = args.operands.as_slice() else {
-        eprintln!("{} mashup bind needs one <mashup>", style::prefix());
+        errln!("{} mashup bind needs one <mashup>", style::prefix());
         return FAILED;
     };
     let (Some(from), Some(to)) = (args.from.as_ref(), args.to.as_ref()) else {
-        eprintln!(
+        errln!(
             "{} mashup bind needs --from <address> and --to <address>",
             style::prefix()
         );
@@ -2202,7 +2207,7 @@ pub(crate) fn mashup_bind_cmd(solution: &Solution, args: &MashupBind) -> u8 {
         Ok(outcome) => outcome,
         Err(error) => {
             print_notices(&notices);
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -2227,13 +2232,13 @@ pub(crate) fn mashup_bind_cmd(solution: &Solution, args: &MashupBind) -> u8 {
     }
     let report = serde_json::json!({ "applied": outcome.applied, "mashup": outcome.plan.edit.mashup, "from": outcome.plan.from, "to": outcome.plan.to, "new_source": outcome.plan.new_source, "warnings": outcome.plan.warnings, "refreshed": outcome.plan.refreshed, "files": files });
     if args.json.json {
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&report).expect("a bind plan serialises")
         );
         return OK;
     }
-    println!(
+    outln!(
         "{} {} -> {} in {}",
         match (from.starts_with("literal:"), outcome.applied) {
             (true, true) => "set",
@@ -2246,15 +2251,15 @@ pub(crate) fn mashup_bind_cmd(solution: &Solution, args: &MashupBind) -> u8 {
         outcome.plan.edit.mashup
     );
     if let Some(source) = &outcome.plan.new_source {
-        println!("  new data source {source}");
+        outln!("  new data source {source}");
     }
     for warning in &outcome.plan.warnings {
-        println!("  warning: {warning}");
+        outln!("  warning: {warning}");
     }
     for container in &outcome.plan.refreshed {
-        println!("  container cache refreshed: {container}");
+        outln!("  container cache refreshed: {container}");
     }
-    println!(
+    outln!(
         "  files: {}",
         report["files"]
             .as_array()
@@ -2265,14 +2270,14 @@ pub(crate) fn mashup_bind_cmd(solution: &Solution, args: &MashupBind) -> u8 {
             .join(", ")
     );
     if !outcome.applied {
-        println!("run again with --apply to write it");
+        outln!("run again with --apply to write it");
     }
     OK
 }
 
 pub(crate) fn mashup_source_add_cmd(solution: &Solution, args: &MashupSourceAdd) -> u8 {
     let [mashup, entity, service] = args.operands.as_slice() else {
-        eprintln!(
+        errln!(
             "{} mashup source add needs <mashup> <entity> <service>",
             style::prefix()
         );
@@ -2306,19 +2311,19 @@ pub(crate) fn mashup_source_add_cmd(solution: &Solution, args: &MashupSourceAdd)
         Ok(outcome) => outcome,
         Err(error) => {
             print_notices(&notices);
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
     print_notices(&notices);
     let report = serde_json::json!({"applied":outcome.applied,"mashup":outcome.plan.edit.mashup,"section":outcome.plan.section,"call":outcome.plan.call,"event":outcome.plan.event,"files":edit_files(solution,&outcome.plan.edit)});
     if args.json.json {
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&report).expect("a source plan serialises")
         );
     } else {
-        println!(
+        outln!(
             "{} source {} in {}",
             if outcome.applied {
                 "added"
@@ -2329,10 +2334,10 @@ pub(crate) fn mashup_source_add_cmd(solution: &Solution, args: &MashupSourceAdd)
             outcome.plan.section
         );
         if let Some(event) = &outcome.plan.event {
-            println!("  event {event}");
+            outln!("  event {event}");
         }
         if !outcome.applied {
-            println!("run again with --apply to write it");
+            outln!("run again with --apply to write it");
         }
     }
     OK
@@ -2340,11 +2345,11 @@ pub(crate) fn mashup_source_add_cmd(solution: &Solution, args: &MashupSourceAdd)
 
 pub(crate) fn mashup_source_retarget_cmd(solution: &Solution, args: &MashupSourceRetarget) -> u8 {
     let [mashup] = args.operands.as_slice() else {
-        eprintln!("{} mashup source retarget needs <mashup>", style::prefix());
+        errln!("{} mashup source retarget needs <mashup>", style::prefix());
         return FAILED;
     };
     let (Some(from), Some(to)) = (&args.from, &args.to) else {
-        eprintln!(
+        errln!(
             "{} mashup source retarget needs --from <Entity> and --to <Entity>",
             style::prefix()
         );
@@ -2368,19 +2373,19 @@ pub(crate) fn mashup_source_retarget_cmd(solution: &Solution, args: &MashupSourc
         Ok(outcome) => outcome,
         Err(error) => {
             print_notices(&notices);
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
     print_notices(&notices);
     let report = serde_json::json!({"applied":outcome.applied,"mashup":mashup,"from":from,"to":to,"sections":outcome.plan.sections.iter().map(|(from_key,to_key)| serde_json::json!({"from_key":from_key,"to_key":to_key})).collect::<Vec<_>>(),"bindings_rewritten":outcome.plan.bindings_rewritten,"events_rewritten":outcome.plan.events_rewritten,"notes":outcome.plan.notes,"files":edit_files(solution,&outcome.plan.edit)});
     if args.json.json {
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&report).expect("a retarget plan serialises")
         );
     } else {
-        println!(
+        outln!(
             "{} {} source section(s)",
             if outcome.applied {
                 "retargeted"
@@ -2390,13 +2395,13 @@ pub(crate) fn mashup_source_retarget_cmd(solution: &Solution, args: &MashupSourc
             outcome.plan.sections.len()
         );
         if outcome.plan.dynamic {
-            println!("  dynamic source: set its Thing with `twaco mashup param set {mashup} Manager --default <Thing>`");
+            outln!("  dynamic source: set its Thing with `twaco mashup param set {mashup} Manager --default <Thing>`");
         }
         for note in &outcome.plan.notes {
-            println!("  note: {note}");
+            outln!("  note: {note}");
         }
         if !outcome.applied {
-            println!("run again with --apply to write it");
+            outln!("run again with --apply to write it");
         }
     }
     OK
@@ -2404,18 +2409,18 @@ pub(crate) fn mashup_source_retarget_cmd(solution: &Solution, args: &MashupSourc
 
 pub(crate) fn mashup_source_list_cmd(solution: &Solution, args: &MashupSourceList) -> u8 {
     let [mashup] = args.operands.as_slice() else {
-        eprintln!("{} mashup source list needs <mashup>", style::prefix());
+        errln!("{} mashup source list needs <mashup>", style::prefix());
         return FAILED;
     };
     let sources = match commands::mashup::source_list(solution, mashup) {
         Ok(sources) => sources,
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
     if args.json.json {
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(
                 &serde_json::json!({"mashup": mashup, "sources": sources})
@@ -2424,7 +2429,7 @@ pub(crate) fn mashup_source_list_cmd(solution: &Solution, args: &MashupSourceLis
         );
     } else {
         for source in sources {
-            println!(
+            outln!(
                 "{} {}.{} [as {}] entity:{} refresh:{} cache:{}",
                 source.kind,
                 source.entity,
@@ -2441,7 +2446,7 @@ pub(crate) fn mashup_source_list_cmd(solution: &Solution, args: &MashupSourceLis
 
 pub(crate) fn mashup_source_remove_cmd(solution: &Solution, args: &MashupSourceRemove) -> u8 {
     let [mashup, address] = args.operands.as_slice() else {
-        eprintln!(
+        errln!(
             "{} mashup source remove needs <mashup> <address>",
             style::prefix()
         );
@@ -2465,19 +2470,19 @@ pub(crate) fn mashup_source_remove_cmd(solution: &Solution, args: &MashupSourceR
         Ok(outcome) => outcome,
         Err(error) => {
             print_notices(&notices);
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
     print_notices(&notices);
     let report = serde_json::json!({"applied":outcome.applied,"mashup":mashup,"section":outcome.plan.section,"call":outcome.plan.call,"bindings_removed":outcome.plan.bindings_removed,"events_removed":outcome.plan.events_removed,"files":edit_files(solution,&outcome.plan.edit)});
     if args.json.json {
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&report).expect("source remove serialises")
         );
     } else {
-        println!(
+        outln!(
             "{} {}",
             if outcome.applied {
                 "removed"
@@ -2487,7 +2492,7 @@ pub(crate) fn mashup_source_remove_cmd(solution: &Solution, args: &MashupSourceR
             address
         );
         if !outcome.applied {
-            println!("run again with --apply to write it");
+            outln!("run again with --apply to write it");
         }
     }
     OK
@@ -2496,11 +2501,11 @@ pub(crate) fn mashup_source_remove_cmd(solution: &Solution, args: &MashupSourceR
 /// `twaco mashup on <mashup> --event <address> --invoke <address>`: plan an event handler or apply it.
 pub(crate) fn mashup_on_cmd(solution: &Solution, args: &MashupOn) -> u8 {
     let [mashup] = args.operands.as_slice() else {
-        eprintln!("{} mashup on needs one <mashup>", style::prefix());
+        errln!("{} mashup on needs one <mashup>", style::prefix());
         return FAILED;
     };
     let (Some(event), Some(invoke)) = (args.event.as_ref(), args.invoke.as_ref()) else {
-        eprintln!(
+        errln!(
             "{} mashup on needs --event <address> and --invoke <address>",
             style::prefix()
         );
@@ -2524,7 +2529,7 @@ pub(crate) fn mashup_on_cmd(solution: &Solution, args: &MashupOn) -> u8 {
         Ok(outcome) => outcome,
         Err(error) => {
             print_notices(&notices);
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -2549,13 +2554,13 @@ pub(crate) fn mashup_on_cmd(solution: &Solution, args: &MashupOn) -> u8 {
     }
     let report = serde_json::json!({ "applied": outcome.applied, "mashup": outcome.plan.edit.mashup, "event": outcome.plan.event, "invoke": outcome.plan.invoke, "new_source": outcome.plan.new_source, "warnings": outcome.plan.warnings, "files": files });
     if args.json.json {
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&report).expect("an event plan serialises")
         );
         return OK;
     }
-    println!(
+    outln!(
         "{} {} on {} in {}",
         if outcome.applied { "runs" } else { "would run" },
         outcome.plan.invoke,
@@ -2563,12 +2568,12 @@ pub(crate) fn mashup_on_cmd(solution: &Solution, args: &MashupOn) -> u8 {
         outcome.plan.edit.mashup
     );
     for warning in &outcome.plan.warnings {
-        println!("  hint: {warning}");
+        outln!("  hint: {warning}");
     }
     if let Some(source) = &outcome.plan.new_source {
-        println!("  new data source {source}");
+        outln!("  new data source {source}");
     }
-    println!(
+    outln!(
         "  files: {}",
         report["files"]
             .as_array()
@@ -2579,7 +2584,7 @@ pub(crate) fn mashup_on_cmd(solution: &Solution, args: &MashupOn) -> u8 {
             .join(", ")
     );
     if !outcome.applied {
-        println!("run again with --apply to write it");
+        outln!("run again with --apply to write it");
     }
     OK
 }
@@ -2587,7 +2592,7 @@ pub(crate) fn mashup_on_cmd(solution: &Solution, args: &MashupOn) -> u8 {
 /// `twaco mashup remove <mashup> <widget>`: remove a widget, optionally its known wiring.
 pub(crate) fn mashup_remove_cmd(solution: &Solution, args: &MashupRemove) -> u8 {
     let [mashup, widget] = args.operands.as_slice() else {
-        eprintln!(
+        errln!(
             "{} mashup remove needs <mashup> and <widget>",
             style::prefix()
         );
@@ -2611,7 +2616,7 @@ pub(crate) fn mashup_remove_cmd(solution: &Solution, args: &MashupRemove) -> u8 
         Ok(outcome) => outcome,
         Err(error) => {
             print_notices(&notices);
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -2623,17 +2628,17 @@ pub(crate) fn mashup_remove_cmd(solution: &Solution, args: &MashupRemove) -> u8 
         .map_or_else(Vec::new, |edit| edit_files(solution, edit));
     let report = serde_json::json!({ "applied": outcome.applied, "mashup": mashup, "widget": outcome.plan.widget, "removed": outcome.plan.removed, "bindings_removed": outcome.plan.bindings_removed, "events_removed": outcome.plan.events_removed, "orphaned_data_calls": outcome.plan.orphaned_data_calls, "files": files });
     if args.json.json {
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&report).expect("a remove plan serialises")
         );
         return OK;
     }
     if outcome.plan.removed.is_empty() {
-        println!("{} is already absent from {}", widget, mashup);
+        outln!("{} is already absent from {}", widget, mashup);
         return OK;
     }
-    println!(
+    outln!(
         "{} {} from {}",
         if outcome.applied {
             "removed"
@@ -2644,17 +2649,18 @@ pub(crate) fn mashup_remove_cmd(solution: &Solution, args: &MashupRemove) -> u8 
         mashup
     );
     if outcome.plan.bindings_removed > 0 || outcome.plan.events_removed > 0 {
-        println!(
+        outln!(
             "  cascade: {} binding(s), {} event(s)",
-            outcome.plan.bindings_removed, outcome.plan.events_removed
+            outcome.plan.bindings_removed,
+            outcome.plan.events_removed
         );
     }
     for call in &outcome.plan.orphaned_data_calls {
-        println!("  review orphaned data call {call}");
+        outln!("  review orphaned data call {call}");
     }
-    println!("  files: {}", files.join(", "));
+    outln!("  files: {}", files.join(", "));
     if !outcome.applied {
-        println!("run again with --apply to write it");
+        outln!("run again with --apply to write it");
     }
     OK
 }
@@ -2662,7 +2668,7 @@ pub(crate) fn mashup_remove_cmd(solution: &Solution, args: &MashupRemove) -> u8 
 /// `twaco mashup move <mashup> <widget>`: take a widget and its subtree to another place.
 pub(crate) fn mashup_move_cmd(solution: &Solution, args: &MashupMove) -> u8 {
     let [mashup, widget] = args.operands.as_slice() else {
-        eprintln!(
+        errln!(
             "{} mashup move needs <mashup> and <widget>",
             style::prefix()
         );
@@ -2690,7 +2696,7 @@ pub(crate) fn mashup_move_cmd(solution: &Solution, args: &MashupMove) -> u8 {
         Ok(outcome) => outcome,
         Err(error) => {
             print_notices(&notices);
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -2698,17 +2704,17 @@ pub(crate) fn mashup_move_cmd(solution: &Solution, args: &MashupMove) -> u8 {
     let plan = &outcome.plan;
     let report = mashup::authoring::move_plan_json(solution, plan, outcome.applied);
     if args.json.json {
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&report).expect("a move plan serialises")
         );
         return OK;
     }
     if plan.edit.is_none() {
-        println!("{} is already {} in {mashup}", plan.widget, plan.to);
+        outln!("{} is already {} in {mashup}", plan.widget, plan.to);
         return OK;
     }
-    println!(
+    outln!(
         "{} {} from {} {} in {mashup}",
         if outcome.applied {
             "moved"
@@ -2720,23 +2726,23 @@ pub(crate) fn mashup_move_cmd(solution: &Solution, args: &MashupMove) -> u8 {
         plan.to,
     );
     if plan.moved.len() > 1 {
-        println!("  with {}", plan.moved[1..].join(", "));
+        outln!("  with {}", plan.moved[1..].join(", "));
     }
     for container in &plan.container_contents {
-        println!(
+        outln!(
             "  new container {} (holds {})",
             container.id,
             container.holds.join(", ")
         );
     }
     if let Some(flipped) = &plan.placed.flipped {
-        println!("  {flipped} now lays out the other way");
+        outln!("  {flipped} now lays out the other way");
     }
     for wrapped in &plan.placed.wrapped {
-        println!("  moved {wrapped} into its own container");
+        outln!("  moved {wrapped} into its own container");
     }
     if !plan.removed.is_empty() {
-        println!("  removed empty container {}", plan.removed.join(", "));
+        outln!("  removed empty container {}", plan.removed.join(", "));
     }
     let files = report["files"]
         .as_array()
@@ -2744,9 +2750,9 @@ pub(crate) fn mashup_move_cmd(solution: &Solution, args: &MashupMove) -> u8 {
         .flatten()
         .filter_map(|file| file.as_str())
         .collect::<Vec<_>>();
-    println!("  files: {}", files.join(", "));
+    outln!("  files: {}", files.join(", "));
     if !outcome.applied {
-        println!("run again with --apply to write it");
+        outln!("run again with --apply to write it");
     }
     OK
 }
@@ -2754,11 +2760,11 @@ pub(crate) fn mashup_move_cmd(solution: &Solution, args: &MashupMove) -> u8 {
 /// `twaco mashup unbind <mashup> --from <address> --to <address>`: remove one binding.
 pub(crate) fn mashup_unbind_cmd(solution: &Solution, args: &MashupUnbind) -> u8 {
     let [mashup] = args.operands.as_slice() else {
-        eprintln!("{} mashup unbind needs one <mashup>", style::prefix());
+        errln!("{} mashup unbind needs one <mashup>", style::prefix());
         return FAILED;
     };
     let (Some(from), Some(to)) = (args.from.as_ref(), args.to.as_ref()) else {
-        eprintln!(
+        errln!(
             "{} mashup unbind needs --from <address> and --to <address>",
             style::prefix()
         );
@@ -2782,7 +2788,7 @@ pub(crate) fn mashup_unbind_cmd(solution: &Solution, args: &MashupUnbind) -> u8 
         Ok(outcome) => outcome,
         Err(error) => {
             print_notices(&notices);
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -2790,13 +2796,13 @@ pub(crate) fn mashup_unbind_cmd(solution: &Solution, args: &MashupUnbind) -> u8 
     let files = edit_files(solution, &outcome.plan.edit);
     let report = serde_json::json!({ "applied": outcome.applied, "mashup": outcome.plan.edit.mashup, "from": outcome.plan.from, "to": outcome.plan.to, "files": files });
     if args.json.json {
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&report).expect("an unbind plan serialises")
         );
         return OK;
     }
-    println!(
+    outln!(
         "{} {} -> {} in {}",
         if outcome.applied {
             "unbound"
@@ -2807,9 +2813,9 @@ pub(crate) fn mashup_unbind_cmd(solution: &Solution, args: &MashupUnbind) -> u8 
         outcome.plan.to,
         outcome.plan.edit.mashup
     );
-    println!("  files: {}", files.join(", "));
+    outln!("  files: {}", files.join(", "));
     if !outcome.applied {
-        println!("run again with --apply to write it");
+        outln!("run again with --apply to write it");
     }
     OK
 }
@@ -2817,11 +2823,11 @@ pub(crate) fn mashup_unbind_cmd(solution: &Solution, args: &MashupUnbind) -> u8 
 /// `twaco mashup off <mashup> --event <address> --invoke <address>`: remove one event handler.
 pub(crate) fn mashup_off_cmd(solution: &Solution, args: &MashupOff) -> u8 {
     let [mashup] = args.operands.as_slice() else {
-        eprintln!("{} mashup off needs one <mashup>", style::prefix());
+        errln!("{} mashup off needs one <mashup>", style::prefix());
         return FAILED;
     };
     let (Some(event), Some(invoke)) = (args.event.as_ref(), args.invoke.as_ref()) else {
-        eprintln!(
+        errln!(
             "{} mashup off needs --event <address> and --invoke <address>",
             style::prefix()
         );
@@ -2845,7 +2851,7 @@ pub(crate) fn mashup_off_cmd(solution: &Solution, args: &MashupOff) -> u8 {
         Ok(outcome) => outcome,
         Err(error) => {
             print_notices(&notices);
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -2853,13 +2859,13 @@ pub(crate) fn mashup_off_cmd(solution: &Solution, args: &MashupOff) -> u8 {
     let files = edit_files(solution, &outcome.plan.edit);
     let report = serde_json::json!({ "applied": outcome.applied, "mashup": outcome.plan.edit.mashup, "event": outcome.plan.event, "invoke": outcome.plan.invoke, "files": files });
     if args.json.json {
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&report).expect("an off plan serialises")
         );
         return OK;
     }
-    println!(
+    outln!(
         "{} {} -> {} in {}",
         if outcome.applied {
             "removed"
@@ -2870,9 +2876,9 @@ pub(crate) fn mashup_off_cmd(solution: &Solution, args: &MashupOff) -> u8 {
         outcome.plan.invoke,
         outcome.plan.edit.mashup
     );
-    println!("  files: {}", files.join(", "));
+    outln!("  files: {}", files.join(", "));
     if !outcome.applied {
-        println!("run again with --apply to write it");
+        outln!("run again with --apply to write it");
     }
     OK
 }
@@ -2907,23 +2913,23 @@ fn beside(anchor: &str, side: Side) -> Placement {
 /// `twaco mashup describe <mashup>`: read-only.
 pub(crate) fn mashup_describe_cmd(solution: &Solution, args: &MashupDescribe) -> u8 {
     let [name] = args.operands.as_slice() else {
-        eprintln!("{} mashup describe needs one <mashup>", style::prefix());
+        errln!("{} mashup describe needs one <mashup>", style::prefix());
         return FAILED;
     };
     match twaco::core::mashup::describe::describe_detail(solution, name, args.detail.detail) {
         Ok(description) => {
             if args.json.json {
-                println!(
+                outln!(
                     "{}",
                     serde_json::to_string_pretty(&description).expect("a description serialises")
                 );
             } else {
-                print!("{}", twaco::core::mashup::describe::render(&description));
+                out!("{}", twaco::core::mashup::describe::render(&description));
             }
             OK
         }
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             FAILED
         }
     }
@@ -2932,23 +2938,23 @@ pub(crate) fn mashup_describe_cmd(solution: &Solution, args: &MashupDescribe) ->
 /// `twaco mashup why <mashup> <widget>`: read-only.
 pub(crate) fn mashup_why_cmd(solution: &Solution, args: &MashupWhy) -> u8 {
     let [name, widget] = args.operands.as_slice() else {
-        eprintln!("{} mashup why needs <mashup> and <widget>", style::prefix());
+        errln!("{} mashup why needs <mashup> and <widget>", style::prefix());
         return FAILED;
     };
     match twaco::core::mashup::why::why(solution, name, widget) {
         Ok(why) => {
             if args.json.json {
-                println!(
+                outln!(
                     "{}",
                     serde_json::to_string_pretty(&why).expect("an explanation serialises")
                 );
             } else {
-                print!("{}", twaco::core::mashup::why::render(&why));
+                out!("{}", twaco::core::mashup::why::render(&why));
             }
             OK
         }
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             FAILED
         }
     }
@@ -2957,12 +2963,12 @@ pub(crate) fn mashup_why_cmd(solution: &Solution, args: &MashupWhy) -> u8 {
 /// `twaco mashup diff <a> <b>`: compare authored semantics, not Composer allocator state.
 pub(crate) fn mashup_diff_cmd(solution: &Solution, args: &MashupDiff) -> u8 {
     let [a, b] = args.operands.as_slice() else {
-        eprintln!("{} mashup diff needs <a> and <b>", style::prefix());
+        errln!("{} mashup diff needs <a> and <b>", style::prefix());
         return FAILED;
     };
     let value = args.tier.as_deref().unwrap_or("all");
     let Some(tier) = twaco::core::mashup::diff::Tier::parse(value) else {
-        eprintln!(
+        errln!(
             "{} --tier must be executable, layout, visual or all (got {value})",
             style::prefix()
         );
@@ -2971,12 +2977,12 @@ pub(crate) fn mashup_diff_cmd(solution: &Solution, args: &MashupDiff) -> u8 {
     match twaco::core::mashup::diff::diff(solution, a, b, tier) {
         Ok(result) => {
             if args.json.json {
-                println!(
+                outln!(
                     "{}",
                     serde_json::to_string_pretty(&result).expect("a diff serialises")
                 );
             } else {
-                print!("{}", twaco::core::mashup::diff::render(&result));
+                out!("{}", twaco::core::mashup::diff::render(&result));
             }
             if result.equal {
                 OK
@@ -2985,7 +2991,7 @@ pub(crate) fn mashup_diff_cmd(solution: &Solution, args: &MashupDiff) -> u8 {
             }
         }
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             FAILED
         }
     }
@@ -2997,7 +3003,7 @@ pub(crate) fn mashup_validate_cmd(solution: &Solution, args: &MashupValidate) ->
         ([name], false) => Some(name.as_str()),
         ([], true) => None,
         _ => {
-            eprintln!(
+            errln!(
                 "{} mashup validate needs one <mashup>, or --all",
                 style::prefix()
             );
@@ -3007,13 +3013,13 @@ pub(crate) fn mashup_validate_cmd(solution: &Solution, args: &MashupValidate) ->
     let reports = match twaco::core::mashup::validate::validate(solution, name) {
         Ok(reports) => reports,
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
     let counts = twaco::core::mashup::validate::problem_counts(&reports);
     if args.json.json {
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "problems": counts.problems,
@@ -3025,7 +3031,7 @@ pub(crate) fn mashup_validate_cmd(solution: &Solution, args: &MashupValidate) ->
         );
     } else {
         for report in reports.iter().filter(|report| !report.problems.is_empty()) {
-            println!("{} ({})", report.mashup, report.file);
+            outln!("{} ({})", report.mashup, report.file);
             for problem in &report.problems {
                 let advisory = matches!(
                     problem.severity,
@@ -3033,10 +3039,10 @@ pub(crate) fn mashup_validate_cmd(solution: &Solution, args: &MashupValidate) ->
                 )
                 .then_some("advisory: ")
                 .unwrap_or("");
-                println!("  {advisory}[{}] {}", problem.rule, problem.message);
+                outln!("  {advisory}[{}] {}", problem.rule, problem.message);
             }
         }
-        println!(
+        outln!(
             "{} mashup(s) validated, {} with errors, {} error(s), {} advisory(ies)",
             reports.len(),
             reports
@@ -3074,14 +3080,14 @@ pub(crate) struct MashupGap {
 
 pub(crate) fn mashup_gap_cmd(solution: &Solution, args: &MashupGap) -> u8 {
     let [mashup, container, px] = args.operands.as_slice() else {
-        eprintln!(
+        errln!(
             "{} mashup gap needs <mashup> <container> <px>",
             style::prefix()
         );
         return FAILED;
     };
     let Ok(px) = px.parse::<i32>() else {
-        eprintln!(
+        errln!(
             "{} gap px must be an integer between 0 and 200",
             style::prefix()
         );
@@ -3106,12 +3112,12 @@ pub(crate) fn mashup_gap_cmd(solution: &Solution, args: &MashupGap) -> u8 {
     match result {
         Ok(outcome) => {
             if args.json.json {
-                println!(
+                outln!(
                     "{}",
                     mashup::authoring::gap_plan_json(solution, &outcome.plan, outcome.applied)
                 );
             } else {
-                println!(
+                outln!(
                     "{} {}: {} spacer(s), {}px",
                     if outcome.applied {
                         "updated"
@@ -3126,7 +3132,7 @@ pub(crate) fn mashup_gap_cmd(solution: &Solution, args: &MashupGap) -> u8 {
             OK
         }
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             FAILED
         }
     }
@@ -3161,7 +3167,7 @@ pub(crate) struct MashupBuild {
 
 pub(crate) fn mashup_build_cmd(solution: &Solution, args: &MashupBuild) -> u8 {
     let [name] = args.operands.as_slice() else {
-        eprintln!("{} mashup build needs one <mashup>", style::prefix());
+        errln!("{} mashup build needs one <mashup>", style::prefix());
         return FAILED;
     };
     page_build(solution, name, None, None, args.apply.apply, args.json.json)
@@ -3189,25 +3195,25 @@ fn page_build(
         Ok(report) => report,
         Err(error) => {
             if json {
-                println!(
+                outln!(
                     "{}",
                     serde_json::to_string_pretty(&mashup::page::error_object(&error.to_string()))
                         .expect("error object")
                 );
             } else {
-                eprintln!("{} {error}", style::prefix());
+                errln!("{} {error}", style::prefix());
             }
             return FAILED;
         }
     };
     let conflicts = report["conflicts"].as_array().expect("conflicts array");
     if json {
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&report).expect("build report")
         );
     } else {
-        println!(
+        outln!(
             "{} {name}: {} nodes, {} hand edits kept, {} conflicts",
             if report["applied"] == true {
                 "built"
@@ -3219,31 +3225,31 @@ fn page_build(
             conflicts.len()
         );
         for node in report["nodes"].as_array().expect("nodes") {
-            println!(
+            outln!(
                 "  {}: {}",
                 node["node"].as_str().unwrap_or_default(),
                 node["status"].as_str().unwrap_or_default()
             );
         }
         for edit in report["hand_edits_kept"].as_array().expect("kept") {
-            println!("  hand edit kept: {}", edit.as_str().unwrap_or_default());
+            outln!("  hand edit kept: {}", edit.as_str().unwrap_or_default());
         }
         for notice in report["cell_notices"].as_array().expect("cell notices") {
-            println!("  {}", notice.as_str().unwrap_or_default());
+            outln!("  {}", notice.as_str().unwrap_or_default());
         }
         for conflict in conflicts {
-            println!("  {}", conflict["message"].as_str().unwrap_or_default());
+            outln!("  {}", conflict["message"].as_str().unwrap_or_default());
         }
         if !apply {
             let files = report["files"].as_array().map_or(0, Vec::len);
             if files > 0 {
-                println!("would write {files} files (nothing is written until --apply)");
+                outln!("would write {files} files (nothing is written until --apply)");
             }
         }
         if report["files_state"] == "nothing to write" {
-            println!("nothing to write");
+            outln!("nothing to write");
         } else if !apply && conflicts.is_empty() {
-            println!("run again with --apply to write it");
+            outln!("run again with --apply to write it");
         }
     }
     if conflicts.is_empty() {
@@ -3269,7 +3275,7 @@ pub(crate) struct MashupSpec {
 
 pub(crate) fn mashup_spec_cmd(solution: &Solution, args: &MashupSpec) -> u8 {
     let [name] = args.operands.as_slice() else {
-        eprintln!("mashup spec needs one <mashup>");
+        errln!("mashup spec needs one <mashup>");
         return FAILED;
     };
     match mashup::page::extract::export(
@@ -3280,7 +3286,7 @@ pub(crate) fn mashup_spec_cmd(solution: &Solution, args: &MashupSpec) -> u8 {
     ) {
         Ok(result) => {
             if args.json.json {
-                println!(
+                outln!(
                     "{}",
                     serde_json::to_string_pretty(&result).expect("spec report")
                 );
@@ -3290,7 +3296,7 @@ pub(crate) fn mashup_spec_cmd(solution: &Solution, args: &MashupSpec) -> u8 {
                     .iter()
                     .map(|(kind, n)| format!("{kind} x{n}"))
                     .collect();
-                eprintln!(
+                errln!(
                     "{} nodes as elements/components, {} raw widget nodes{}, for {} widgets{}",
                     result.elements,
                     result.raw,
@@ -3303,19 +3309,19 @@ pub(crate) fn mashup_spec_cmd(solution: &Solution, args: &MashupSpec) -> u8 {
                     if result.exact { "; exact source" } else { "" }
                 );
                 if !result.hand_edited.is_empty() {
-                    eprintln!("hand-edited: {}", result.hand_edited.join(", "));
+                    errln!("hand-edited: {}", result.hand_edited.join(", "));
                 }
                 for note in &result.notes {
-                    eprintln!("note: {note}");
+                    errln!("note: {note}");
                 }
                 if args.out.is_none() {
-                    print!("{}", result.spec);
+                    out!("{}", result.spec);
                 }
             }
             OK
         }
         Err(e) => {
-            eprintln!("{e}");
+            errln!("{e}");
             FAILED
         }
     }
@@ -3335,21 +3341,21 @@ pub(crate) fn components_cmd(solution: &Solution, args: &Components) -> u8 {
         [action] if action == "list" => None,
         [action, name] if action == "show" => Some(name.as_str()),
         _ => {
-            eprintln!("components needs list or show <name>");
+            errln!("components needs list or show <name>");
             return FAILED;
         }
     };
     match mashup::page::components::inspect(solution, name) {
         Ok(value) => {
             if args.json.json || name.is_some() {
-                println!(
+                outln!(
                     "{}",
                     serde_json::to_string_pretty(&value).expect("component report")
                 );
             } else {
-                println!("{} components", value["count"]);
+                outln!("{} components", value["count"]);
                 for component in value["components"].as_array().expect("components") {
-                    println!(
+                    outln!(
                         "{}  source: {}  props: {}",
                         component["name"].as_str().unwrap_or_default(),
                         component["source"].as_str().unwrap_or_default(),
@@ -3366,7 +3372,7 @@ pub(crate) fn components_cmd(solution: &Solution, args: &Components) -> u8 {
             OK
         }
         Err(e) => {
-            eprintln!("{e}");
+            errln!("{e}");
             FAILED
         }
     }
@@ -3419,7 +3425,7 @@ pub(crate) fn mashup_tokens_cmd(args: &MashupTokens) -> u8 {
         [] => None,
         [source] => Some(source.as_str()),
         _ => {
-            eprintln!(
+            errln!(
                 "{} mashup tokens takes at most one <source>",
                 style::prefix()
             );
@@ -3430,17 +3436,17 @@ pub(crate) fn mashup_tokens_cmd(args: &MashupTokens) -> u8 {
     match mashup::tokens::inspect(source, &base) {
         Ok(value) => {
             if args.json.json || source.is_some() {
-                println!(
+                outln!(
                     "{}",
                     serde_json::to_string_pretty(&value).expect("tokens serialise")
                 );
             } else {
-                println!("presets: {}", mashup::tokens::PRESETS.join(", "));
+                outln!("presets: {}", mashup::tokens::PRESETS.join(", "));
             }
             OK
         }
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             FAILED
         }
     }
@@ -3459,7 +3465,7 @@ pub(crate) struct MashupMigrate {
 
 pub(crate) fn mashup_migrate_cmd(solution: &Solution, args: &MashupMigrate) -> u8 {
     let [mashup] = args.operands.as_slice() else {
-        eprintln!("{} mashup migrate needs one <mashup>", style::prefix());
+        errln!("{} mashup migrate needs one <mashup>", style::prefix());
         return FAILED;
     };
     let request = commands::mashup::MashupMigrateRequest {
@@ -3478,13 +3484,13 @@ pub(crate) fn mashup_migrate_cmd(solution: &Solution, args: &MashupMigrate) -> u
         Ok(outcome) => outcome,
         Err(error) => {
             print_notices(&notices);
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
     print_notices(&notices);
     if args.json.json {
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&mashup::authoring::migrate_plan_json(
                 &outcome.plan,
@@ -3493,7 +3499,7 @@ pub(crate) fn mashup_migrate_cmd(solution: &Solution, args: &MashupMigrate) -> u
             .expect("migration plan serialises")
         );
     } else {
-        println!(
+        outln!(
             "{}: {} widget(s) planned, {} kept as they are; {}",
             mashup,
             outcome.plan.migrations.len(),
@@ -3505,15 +3511,22 @@ pub(crate) fn mashup_migrate_cmd(solution: &Solution, args: &MashupMigrate) -> u
             }
         );
         for item in &outcome.plan.migrations {
-            println!(
+            outln!(
                 "  {} ({}): {} -> {} [{}]",
-                item.name, item.id, item.from, item.to, item.source
+                item.name,
+                item.id,
+                item.from,
+                item.to,
+                item.source
             );
         }
         for item in &outcome.plan.kept {
-            println!(
+            outln!(
                 "  kept {} ({}): {}: {}",
-                item.name, item.id, item.widget, item.reason
+                item.name,
+                item.id,
+                item.widget,
+                item.reason
             );
         }
         for warning in &outcome.plan.warnings {

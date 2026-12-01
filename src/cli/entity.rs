@@ -82,14 +82,14 @@ pub(crate) fn entity_pull(solution: &Solution, args: &EntityPull) -> u8 {
         Ok(outcome) => {
             print_notices(&notices);
             if args.json.json {
-                println!(
+                outln!(
                     "{}",
                     serde_json::json!({"dry_run":!outcome.applied,"entities":outcome.entities,"skipped_no_baseline":outcome.skipped_no_baseline,"in_sync":outcome.in_sync,"recorded":outcome.recorded})
                 );
                 return OK;
             }
             if outcome.applied && !outcome.entities.is_empty() {
-                println!(
+                outln!(
                     "pulled {} entit{}; baseline recorded for {} entit{}",
                     outcome.entities.len(),
                     if outcome.entities.len() == 1 {
@@ -102,31 +102,31 @@ pub(crate) fn entity_pull(solution: &Solution, args: &EntityPull) -> u8 {
                 );
             } else {
                 for entity in &outcome.entities {
-                    println!("{entity}: would take the server's version");
+                    outln!("{entity}: would take the server's version");
                 }
             }
             for entity in &outcome.skipped_no_baseline {
-                println!(
+                outln!(
                     "{entity}: skipped (no baseline; name it to pull, or `twaco entity status {entity} --record` once both agree)"
                 );
             }
             if outcome.entities.is_empty() {
                 match outcome.in_sync.as_slice() {
-                    [] => println!("nothing to pull"),
-                    [one] => println!("{one}: already in sync with the server; nothing to pull"),
-                    many => println!(
+                    [] => outln!("nothing to pull"),
+                    [one] => outln!("{one}: already in sync with the server; nothing to pull"),
+                    many => outln!(
                         "nothing to pull: {} entities already in sync with the server",
                         many.len()
                     ),
                 }
             } else if !outcome.applied {
-                println!("dry run: nothing was written; pass --apply to pull");
+                outln!("dry run: nothing was written; pass --apply to pull");
             }
             OK
         }
         Err(error) => {
             print_notices(&notices);
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             FAILED
         }
     }
@@ -152,7 +152,7 @@ pub(crate) struct EntityGet {
 /// Fetch one importable export without ever replacing a file that belongs to the solution.
 pub(crate) fn entity_get(solution: &Solution, args: &EntityGet) -> u8 {
     if args.operands.len() != 1 {
-        eprintln!(
+        errln!(
             "{} entity get needs exactly one entity name",
             style::prefix()
         );
@@ -162,13 +162,13 @@ pub(crate) fn entity_get(solution: &Solution, args: &EntityGet) -> u8 {
     let key = match entity::get::target(solution, &args.operands[0]) {
         Ok(key) => key,
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
     if let Some(out) = &args.out {
         if let Err(error) = entity::get::check_output(solution, out) {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     }
@@ -177,7 +177,7 @@ pub(crate) fn entity_get(solution: &Solution, args: &EntityGet) -> u8 {
     let profile = match profile::load(&solution.root, profile_name) {
         Ok(profile) => profile,
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -189,14 +189,14 @@ pub(crate) fn entity_get(solution: &Solution, args: &EntityGet) -> u8 {
     let live = match entity::get::fetch(&server::Client::new(profile), &key, view) {
         Ok(bytes) => bytes,
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
 
     if let Some(out) = &args.out {
         if let Err(error) = entity::get::write_output(solution, out, &live, args.force) {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
         let source = if args.rest {
@@ -204,9 +204,12 @@ pub(crate) fn entity_get(solution: &Solution, args: &EntityGet) -> u8 {
         } else {
             "export"
         };
-        println!("wrote {} bytes ({source}) to {}", live.len(), out.display());
-    } else if let Err(error) = std::io::stdout().write_all(&live) {
-        eprintln!("{} stdout: {error}", style::prefix());
+        outln!("wrote {} bytes ({source}) to {}", live.len(), out.display());
+    } else if let Err(error) = {
+        crate::cli::output::mark_stdout();
+        std::io::stdout().write_all(&live)
+    } {
+        errln!("{} stdout: {error}", style::prefix());
         return FAILED;
     }
     OK
@@ -227,7 +230,7 @@ pub(crate) struct EntityDiff {
 /// Where the repository's copy of one entity and the server's differ. Read-only.
 pub(crate) fn entity_diff(solution: &Solution, args: &EntityDiff) -> u8 {
     if args.operands.len() != 1 {
-        eprintln!(
+        errln!(
             "{} entity diff needs exactly one repository entity",
             style::prefix()
         );
@@ -237,7 +240,7 @@ pub(crate) fn entity_diff(solution: &Solution, args: &EntityDiff) -> u8 {
     let profile = match profile::load(&solution.root, profile_name) {
         Ok(profile) => profile,
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -249,7 +252,7 @@ pub(crate) fn entity_diff(solution: &Solution, args: &EntityDiff) -> u8 {
     ) {
         Ok(outcome) => outcome,
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -261,26 +264,26 @@ pub(crate) fn entity_diff(solution: &Solution, args: &EntityDiff) -> u8 {
             "differences": outcome.differences,
             "server_owned": outcome.server_owned,
         });
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&value).expect("diff result is JSON")
         );
         return OK;
     }
     if outcome.identical {
-        println!("{}: the repository and the server agree", outcome.entity);
+        outln!("{}: the repository and the server agree", outcome.entity);
     } else {
-        println!(
+        outln!(
             "{}: {} difference(s) between the repository and the server",
             outcome.entity,
             outcome.differences.len()
         );
         for difference in &outcome.differences {
-            println!("  {difference}");
+            outln!("  {difference}");
         }
     }
     if !outcome.server_owned.is_empty() {
-        println!(
+        outln!(
             "not compared (server-owned): {}",
             outcome.server_owned.join(", ")
         );
@@ -313,7 +316,7 @@ pub(crate) struct EntityStatus {
 /// Compare with an export offline, or with the server and tracked ancestor.
 pub(crate) fn entity_status(solution: &Solution, args: &EntityStatus) -> u8 {
     if args.selection.operands.len() > 1 {
-        eprintln!(
+        errln!(
             "{} entity status accepts one entity name, or --all",
             style::prefix()
         );
@@ -321,7 +324,7 @@ pub(crate) fn entity_status(solution: &Solution, args: &EntityStatus) -> u8 {
     }
     if let Some(path) = &args.against {
         if args.record || args.ancestor.is_some() || args.profile.profile.is_some() {
-            eprintln!(
+            errln!(
                 "{} --against is offline; drop --record, --ancestor and --profile",
                 style::prefix()
             );
@@ -344,25 +347,25 @@ pub(crate) fn entity_status(solution: &Solution, args: &EntityStatus) -> u8 {
         return match result {
             Ok(report) => {
                 if args.json.json {
-                    println!(
+                    outln!(
                         "{}",
                         serde_json::to_string_pretty(&report.json(args.detail.detail)).unwrap()
                     );
                 } else {
-                    println!("{} entity status(es) against export", report.entries.len());
+                    outln!("{} entity status(es) against export", report.entries.len());
                     for (verdict, count) in report.counts() {
-                        println!("  {verdict:<19} {count}");
+                        outln!("  {verdict:<19} {count}");
                     }
-                    println!("Only-in-repository means absent from this export; a partial export does not prove deletion.");
+                    outln!("Only-in-repository means absent from this export; a partial export does not prove deletion.");
                     // Without --detail, only what needs attention, as entity status does.
                     for entry in &report.entries {
                         if !args.detail.detail && entry.verdict == "same" {
                             continue;
                         }
-                        println!("{}  {}", entry.entity, entry.verdict);
+                        outln!("{}  {}", entry.entity, entry.verdict);
                         if args.detail.detail {
                             for path in &entry.paths {
-                                println!("  {path}");
+                                outln!("  {path}");
                             }
                         }
                     }
@@ -374,7 +377,7 @@ pub(crate) fn entity_status(solution: &Solution, args: &EntityStatus) -> u8 {
                 }
             }
             Err(error) => {
-                eprintln!("{} {error}", style::prefix());
+                errln!("{} {error}", style::prefix());
                 FAILED
             }
         };
@@ -405,10 +408,10 @@ pub(crate) fn entity_status(solution: &Solution, args: &EntityStatus) -> u8 {
             print_notices(&notices);
             if let commands::status::StatusCommandError::Unreadable(items) = &error {
                 for problem in items {
-                    eprintln!("{} {problem}", style::prefix());
+                    errln!("{} {problem}", style::prefix());
                 }
             } else {
-                eprintln!("{} {error}", style::prefix());
+                errln!("{} {error}", style::prefix());
             }
             return FAILED;
         }
@@ -419,7 +422,7 @@ pub(crate) fn entity_status(solution: &Solution, args: &EntityStatus) -> u8 {
         if let (Some(file), Some(entities)) = (&args.ancestor, outcome.ancestor) {
             result["ancestor"] = serde_json::json!({ "file": file, "entities": entities });
         }
-        println!("{}", serde_json::to_string_pretty(&result).unwrap());
+        outln!("{}", serde_json::to_string_pretty(&result).unwrap());
         return if !outcome.failures.is_empty() {
             FAILED
         } else if outcome.statuses.iter().any(|s| s.verdict.is_drift()) {
@@ -430,9 +433,9 @@ pub(crate) fn entity_status(solution: &Solution, args: &EntityStatus) -> u8 {
     }
     if !outcome.failures.is_empty() {
         for failure in &outcome.failures {
-            eprintln!("{} {failure}", style::prefix());
+            errln!("{} {failure}", style::prefix());
         }
-        eprintln!(
+        errln!(
             "{} {} entity status request(s) failed",
             style::prefix(),
             outcome.failures.len()
@@ -441,15 +444,15 @@ pub(crate) fn entity_status(solution: &Solution, args: &EntityStatus) -> u8 {
     }
 
     for note in &outcome.server_notes {
-        eprintln!("{} {note}", style::prefix());
+        errln!("{} {note}", style::prefix());
     }
 
-    println!(
+    outln!(
         "{}",
         style::heading(&format!("{} entity status(es)", outcome.statuses.len()))
     );
     if let (Some(path), Some(entities)) = (&args.ancestor, outcome.ancestor) {
-        println!(
+        outln!(
             "ancestor: {} ({entities} entit{}), not the recorded baseline",
             path.display(),
             if entities == 1 { "y" } else { "ies" }
@@ -464,20 +467,20 @@ pub(crate) fn entity_status(solution: &Solution, args: &EntityStatus) -> u8 {
         } else {
             style::ok(&label)
         };
-        println!("  {label} {count}");
+        outln!("  {label} {count}");
     }
     if let Some(recorded) = outcome.recorded {
         if recorded == 0 {
-            println!("nothing to record: no entity matches the server");
+            outln!("nothing to record: no entity matches the server");
         } else {
-            println!(
+            outln!(
                 "baseline recorded for {recorded} entit{}",
                 if recorded == 1 { "y" } else { "ies" }
             );
         }
     }
     if !outcome.pruned.is_empty() {
-        println!(
+        outln!(
             "pruned {} stale baseline entr{} (in neither the repository nor the server)",
             outcome.pruned.len(),
             if outcome.pruned.len() == 1 {
@@ -488,44 +491,44 @@ pub(crate) fn entity_status(solution: &Solution, args: &EntityStatus) -> u8 {
         );
         if args.detail.detail {
             for entity in &outcome.pruned {
-                println!("  {entity}");
+                outln!("  {entity}");
             }
         }
     }
     if args.detail.detail {
-        println!();
+        outln!();
         for status in &outcome.statuses {
-            println!(
+            outln!(
                 "{}/{}  {}",
                 status.collection,
                 status.name,
                 status.verdict.label()
             );
-            println!("  working  {}", status.working);
+            outln!("  working  {}", status.working);
             if !status.server_owned.is_empty() {
-                println!("  server-owned  {}", status.server_owned.join(", "));
+                outln!("  server-owned  {}", status.server_owned.join(", "));
             }
-            println!("  server   {}", status.server.as_deref().unwrap_or("-"));
-            println!(
+            outln!("  server   {}", status.server.as_deref().unwrap_or("-"));
+            outln!(
                 "  baseline local  {}",
                 status.local_baseline.as_deref().unwrap_or("-")
             );
-            println!(
+            outln!(
                 "  baseline server {}",
                 status.server_baseline.as_deref().unwrap_or("-")
             );
         }
     }
     if !outcome.server_only.is_empty() {
-        println!();
-        println!("only on the server");
+        outln!();
+        outln!("only on the server");
         for entity in &outcome.server_only {
-            println!("  {} ({})", entity.entity, entity.project);
+            outln!("  {} ({})", entity.entity, entity.project);
             if let Some(note) = &entity.note {
-                println!("    {note}");
+                outln!("    {note}");
             }
         }
-        println!("{}", commands::status::SERVER_ONLY_HINT);
+        outln!("{}", commands::status::SERVER_ONLY_HINT);
     }
     if outcome
         .statuses
@@ -610,7 +613,7 @@ pub(crate) struct EntityPush {
 /// Push one entity. A dry run unless `--apply`: the blast radius is a server.
 pub(crate) fn entity_push(solution: &Solution, args: &EntityPush) -> u8 {
     if args.operands.len() != 1 {
-        eprintln!(
+        errln!(
             "{} entity push takes exactly one entity name",
             style::prefix()
         );
@@ -648,14 +651,14 @@ pub(crate) fn entity_push(solution: &Solution, args: &EntityPush) -> u8 {
     if args.json.json {
         let (mut value, code) = push_json(result, request.force);
         value["notices"] = serde_json::json!(notices.lines());
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&value).expect("push result is JSON")
         );
         return code;
     }
     for line in &gates.lines {
-        println!("{line}");
+        outln!("{line}");
     }
     let code = match result {
         Ok(commands::push::PushOutcome::Plan {
@@ -673,33 +676,31 @@ pub(crate) fn entity_push(solution: &Solution, args: &EntityPush) -> u8 {
                         | push::Decision::Refuse(push::Refusal::EncryptedServerOwned { .. })
                 )
             {
-                println!("{label}: keeps the server's {}", server_owned.join(", "));
+                outln!("{label}: keeps the server's {}", server_owned.join(", "));
             }
             match decision {
                 push::Decision::AlreadyThere => {
-                    println!("{label}: nothing to push")
+                    outln!("{label}: nothing to push")
                 }
-                push::Decision::Create => println!("{label}: would create it on the server"),
+                push::Decision::Create => outln!("{label}: would create it on the server"),
                 push::Decision::Update => {
-                    println!(
-                        "{label}: would update it; the server is unchanged since the last sync"
-                    )
+                    outln!("{label}: would update it; the server is unchanged since the last sync")
                 }
                 push::Decision::Refuse(refusal) => {
-                    println!(
+                    outln!(
                         "{label}: {}: {}",
                         style::warn("would refuse"),
                         refusal_text(&refusal, &label)
                     );
                     if request.force {
-                        println!("  --force would push anyway");
+                        outln!("  --force would push anyway");
                     } else {
                         gates.print_summary();
                         return DRIFT;
                     }
                 }
             }
-            println!("dry run: nothing was sent; pass --apply to push");
+            outln!("dry run: nothing was sent; pass --apply to push");
             OK
         }
         Ok(commands::push::PushOutcome::Applied {
@@ -710,25 +711,25 @@ pub(crate) fn entity_push(solution: &Solution, args: &EntityPush) -> u8 {
         }) => {
             let label = entity.to_string();
             if let Some(dir) = saved {
-                println!("{label}: the server's copy was saved to {dir} before it is overwritten");
+                outln!("{label}: the server's copy was saved to {dir} before it is overwritten");
             }
             match result {
                 push::Outcome::AlreadyThere => {
-                    println!("{label}: nothing to push; baseline is current");
+                    outln!("{label}: nothing to push; baseline is current");
                     OK
                 }
                 push::Outcome::Pushed { created } => {
                     let verb = if created { "created" } else { "updated" };
-                    println!("{label}: {verb}, read back and matching; baseline recorded");
+                    outln!("{label}: {verb}, read back and matching; baseline recorded");
                     OK
                 }
                 push::Outcome::Refused(refusal) => {
-                    eprintln!(
+                    errln!(
                         "{} {label}: refused: {}",
                         style::prefix(),
                         refusal_text(&refusal, &label)
                     );
-                    eprintln!(
+                    errln!(
                         "{} nothing was sent; --force pushes anyway",
                         style::prefix()
                     );
@@ -742,20 +743,20 @@ pub(crate) fn entity_push(solution: &Solution, args: &EntityPush) -> u8 {
                 // The final gate summary includes the refusal after every finding.
             } else if let commands::push::PushCommandError::Unreadable(unreadable) = &error {
                 for problem in unreadable {
-                    eprintln!("{} {problem}", style::prefix());
+                    errln!("{} {problem}", style::prefix());
                 }
             } else if matches!(error, commands::push::PushCommandError::Backup { .. }) {
-                eprintln!(
+                errln!(
                     "{} {error} (--no-backup pushes without one)",
                     style::prefix()
                 );
             } else {
                 if let (Some(label), Some(dir)) = (error.label(), error.backup()) {
-                    println!(
+                    outln!(
                         "{label}: the server's copy was saved to {dir} before it is overwritten"
                     );
                 }
-                eprintln!("{} {error}", style::prefix());
+                errln!("{} {error}", style::prefix());
             }
             FAILED
         }
@@ -798,9 +799,9 @@ impl PushGates {
 
     fn print_summary(&self) {
         if self.blocked {
-            println!("gates block entity push; nothing was imported; fix the findings or pass --skip-checks");
+            outln!("gates block entity push; nothing was imported; fix the findings or pass --skip-checks");
         } else if self.count > 0 {
-            println!("{} gate(s) passed", self.count);
+            outln!("{} gate(s) passed", self.count);
         }
     }
 }
@@ -948,7 +949,7 @@ pub(crate) fn entity_delete_cmd(solution: &Solution, args: &EntityDelete) -> u8 
     }
     .with_force(args.force);
     if force_used {
-        eprintln!("{} {}", style::prefix(), entity_delete_force_deprecation());
+        errln!("{} {}", style::prefix(), entity_delete_force_deprecation());
     }
     let request = commands::delete::EntityDeleteRequest {
         entities: args.operands.clone(),
@@ -969,7 +970,7 @@ pub(crate) fn entity_delete_cmd(solution: &Solution, args: &EntityDelete) -> u8 
     let outcome = match result {
         Ok(outcome) => outcome,
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -982,14 +983,14 @@ pub(crate) fn entity_delete_cmd(solution: &Solution, args: &EntityDelete) -> u8 
     if args.json.json {
         let key = if apply { "applied" } else { "plan" };
         let value = serde_json::json!({ (key): true, "ok": report.ok(), "entities": report.entities, "dependency_limit": report.dependency_limit, "backup": report.backup });
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&value).expect("delete report serialises")
         );
     } else {
-        println!("{}:", if apply { "applied" } else { "plan" });
+        outln!("{}:", if apply { "applied" } else { "plan" });
         for (at, entity) in report.entities.iter().enumerate() {
-            println!(
+            outln!(
                 "  {}. {}/{}  {:?}  {}",
                 at + 1,
                 entity.collection,
@@ -998,29 +999,30 @@ pub(crate) fn entity_delete_cmd(solution: &Solution, args: &EntityDelete) -> u8 
                 entity.method
             );
             for (code, refusal) in entity.refusal_pairs() {
-                println!("     refused [{}]: {refusal}", code.as_str());
+                outln!("     refused [{}]: {refusal}", code.as_str());
             }
             for dependent in &entity.dependents {
-                println!(
+                outln!(
                     "     dependent: {}/{}",
-                    dependent.collection, dependent.name
+                    dependent.collection,
+                    dependent.name
                 );
             }
             for warning in &entity.warnings {
-                println!("     warning: {warning}");
+                outln!("     warning: {warning}");
             }
             if let Some(error) = &entity.error {
-                println!("     failed: {error}");
+                outln!("     failed: {error}");
             }
         }
-        println!("limit: {}", report.dependency_limit);
+        outln!("limit: {}", report.dependency_limit);
         if let Some(dir) = &report.backup {
-            println!("backup: the server's copies were saved to {dir}; `twaco entity restore` puts them back");
+            outln!("backup: the server's copies were saved to {dir}; `twaco entity restore` puts them back");
         }
         if !apply {
-            println!("dry run: nothing was deleted; pass --apply to delete");
+            outln!("dry run: nothing was deleted; pass --apply to delete");
         } else if report.ledger_changed {
-            println!(
+            outln!(
                 "rename ledger marked with {}",
                 date.expect("an applied delete outcome has a date")
             );
@@ -1070,7 +1072,7 @@ pub(crate) fn entity_restore_cmd(solution: &Solution, args: &EntityRestore) -> u
             Ok(outcome) => outcome,
             Err(error) => {
                 print_notices(&notices);
-                eprintln!("{} {error}", style::prefix());
+                errln!("{} {error}", style::prefix());
                 return FAILED;
             }
         };
@@ -1081,15 +1083,15 @@ pub(crate) fn entity_restore_cmd(solution: &Solution, args: &EntityRestore) -> u
                 let value = serde_json::json!({ "sets": sets.iter().map(|set| serde_json::json!({
                 "id": set.id, "created": set.manifest.created, "reason": set.manifest.reason, "entities": set.manifest.entities.len(),
             })).collect::<Vec<_>>() });
-                println!(
+                outln!(
                     "{}",
                     serde_json::to_string_pretty(&value).expect("sets serialise")
                 );
             } else if sets.is_empty() {
-                println!("no backup sets under {}", backup::DIR);
+                outln!("no backup sets under {}", backup::DIR);
             } else {
                 for set in &sets {
-                    println!(
+                    outln!(
                         "{}  {}  {} entit{}",
                         set.id,
                         set.manifest.reason,
@@ -1109,20 +1111,20 @@ pub(crate) fn entity_restore_cmd(solution: &Solution, args: &EntityRestore) -> u
     };
     if json {
         let value = serde_json::json!({ (if apply { "applied" } else { "plan" }): true, "set": set.id, "entities": report });
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&value).expect("restore report serialises")
         );
     } else {
-        println!("{} of {}:", if apply { "applied" } else { "plan" }, set.id);
+        outln!("{} of {}:", if apply { "applied" } else { "plan" }, set.id);
         for entry in &report {
-            println!("  {}/{}  {:?}", entry.collection, entry.name, entry.status);
+            outln!("  {}/{}  {:?}", entry.collection, entry.name, entry.status);
             if let Some(error) = &entry.error {
-                println!("     failed: {error}");
+                outln!("     failed: {error}");
             }
         }
         if !apply {
-            println!("dry run: nothing was imported; pass --apply to restore");
+            outln!("dry run: nothing was imported; pass --apply to restore");
         }
     }
     if report
@@ -1160,7 +1162,7 @@ pub(crate) fn entity_carry_cmd(solution: &Solution, args: &EntityCarry) -> u8 {
     let pairs = match entity::carry::pairs_from_names(&args.operands) {
         Ok(pairs) => pairs,
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -1182,7 +1184,7 @@ pub(crate) fn entity_carry_cmd(solution: &Solution, args: &EntityCarry) -> u8 {
             Ok(outcome) => outcome,
             Err(error) => {
                 print_notices(&notices);
-                eprintln!("{} {error}", style::prefix());
+                errln!("{} {error}", style::prefix());
                 return FAILED;
             }
         };
@@ -1195,33 +1197,36 @@ pub(crate) fn entity_carry_cmd(solution: &Solution, args: &EntityCarry) -> u8 {
         let key = if apply { "applied" } else { "plan" };
         let value =
             serde_json::json!({ (key): true, "ok": report.ok(), "entities": report.entities });
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&value).expect("carry report serialises")
         );
     } else {
-        println!("{}:", if apply { "applied" } else { "plan" });
+        outln!("{}:", if apply { "applied" } else { "plan" });
         for entity in &report.entities {
             let kinds = if entity.kinds.is_empty() {
                 String::new()
             } else {
                 format!("  [{}]", entity.kinds.join(", "))
             };
-            println!(
+            outln!(
                 "  {}/{} -> {}  {:?}{kinds}",
-                entity.collection, entity.old, entity.new, entity.status
+                entity.collection,
+                entity.old,
+                entity.new,
+                entity.status
             );
             if let Some(count) = entity.differences {
-                println!("     the platform reports {count} difference(s) between them");
+                outln!("     the platform reports {count} difference(s) between them");
             }
             if let Some(error) = &entity.error {
-                println!("     failed: {error}");
+                outln!("     failed: {error}");
             }
         }
         if !apply {
-            println!("dry run: nothing was written; pass --apply to carry");
+            outln!("dry run: nothing was written; pass --apply to carry");
         } else if report.ledger_changed {
-            println!(
+            outln!(
                 "rename ledger marked with {}",
                 date.expect("an applied carry has a date")
             );
@@ -1339,7 +1344,7 @@ pub(crate) fn permissions_cmd(
     let apply = push_args.is_some_and(|push| push.apply.apply);
     if push_args.is_some_and(|push| push.platform) {
         if args.selection.all || !args.selection.operands.is_empty() {
-            eprintln!(
+            errln!(
                 "{} --platform pushes the policy's platform entries; push entities separately",
                 style::prefix()
             );
@@ -1369,7 +1374,7 @@ pub(crate) fn permissions_cmd(
         Ok(outcome) => outcome,
         Err(error) => {
             print_notices(&notices);
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -1381,7 +1386,7 @@ pub(crate) fn permissions_cmd(
             "entities": report.entities,
             "recorded": outcome.recorded,
         });
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&value).expect("permissions report serialises")
         );
@@ -1401,7 +1406,7 @@ pub(crate) fn permissions_cmd(
                 counts.push(format!("{count} {}", status.label()));
             }
         }
-        println!(
+        outln!(
             "{} entit{}: {}",
             report.entities.len(),
             if report.entities.len() == 1 {
@@ -1415,36 +1420,36 @@ pub(crate) fn permissions_cmd(
             if entity.differences.is_empty() && entity.error.is_none() && entity.notes.is_empty() {
                 continue;
             }
-            println!(
+            outln!(
                 "{}/{}  {}",
                 entity.collection,
                 entity.name,
                 entity.status.label()
             );
             for difference in &entity.differences {
-                println!("  {difference}");
+                outln!("  {difference}");
             }
             for note in &entity.notes {
-                println!("  note: {note}");
+                outln!("  note: {note}");
             }
             if let Some(error) = &entity.error {
-                println!("  failed: {error}");
+                outln!("  failed: {error}");
             }
         }
         if let Some(recorded) = outcome.recorded {
-            println!(
+            outln!(
                 "baseline recorded for {recorded} pushed entit{} now matching the server",
                 if recorded == 1 { "y" } else { "ies" }
             );
         }
         let differs = report.count(twaco::core::permissions::Status::Differs);
         if !push && differs > 0 {
-            println!(
+            outln!(
                 "an import never removes a grant or changes the server's allow/deny; \
                  `twaco permissions push` reconciles target XML grants; deploy the named PermissionGroup for derived grants"
             );
         } else if push && !report.applied && differs > 0 {
-            println!("dry run: nothing was written; pass --apply to push");
+            outln!("dry run: nothing was written; pass --apply to push");
         }
     }
     if report.count(twaco::core::permissions::Status::Failed) > 0
@@ -1474,7 +1479,7 @@ pub(crate) fn permissions_audit_cmd(solution: &Solution, args: &PermissionsAudit
     ) {
         Ok(report) => report,
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -1490,7 +1495,7 @@ pub(crate) fn permissions_audit_cmd(solution: &Solution, args: &PermissionsAudit
                 }
             }
         }
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&value).expect("audit report serialises")
         );
@@ -1511,7 +1516,7 @@ pub(crate) fn permissions_audit_cmd(solution: &Solution, args: &PermissionsAudit
                 Some(helper) => format!("helper mode, {helper}"),
                 None => "plain mode".to_string(),
             };
-            println!(
+            outln!(
                 "{} ({mode}): {} entities, {}",
                 project.project,
                 project.entities,
@@ -1522,16 +1527,16 @@ pub(crate) fn permissions_audit_cmd(solution: &Solution, args: &PermissionsAudit
                 }
             );
             for finding in &project.findings {
-                println!("  {finding}");
+                outln!("  {finding}");
                 if detail {
                     for line in &finding.details {
-                        println!("      {line}");
+                        outln!("      {line}");
                     }
                 }
             }
         }
         if !report.without_policy.is_empty() {
-            println!(
+            outln!(
                 "without a permissions.toml: {}",
                 report.without_policy.join(", ")
             );
@@ -1542,7 +1547,7 @@ pub(crate) fn permissions_audit_cmd(solution: &Solution, args: &PermissionsAudit
                 .iter()
                 .any(|p| p.findings.iter().any(|f| !f.details.is_empty()))
         {
-            println!("--detail lists every grant behind a finding");
+            outln!("--detail lists every grant behind a finding");
         }
     }
     if report.count(Severity::Error) > 0 {
@@ -1574,7 +1579,7 @@ pub(crate) fn permissions_apply_cmd(solution: &Solution, args: &PermissionsApply
         Ok(outcome) => outcome,
         Err(error) => {
             print_notices(&notices);
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -1598,7 +1603,7 @@ pub(crate) fn permissions_apply_cmd(solution: &Solution, args: &PermissionsApply
             }
         }
         value["applied"] = serde_json::json!(outcome.applied);
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&value).expect("apply plan serialises")
         );
@@ -1618,12 +1623,12 @@ pub(crate) fn permissions_apply_cmd(solution: &Solution, args: &PermissionsApply
             .iter()
             .fold((0, 0), |(a, r), c| (a + c.added, r + c.removed));
         if project.changes.is_empty() {
-            println!(
+            outln!(
                 "{} ({mode}): the entity XML is as the policy says",
                 project.project
             );
         } else {
-            println!(
+            outln!(
                 "{} ({mode}): {} file{}, {added} grant{} added, {removed} removed",
                 project.project,
                 project.changes.len(),
@@ -1640,7 +1645,7 @@ pub(crate) fn permissions_apply_cmd(solution: &Solution, args: &PermissionsApply
                     "helper tables"
                 });
             }
-            println!(
+            outln!(
                 "  {}  {}  +{} -{}",
                 change.entity,
                 sets.join(", "),
@@ -1649,26 +1654,26 @@ pub(crate) fn permissions_apply_cmd(solution: &Solution, args: &PermissionsApply
             );
             if detail {
                 for line in &change.details {
-                    println!("      {line}");
+                    outln!("      {line}");
                 }
             }
         }
         if !project.remaining.is_empty() {
-            println!("  left for you (`permissions audit` explains):");
+            outln!("  left for you (`permissions audit` explains):");
             for finding in &project.remaining {
-                println!("    {finding}");
+                outln!("    {finding}");
             }
         }
     }
     let changed = plan.changes().count();
     if changed > 0 {
         if outcome.applied {
-            println!(
+            outln!(
                 "wrote {changed} file{}; deploy them, then `twaco permissions push` removes on the server what an import cannot",
                 if changed == 1 { "" } else { "s" }
             );
         } else {
-            println!("dry run: nothing was written; pass --apply to write");
+            outln!("dry run: nothing was written; pass --apply to write");
         }
     }
     if plan.remaining_errors() > 0 {
@@ -1695,12 +1700,12 @@ fn permissions_platform_cmd(solution: &Solution, args: &PermissionsDiff, apply: 
     ) {
         Ok(report) => report,
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
     if args.json.json {
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&report).expect("platform report serialises")
         );
@@ -1716,7 +1721,7 @@ fn permissions_platform_cmd(solution: &Solution, args: &PermissionsDiff, apply: 
         .filter(|state| report.count(*state) > 0)
         .map(|state| format!("{} {}", report.count(state), state.label()))
         .collect();
-        println!(
+        outln!(
             "{} platform grant(s) and membership(s): {}",
             report.items.len(),
             if counts.is_empty() {
@@ -1729,7 +1734,7 @@ fn permissions_platform_cmd(solution: &Solution, args: &PermissionsDiff, apply: 
             if item.state == State::Present {
                 continue;
             }
-            print!(
+            out!(
                 "  {:<8} {} {}: {}",
                 item.state.label(),
                 item.entity,
@@ -1737,12 +1742,12 @@ fn permissions_platform_cmd(solution: &Solution, args: &PermissionsDiff, apply: 
                 item.group
             );
             match &item.error {
-                Some(error) => println!(" ({error})"),
-                None => println!(),
+                Some(error) => outln!(" ({error})"),
+                None => outln!(),
             }
         }
         if !report.applied && report.count(State::Missing) > 0 {
-            println!("dry run: nothing was written; pass --apply to add what is missing (nothing is ever removed)");
+            outln!("dry run: nothing was written; pass --apply to add what is missing (nothing is ever removed)");
         }
     }
     if report.count(State::Failed) > 0 {
@@ -1770,7 +1775,7 @@ pub(crate) fn permissions_init_cmd(solution: &Solution, args: &PermissionsInit) 
         Ok(outcome) => outcome,
         Err(error) => {
             print_notices(&notices);
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -1789,7 +1794,7 @@ pub(crate) fn permissions_init_cmd(solution: &Solution, args: &PermissionsInit) 
                 })
             })
             .collect();
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&serde_json::json!({
                 "written": outcome.written,
@@ -1801,20 +1806,20 @@ pub(crate) fn permissions_init_cmd(solution: &Solution, args: &PermissionsInit) 
     }
     for draft in &outcome.drafts {
         if outcome.written {
-            println!("wrote {} (from {})", draft.path.display(), draft.source);
+            outln!("wrote {} (from {})", draft.path.display(), draft.source);
         } else {
-            println!("# {} would be:\n{}", draft.path.display(), draft.text);
+            outln!("# {} would be:\n{}", draft.path.display(), draft.text);
         }
         for note in &draft.notes {
-            println!("  note: {note}");
+            outln!("  note: {note}");
         }
     }
     if outcome.written {
-        println!(
+        outln!(
             "`twaco permissions audit` checks it; `permissions apply` changes nothing but what the notes name"
         );
     } else if !outcome.drafts.is_empty() {
-        println!("dry run: nothing was written; pass --apply to write the drafts");
+        outln!("dry run: nothing was written; pass --apply to write the drafts");
     }
     OK
 }

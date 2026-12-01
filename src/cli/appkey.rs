@@ -53,11 +53,11 @@ const DEFAULT_EXPIRES: &str = "30d";
 
 pub(crate) fn appkey_cmd(solution: &Solution, args: &AppKey) -> u8 {
     let Some(verb) = args.action else {
-        eprintln!("{} appkey takes: create | show | delete", style::prefix());
+        errln!("{} appkey takes: create | show | delete", style::prefix());
         return FAILED;
     };
     let [name] = args.operands.as_slice() else {
-        eprintln!("{} appkey needs one key name", style::prefix());
+        errln!("{} appkey needs one key name", style::prefix());
         return FAILED;
     };
     let only_create = [
@@ -69,7 +69,7 @@ pub(crate) fn appkey_cmd(solution: &Solution, args: &AppKey) -> u8 {
     ];
     if verb != AppKeyVerb::Create {
         if let Some((flag, _)) = only_create.iter().find(|(_, given)| *given) {
-            eprintln!("{} {flag} is only for appkey create", style::prefix());
+            errln!("{} {flag} is only for appkey create", style::prefix());
             return FAILED;
         }
     }
@@ -77,7 +77,7 @@ pub(crate) fn appkey_cmd(solution: &Solution, args: &AppKey) -> u8 {
         AppKeyVerb::Delete => return delete(solution, args, name),
         AppKeyVerb::Show => {
             if args.apply.apply {
-                eprintln!(
+                errln!(
                     "{} appkey show changes nothing on the server; leave out --apply",
                     style::prefix()
                 );
@@ -92,7 +92,7 @@ pub(crate) fn appkey_cmd(solution: &Solution, args: &AppKey) -> u8 {
             ) {
                 Ok(when) => when,
                 Err(error) => {
-                    eprintln!("{} {error}", style::prefix());
+                    errln!("{} {error}", style::prefix());
                     return FAILED;
                 }
             };
@@ -134,10 +134,10 @@ pub(crate) fn appkey_cmd(solution: &Solution, args: &AppKey) -> u8 {
             OK
         }
         Err(error) => {
-            eprintln!("{} appkey: {error}", style::prefix());
+            errln!("{} appkey: {error}", style::prefix());
             if let AppKeyCommandError::Save { .. } = error {
                 // The key exists; say so plainly so nobody creates a second one.
-                eprintln!(
+                errln!(
                     "{} the key was not printed; `appkey show` reads it",
                     style::prefix()
                 );
@@ -151,7 +151,7 @@ fn print(outcome: &AppKeyOutcome, args: &AppKey) {
     match outcome {
         AppKeyOutcome::Planned { key, .. } => {
             if args.json.json {
-                println!(
+                outln!(
                     "{}",
                     serde_json::json!({
                         "applied": false,
@@ -165,24 +165,26 @@ fn print(outcome: &AppKeyOutcome, args: &AppKey) {
                 );
                 return;
             }
-            println!(
+            outln!(
                 "would create application key {} for user {}, expiring {}",
-                key.name, key.user, key.expires
+                key.name,
+                key.user,
+                key.expires
             );
             if let Some(project) = &key.project {
-                println!("  project {project}");
+                outln!("  project {project}");
             }
             if !key.whitelist.is_empty() {
-                println!("  only from {}", key.whitelist.join(", "));
+                outln!("  only from {}", key.whitelist.join(", "));
             }
             match &args.save {
                 Some(profile) => {
-                    println!("  the key would be saved as app_key of profile {profile}")
+                    outln!("  the key would be saved as app_key of profile {profile}")
                 }
-                None if args.show => println!("  the key would be printed"),
-                None => println!("  the key would not be printed: `appkey show` reads it later"),
+                None if args.show => outln!("  the key would be printed"),
+                None => outln!("  the key would not be printed: `appkey show` reads it later"),
             }
-            println!("dry run: nothing was sent; pass --apply");
+            outln!("dry run: nothing was sent; pass --apply");
         }
         AppKeyOutcome::Done {
             created,
@@ -201,15 +203,15 @@ fn print(outcome: &AppKeyOutcome, args: &AppKey) {
                 if args.show {
                     json["key"] = key.reveal().into();
                 }
-                println!("{json}");
+                outln!("{json}");
                 return;
             }
             let verb = if *created { "created" } else { "found" };
             let summary = |line: String| {
                 if args.show {
-                    eprintln!("{line}");
+                    errln!("{line}");
                 } else {
-                    println!("{line}");
+                    outln!("{line}");
                 }
             };
             summary(format!(
@@ -221,9 +223,9 @@ fn print(outcome: &AppKeyOutcome, args: &AppKey) {
                 summary(format!("  saved as app_key in {}", path.display()));
             }
             if args.show {
-                println!("{}", key.reveal());
+                outln!("{}", key.reveal());
             } else if saved.is_none() {
-                println!("  not printed: pass --show to see it, or --save <profile> to keep it");
+                outln!("  not printed: pass --show to see it, or --save <profile> to keep it");
             }
         }
     }
@@ -233,7 +235,7 @@ fn print(outcome: &AppKeyOutcome, args: &AppKey) {
 /// backup as deleting any entity.
 fn delete(solution: &Solution, args: &AppKey, name: &str) -> u8 {
     if args.save.is_some() || args.show {
-        eprintln!(
+        errln!(
             "{} --save and --show are for create and show",
             style::prefix()
         );

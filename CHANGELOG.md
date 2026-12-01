@@ -6,6 +6,15 @@ All notable changes to twaco are recorded here. The format follows
 
 ## [Unreleased]
 
+- A failed CLI `--json` command prints one JSON value on stdout: its own result, or
+  `{"ok": false, "exit": N, "error": "..."}`. This covers usage errors and a missing solution.
+- MCP push and deploy refusal advice names MCP tools and arguments, not CLI commands and flags.
+- MCP read-only `status` refuses an unreadable entity file, as the CLI does, instead of
+  returning a partial result.
+- CLI `adopt --json` uses the MCP report shape. `changed` and `new` are arrays of objects, and
+  the report gains `reverts`, `unmatched_services` and `services[].compared_with`. `--detail`
+  adds `differences`. MCP `adopt_apply` returns the full report beside the apply result.
+
 ## [0.1.83] - 2026-12-01
 
 - Mashup parameter add refuses a name that matches a root or container property of its widget

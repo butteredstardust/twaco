@@ -1,3 +1,6 @@
+// Tests report corpus statistics on stdout; only the command line tracks stdout.
+#![allow(clippy::disallowed_macros)]
+
 use super::{compile::compile, schema};
 use crate::core::{
     config::Solution,

@@ -22,18 +22,18 @@ pub(crate) struct Diff {
 
 pub(crate) fn diff_cmd(solution: &Solution, args: &Diff) -> u8 {
     let Some(against) = args.against.as_deref() else {
-        eprintln!("twaco: contract diff needs --against <git rev>; try --against origin/main");
+        errln!("twaco: contract diff needs --against <git rev>; try --against origin/main");
         return FAILED;
     };
     match contract::diff(solution, against, args.project.project.as_deref()) {
         Ok(report) => {
             if args.json.json {
-                println!(
+                outln!(
                     "{}",
                     serde_json::to_string_pretty(&report).expect("contract report serialises")
                 );
             } else {
-                print!("{}", contract::render(&report, args.detail.detail));
+                out!("{}", contract::render(&report, args.detail.detail));
             }
             if report.breaking.is_empty() {
                 OK
@@ -42,7 +42,7 @@ pub(crate) fn diff_cmd(solution: &Solution, args: &Diff) -> u8 {
             }
         }
         Err(error) => {
-            eprintln!("twaco: contract diff: {error}");
+            errln!("twaco: contract diff: {error}");
             FAILED
         }
     }
