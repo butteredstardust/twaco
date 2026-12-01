@@ -190,7 +190,7 @@ flowchart TD
     gates["Run the gates<br/>(unless --skip-checks)"] --> bundle["Build one bundle per project<br/>in depends_on order"]
     bundle --> loc["Plan localization tables<br/>(whole solution only)"]
     loc --> backup["Back up entities that --force<br/>would overwrite"]
-    backup --> parse["Check every script<br/>with the server parser"]
+    backup --> parse["Check every script<br/>with the server parser<br/>(unless --skip-checks)"]
     parse -- "a script fails" --> stopP["Refused: entity,<br/>service, line"]
     parse --> conflict["Compare each entity<br/>with the baseline"]
     conflict -- "conflict, no --force" --> stopC["Refused as a conflict"]

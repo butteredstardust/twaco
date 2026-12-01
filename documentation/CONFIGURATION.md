@@ -16,7 +16,30 @@ beyond what it writes.
 
 - [Server profiles](#server-profiles): how to reach a server.
 - [`requirements.toml`](#requirementstoml): the dependency contract.
-- [`twaco.toml`](#twacotoml): the solution file, one subsection per table.
+- [`twaco.toml`](#twacotoml): the solution file. Its tables:
+  - [`[solution]`](#solution)
+  - [`[[extension]]`](#extension)
+  - [`[[project]]`](#project)
+  - [`[[server_owned]]`](#server_owned)
+  - [Per-profile overrides](#per-profile-overrides)
+  - [`[bundle]`](#bundle)
+  - [`[format]`](#format)
+  - [`[lint]`](#lint)
+  - [`[gates]`](#gates)
+  - [`[validate]`](#validate)
+  - [`[unused]`](#unused)
+  - [`[call]`](#call)
+  - [`[adopt]`](#adopt)
+  - [Globs](#globs)
+  - [`[types]`](#types)
+  - [`[help]`](#help)
+  - [`[repositories]`](#repositories)
+  - [`[localization]`](#localization)
+  - [`[project.localization]`](#projectlocalization)
+  - [`[package]`](#package)
+  - [`[knowledge]`](#knowledge)
+  - [`[test]` and `[[test.user]]`: test users](#test-and-testuser-test-users)
+  - [`[[check]]`: your own gates](#check-your-own-gates)
 - [`permissions.toml`](#permissionstoml-who-may-use-a-project): the permission policy.
 - [Diagnostic logs](#diagnostic-logs), [Progress](#progress) and [Colour](#colour).
 
@@ -35,7 +58,7 @@ app_key = "..."                           # optional; alone, it replaces usernam
 database_password = "..."                 # any other key, for ${profile:key} placeholders
 allow_test_users = true                   # a test server: users seed and twaco test may act on it
 test_password = "..."                     # the password of every [[test.user]]
-sdk = "C:/ThingWorx/Extension-SDK"          # optional: Extension SDK Javadoc for `twaco javadoc`
+sdk = "C:/ThingWorx/Extension-SDK" # optional: Extension SDK Javadoc for `twaco javadoc`
 ```
 
 Commands use the profile `default` unless given `--profile <name>`, or `profile` over MCP.
@@ -638,8 +661,9 @@ Mashups, things a deploy runs (`[project.deploy]`) and anything that runs on eve
 
 ### `[call]`
 
-`twaco call` and MCP `call` (without `dry_run`) run a service that reads and plan any other; the
-CLI's `--apply` (MCP `dry_run: false`) calls it anyway. A read is, in this order: listed here; for
+`twaco call` runs a service that reads and plans any other. MCP `call` runs a service that reads
+only when `dry_run` is omitted; an explicit `dry_run: true` always plans. The CLI's `--apply` (MCP
+`dry_run: false`) calls a service anyway. A read is, in this order: listed here; for
 `Resources/*`, on the built-in list (the name never counts there); a platform category READ or
 QUERY in the platform cache; on the built-in list; or named Get, Query, Is, Has, Search or Find
 when nothing else is known. twaco knows
@@ -713,12 +737,13 @@ The compiler receives no credentials. It has a 600-second timeout, and each outp
 
 ### `[package]`
 
+Extension metadata for `twaco package extension`. Each project's `artifactId` is its name in lower case.
+
 | Key | Meaning |
 | --- | --- |
-| `package.*` | Extension metadata for `twaco package extension`. Each project's `artifactId` is its name in lower case. |
 | `package.version` | Default `1.0.0`. |
 | `package.group` | Default the solution's name. |
-| `package.vendor` | The vendor name. |
+| `package.vendor` | The vendor name. Default: empty. |
 | `package.minimum_thingworx` | Default `9.0.0`. |
 | `package.build_timeout_seconds` | Default `1800`. An extension build that runs longer is killed with its child processes. |
 

@@ -44,7 +44,8 @@ WARNING: A command that changes a server shows a plan and writes nothing until y
 
 - On the command line, add `--apply` to apply the plan.
 - Over MCP, pass `dry_run: false`. Every MCP tool that changes a server defaults to `dry_run: true`.
-- `call` applies at once only when it can show that the service reads. `call` plans any other service.
+- `call` applies at once only when it can show that the service reads. Over MCP, an explicit
+  `dry_run: true` always plans. `call` plans any other service.
 - `db query` always runs, and only reads.
 
 Commands that change the repository also plan first. Read the plan, then repeat the command with

@@ -82,8 +82,8 @@ claude mcp add twaco -- twaco mcp --tools core,mashup
 
 - **Dry runs by default.** Every tool that changes a server takes `dry_run`, which defaults to
   `true`: the result is the plan. The agent passes `dry_run: false` to act. `call` runs at once
-  only when the service reads (see [Server tools](SERVER_TOOLS.md)); it plans every other
-  service. `db_query` has no `dry_run`: it runs read-only SQL through a temporary Thing it
+  only when the service reads and `dry_run` is omitted (see [Server tools](SERVER_TOOLS.md)); an
+  explicit `dry_run: true` always plans, and every other service plans. `db_query` has no `dry_run`: it runs read-only SQL through a temporary Thing it
   deletes again, and `db_clean` removes one a crash left behind.
 - **Summaries first.** A result is a compact summary: counts, the first few items, what to ask
   for next. `detail: true` returns everything. A check over a large solution costs a few
@@ -276,8 +276,9 @@ Every command has a tool except these two, each for a reason:
 These differ on purpose:
 
 - **`call` plans a write by default**, over MCP and on the command line alike. A service that
-  reads runs at once in both. The command line plans until `--apply`; MCP plans until
-  `dry_run: false`.
+  reads runs at once on the command line. Over MCP it runs at once only when `dry_run` is omitted;
+  an explicit `dry_run: true` plans it. The command line plans a write until `--apply`; MCP plans
+  it until `dry_run: false`.
 - **`adopt` is two tools.** `adopt_report` compares and writes nothing; `adopt_apply` writes
   without a dry run, as one transaction. `reverts` in the report is what `--fail-on-revert` fails
   on.

@@ -55,6 +55,7 @@ touches them.
 
 `staging`, `applying` and `committed` are the three states a journal records. `cleaned`, `rolledForward`,
 `rolledBack` and `refused` are outcomes of recovery. They are not recorded in the journal. Recovery
+reaches `cleaned` by two more paths: a `committed` journal left behind, and a `staging` journal whose paths fail the path check. Recovery
 reads the files, so a `staging` journal whose files already hold their after state is treated as
 `applying`.
 
@@ -64,10 +65,11 @@ stateDiagram-v2
     staging --> applying: destinations replaced<br/>one at a time
     applying --> committed: all steps done
     committed --> [*]: stages, backups and<br/>journal removed
+    committed --> cleaned: recovery, journal<br/>left behind
     staging --> cleaned: recovery, every file<br/>in its before state
     applying --> cleaned: recovery, every file<br/>in its before state
     applying --> rolledForward: recovery, staged bytes<br/>match and are intact
-    applying --> rolledBack: recovery, backups intact
+    applying --> rolledBack: recovery, no roll-forward<br/>and backups intact
     applying --> refused: a file holds neither state
     cleaned --> [*]
     rolledForward --> [*]

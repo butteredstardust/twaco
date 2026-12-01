@@ -70,7 +70,8 @@ refuses a push that is behind `origin/main`; enable it once per clone with
 3. Add its `USAGE` row and help text in `src/cli/spec.rs`. `decorate()` applies the shared grammar policy.
 4. Add the MCP tool and update the `tools/list` test.
 5. Take the workspace lock if the command writes (`commands::lock_workspace`).
-6. Document the command. When the usage text changes, regenerate `documentation/COMMANDS.md`
+6. Classify the command in `documentation/MUTATION_CLASSES.md`. A coverage test fails without it.
+7. Document the command. When the usage text changes, regenerate `documentation/COMMANDS.md`
    with `TWACO_BLESS=1 cargo test --bin twaco commands_md`.
 
 For detail, read "Adding a command" in [documentation/ARCHITECTURE.md](documentation/ARCHITECTURE.md#adding-a-command).

@@ -50,7 +50,7 @@ sequenceDiagram
     E->>E: load the profile
     alt plan
         E->>S: read only
-        E-->>A: Outcome (plan)
+        E-->>A: Outcome (plan), or Error if the plan is refused<br/>or a read fails
     else apply
         E->>E: take the workspace lock (if it writes files)
         E->>S: back up if risky, then write
