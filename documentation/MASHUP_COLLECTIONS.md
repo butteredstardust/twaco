@@ -1,11 +1,19 @@
 # Collections: the serialized contract
 
-A developer note for authoring `ptcscollection` widgets: what Composer stores and what Runtime
-reads. It comes from 32 collections in 30 mashups of a published design kit, read on ThingWorx
-10.2, and a collection built with twaco and checked in Runtime. No kit content is in the repository;
-the test fixtures are synthetic.
+For a developer who authors `ptcscollection` widgets. Read this page to learn what Composer stores, what Runtime reads, how cells are laid out and how to add a collection with `mashup collection add`.
 
-For the commands, see [Mashups](MASHUPS.md). For the `collection` recipe, see [Mashup recipes](MASHUP_RECIPES.md).
+The facts come from 32 collections in 30 mashups of a published design kit, read on ThingWorx 10.2, and from a collection built with twaco and checked in Runtime. No kit content is in the repository. The test fixtures are synthetic.
+
+On this page:
+
+- [What a collection stores](#what-a-collection-stores)
+- [Events and outgoing values](#events-and-outgoing-values)
+- [What Composer tolerates](#what-composer-tolerates)
+- [A working example](#a-working-example)
+- [How cells are laid out (10.2)](#how-cells-are-laid-out-102)
+- [Command](#command)
+
+For the other mashup commands, see [Mashups](MASHUPS.md#add-a-collection). For recipes such as `empty-state` and `picker`, see [Mashup recipes](MASHUP_RECIPES.md). No `collection` recipe exists; use `mashup collection add`.
 
 ## What a collection stores
 
@@ -88,7 +96,7 @@ Read from the 10.2 collection widget's source and checked against the kit's rend
   sit under the first columns instead of being centred.
 - `RowHorizontalAlignment=stretch` gives each cell `flex: 1 0 auto`: `CellWidth` becomes a
   minimum and the cells grow to fill each row (with `LeftAlignLastRow`, the last row's cells keep
-  the columns' width). This fills the width at any window size, but it was not checked in Runtime.
+  the columns' width). This fills the width at any window size. Runtime has not verified it.
 
 The kit's card collection (six KPI dial cards) sets, beside the catalogue defaults it keeps
 (`Layout` flex, `RowHorizontalAlignment` space-evenly, `ColumnGap` and `RowGap` 40, `TopPadding`,
@@ -120,7 +128,7 @@ dimensions, then binds the whole result to its `Data` in one edit.
   for an exact size, and the two cannot be combined.
 - `--preset cards` writes the kit's card collection described above, frame included. Without
   `--height`, cells are the kit card's 270 px tall at any width: a narrower card still needs the
-  height of its content, and a 192 px cell under a title and a filling dial scrolled.
+  height of its content, and a 192 px cell under a title and a filling dial scrolls.
 - `--menu <StateDefinition>` sets `CellMenu`, refusing a StateDefinition the solution lacks; the
   result lists the `CellMenu:<item>` events its states fire. The call must already exist in
 the parent. It refuses a cell mashup not in the solution, an output-only or missing cell parameter,

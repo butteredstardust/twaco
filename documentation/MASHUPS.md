@@ -1,8 +1,32 @@
 # Mashups
 
-Explains how to create mashups, add widgets, bind data and events, and inspect the result.
+For a developer who builds ThingWorx mashups in a twaco repository. Use this page to create a mashup, add widgets, bind data and events, validate the result and compare it with another mashup.
 
-## Creating mashups
+On this page:
+
+- [Create a mashup](#create-a-mashup)
+- [Copy an existing mashup](#copy-an-existing-mashup)
+- [Add a contained mashup and manage parameters](#add-a-contained-mashup-and-manage-parameters)
+- [Add widgets](#add-widgets)
+- [Migrate legacy widgets](#migrate-legacy-widgets)
+- [Set properties](#set-properties)
+- [Add a collection](#add-a-collection)
+- [Format state values](#format-state-values)
+- [Add data sources](#add-data-sources)
+- [Bind data](#bind-data)
+- [Wire events](#wire-events)
+- [Remove wiring and widgets](#remove-wiring-and-widgets)
+- [Handle events from a contained mashup](#handle-events-from-a-contained-mashup)
+- [Add function widgets](#add-function-widgets)
+- [Validate a mashup](#validate-a-mashup)
+- [Find widgets](#find-widgets)
+- [Read a mashup's wiring](#read-a-mashups-wiring)
+- [Find out why a widget is laid out as it is](#find-out-why-a-widget-is-laid-out-as-it-is)
+- [Compare mashups](#compare-mashups)
+
+WARNING: Mashup commands plan by default. They write only with `--apply`. See [Mashup recipes](MASHUP_RECIPES.md) for one-edit wiring and [Page specs](PAGE_SPECS.md) for layouts written as YAML.
+
+## Create a mashup
 
 Start new mashups with the [page-spec wireframe tool](PAGE_SPECS.md): YAML layout,
 service bindings and token presets compiled by `mashup build`. Derive a spec with
@@ -22,13 +46,13 @@ The default is 1x1; supported sizes (columns x rows) are 1x1, 2x1, 4x1, 1x2, 2x2
 Composer makes it). Gadgets accept theme, visibility and parameters;
 template, master, copy, menus, tabs and replacements are refused. Gadgets belong under
 `Mashups` with a `<Mashups>` wrapper. Check/status diagnose legacy `MashupGadgets`
-folders or wrappers; move them explicitly. Dependency extraction remains available.
+folders or wrappers; move them explicitly. Dependency extraction is available.
 Authoring requires exact mashup names; missing short names receive suggestions only.
 
 `mashup new` writes a ThingWorx 10.2 responsive mashup the way Composer makes one: the entity file
 under the project's `Mashups` folder, and its `content.json` and `custom.css` sidecars, written by the
 same sync as every other mashup, so a new mashup is already in sync. `--template` selects a named
-layout (and `--layout` remains a compatibility alias); `twaco mashup templates` lists the names,
+layout (and `--layout` is a compatibility alias); `twaco mashup templates` lists the names,
 aliases and slots. Slots are responsive container names usable with `mashup add --in <slot>`.
 With `--primary-menu` or `--menu-entity`, the template's menu bar shows icons from the menu
 items' `imageURL` (e.g. `cds:icon_*`) and fits its labels when expanded.
@@ -56,8 +80,8 @@ items' `imageURL` (e.g. `cds:icon_*`) and fits its labels when expanded.
 Inside it, `filters` is a centered 240px controls column with left-aligned labels. It grows
 above `filter-footer`, a bottom action slot with a top 1px divider and a 24px gutter.
 Add Apply and Reset there; these labels default to primary and tertiary buttons respectively,
-with 110px widths and no margins. Explicit `--prop` values win. Older `--in filters --bottom`
-footers remain supported. The filter column has the kit's native collapse tab;
+with 110px widths and no margins. Explicit `--prop` values win. `--in filters --bottom`
+footers are supported. The filter column has the kit's native collapse tab;
 `recipe collapsible --add-toggle` reuses it. Date pickers in `filters` or columns capped at
 300px default to `DateOnly=true` and `FormatToken=DD-MM-YY`; explicit properties win.
 
@@ -71,11 +95,27 @@ in the root's StyleProperties, so `mashup set <mashup> <slot> --style background
 `dashboard` keeps the kits' 24px page margin around everything; `blank` has none, since it also serves
 contained mashups and collection cells.
 
+For two-column dialogs, use `mashup new Acme.Form_MU --template form-2col`.
+The plan names both column widget ids. Add controls with `--in left` or `--in right` (or those ids).
+Controls stack using the existing compact form placement rules.
+Use `--in fields` for the full-width textarea, then add its divider with `--below <textarea-id>` as in form-dialog.
+The two columns follow that area. `title` and `actions` keep the existing fixed dialog rows.
+
 `--template tabs` takes `--tab "Label=Mashup"` once per tab (up to 16; a label may be a `[[token]]`, and a
 bare `Label` leaves that tab empty). The host supplies a 24px page gutter. Use
 `--template tab-content` for its children: a 48px toolbar and growing body, without a
 second gutter or title row. Existing full-page children keep their own layout and receive
-a warning; rebuild those as tab-content or remove their title/gutter explicitly. Each tab gets the container Composer gives it, holding the mashup in a
+a warning; rebuild those as tab-content or remove their title/gutter explicitly.
+
+`mashup new Acme.App.Details_MU --template tabs --tab History=Acme.App.History_MU`
+and `mashup add-contained ... --in <tab-container>` use the kit's responsive contained
+mashup in a growing row, with no child-derived minimum height on the tab. They keep the
+inner mashup's responsive layout intact.
+
+WARNING: A contained page template produces a warning. Check its own filling and scrolling at runtime.
+Prefer a responsive content layout. The kit's History is itself responsive and scrolls, so scrolling alone is not grounds to rewrite it.
+
+Each tab gets the container Composer gives it, holding the mashup in a
 contained mashup with its parameters cached, so `mashup bind` can reach them; without `--tab` the tab set
 has Composer's two empty tabs. A tabs page cannot be a master.
 
@@ -91,7 +131,7 @@ StyleTheme in the solution; twaco never creates one. Nothing is granted visibili
 `--project` may be left out when the solution has one project. A name that is already a mashup, or
 files already in the way, are refused.
 
-## Starting from an existing mashup
+## Copy an existing mashup
 
 Keep design kits in the solution: copy a reference page, retarget its calls, then set the dynamic
 manager when it has one.
@@ -112,7 +152,7 @@ The text plan for a copy is a short summary: the new mashup and its source, coun
 data calls, bindings, events and parameters, and the files it would write. `--json` keeps the
 complete copy plan.
 
-## Contained mashups and parameters
+## Add a contained mashup and manage parameters
 
 A contained mashup receives only the parameters its container declares. Add one from a mashup in
 the repository with `twaco mashup add-contained Acme.App.Board_MU Acme.App.Card_MU --set id=7
@@ -135,7 +175,7 @@ refuse removals that still have bindings unless `--force` removes those bindings
 may declare scalar parameters with repeatable `--param name:TYPE[:IN|OUT|BOTH]`; INFOTABLE
 parameters need a DataShape and are added with `mashup param add --data-shape`.
 
-## Adding widgets
+## Add widgets
 
 Widget searches match all query words in any order and treat alias hyphens as spaces:
 `twaco widgets --search "date picker"` and `--search "picker date"` both find `ptcsdatepicker`.
@@ -154,9 +194,14 @@ MCP exposes the same refresh through `widgets` with `platform: true` and optiona
 or `webapp: "path/to/Thingworx"`. Refresh takes no `widget` or `search`, writes the local cache
 under the workspace lock, and uses the CLI's read-only server operations.
 
+Adding above or below a widget in a fixed-height title row creates a sibling row outside
+that fixed row. The plan says which row was promoted. Adding below a panel in a template body row
+also starts a new row, so chaining `--right-of`, `--below`, `--right-of` makes a 2 by 2 card
+layout. `--in-column` keeps the explicit within-column placement.
+
 For placement and row sizing, see [Mashup layout](MASHUP_LAYOUT.md).
 
-## Migrating legacy widgets
+## Migrate legacy widgets
 
 Run `twaco mashup migrate Acme.Orders_MU --json` to plan replacements. Repeat with `--apply` to
 write the entity and managed content sidecar in one transaction. Widget IDs and authored layout
@@ -184,7 +229,7 @@ new content validation errors; existing findings still need review.
 After `mashup add`, the result suggests `twaco mashup describe <mashup>` to inspect the
 layout (after `--apply` for a plan). JSON and MCP return this in `next_steps`.
 
-## Setting properties
+## Set properties
 
 The catalogue also has the older Composer `shape`: a rectangle, rounded rectangle, circle or
 ellipse (`ShapeType`) for status dots, badges and backgrounds. Its `Data` takes any scalar and its
@@ -275,7 +320,12 @@ widget also gets `UseTheme`, as Composer gives it. The cache holds what the serv
 profile last given to `types --platform` had installed; run it again against the server the
 mashup is for.
 
-## Collections
+When `mashup add` or `mashup set` assigns `PrimaryNavMenu`, twaco counts that repository Menu's
+items and raises `PrimaryNavMaxItems` if needed (catalogue default: 5). A larger explicit
+limit stays intact. `menu item add` warns with the affected mashup and a fix command if its
+menubar limit is too small. It edits only the Menu.
+
+## Add a collection
 
 Use a collection to render a cell mashup for every row of an existing service result. The cell
 mashup declares the parameters it receives. The source call must already be in the parent mashup.
@@ -316,7 +366,7 @@ twaco mashup set Acme.App.Orders_MU ptcscollection-8 --prop CellMenu=Acme.App.Ca
 twaco mashup on Acme.App.Orders_MU --event ui:ptcscollection-8.CellMenu:Edit --invoke data:Acme.App.Orders.Manager.Edit --apply
 ```
 
-## State formatting
+## Format state values
 
 Copy a repository StateDefinition into a widget's STATEFORMATTING property or an existing grid
 column. This writes Composer's inline snapshot, including its styles and catch-all state.
@@ -332,7 +382,7 @@ The judged field defaults to the column field or the KPI dial's `Value`; other w
 snapshot writes nothing. `mashup validate` reports unknown definitions as errors and changed
 snapshots as advisories. Refresh a snapshot by running `state-format set` again.
 
-## Data sources
+## Add data sources
 
 ```sh
 twaco mashup source add Acme.App.Orders_MU Acme.App.Orders.Manager GetOrders --on-load --apply
@@ -366,7 +416,7 @@ or a consumed result field (numeric result types are interchangeable). When a re
 number or date chart axis on a STRING field, the plan gives the `mashup set` command that changes
 it to a label axis.
 
-## Binding
+## Bind data
 
 ```sh
 twaco mashup bind Acme.App.Orders_MU --from data:Acme.App.Orders.Manager.GetOrders --to ui:ptcsgrid-3.Data --apply
@@ -395,7 +445,7 @@ address. For a record form fed by a one-row service such as `GetRecord(id)`, bin
 the first row of the result through ThingWorx All Data. `[SelectedRows]` is for rows a user
 selects in a grid.
 
-## Events
+## Wire events
 
 Page specs express a refresh chain as `{on: save.done, invoke: rows}` and a failure notification
 as `{on: save.error, show: failed}`. Here `save` and `rows` are data declarations and `failed`
@@ -434,12 +484,12 @@ Use `data:<Entity>.<Service>[as <alias>].Data_Error` to react to a service failu
 Composer's service event list omits it. `ServiceInvokeFailed` and `ServiceInvokeError` are not
 the emitted names. `ServiceInvokeCompleted` fires on success; `AllDataChanged` also fires after
 a failure clears the result, so use completion when chaining a save to a close or reload.
-This event support was checked against local platform source and isolated runtime callbacks,
-without a live server test. Composer's binding validator can remove this unlisted event on a
-service returning NOTHING when saving the mashup; review the exported wiring after Composer
-edits and recheck it when upgrading ThingWorx.
+Twaco derives this event support from local platform source and isolated runtime callbacks.
+No live server test confirms it. Composer's binding validator can remove this unlisted event on a
+service returning NOTHING when you save the mashup. Review the exported wiring after Composer
+edits. Recheck it when you upgrade ThingWorx.
 
-## Removing mashup wiring and widgets
+## Remove wiring and widgets
 
 ```sh
 twaco mashup unbind Acme.App.Orders_MU --from ui:ptcstextfield-4.Text --to data:Acme.App.Orders.Manager.SaveOrder.note --apply
@@ -456,7 +506,7 @@ removes only the proven bindings and events; it still refuses unknown references
 calls made orphaned for you to review rather than deleting a call it cannot prove is unused. All
 three commands plan until `--apply` and change the entity and managed `content.json` together.
 
-## Events from a contained mashup
+## Handle events from a contained mashup
 
 ```sh
 twaco mashup event add Acme.App.OrderCard_MU saved --when ui:ptcsbutton-6.Clicked --apply
@@ -470,7 +520,7 @@ ui:<container>.<name>`, which feeds the container's parameter into an events rou
 second handler) whose `Changed` runs the handler. Any BOTH or OUT parameter of the mashup can be
 reacted to the same way; an IN parameter cannot.
 
-## Function widgets
+## Add function widgets
 
 ```sh
 twaco mashup add Acme.App.Orders_MU expression --input note:STRING --input minimum:NUMBER=1 --prop "Expression=Output = note === '';" --prop OutputBaseType=BOOLEAN --apply
@@ -489,7 +539,7 @@ router's inputs are `Input1` to `Input<NumberOfInputs>`, of its `DataType`. A na
 bindable properties include the parameters of the mashup it opens. The legacy `expression` and
 `validator` stay readable in existing mashups; adding either adds `expression2` or `validator2`.
 
-## Validating mashups
+## Validate a mashup
 
 ```sh
 twaco mashup validate Acme.App.Orders_MU
@@ -510,7 +560,7 @@ What it cannot judge, extension and legacy widgets, properties and events a widg
 configured action, it leaves alone. It exits 1 only when it finds an error; advisory-only output
 exits 0.
 
-## Finding widgets
+## Find widgets
 
 ```sh
 twaco widgets --search chart
@@ -527,7 +577,7 @@ A word for a widget Composer has but the catalogue lacks (`gauge`, `webframe`) f
 says so with the closest native widget: the KPI dial `ptcskpidial` for a gauge, a Link or a popup
 for a Web Frame. `mashup add` names it in its refusal too.
 
-## Reading a mashup's wiring
+## Read a mashup's wiring
 
 ```sh
 twaco mashup describe Acme.App.Orders_MU
@@ -545,7 +595,7 @@ selected rows `data:<Entity>.<Service>[SelectedRows].<field>`, and the entity a 
 runs on `data:<Entity>[EntityName]`. A property map after a binding's first is listed as ignored,
 since the runtime applies only the first.
 
-## Why a widget is laid out as it is
+## Find out why a widget is laid out as it is
 
 ```sh
 twaco mashup why Acme.App.Orders_MU toolbar
@@ -563,7 +613,7 @@ it sits in. The same rules drive `mashup add`, the recipes and `mashup validate`
 template slot whose fixed size, or a row of cards that, contradicts its rule as an advisory
 (`layout-slot-size`, `layout-siblings`), never an error. MCP: `mashup_why`.
 
-## Comparing mashups
+## Compare mashups
 
 ```sh
 twaco mashup diff Acme.App.Orders_MU Acme.App.OrdersNext_MU --tier layout

@@ -1,8 +1,23 @@
 # Mashup layout
 
-Explains why rows and columns get the sizes they get when twaco places a widget.
+For a developer who adds widgets with `mashup add` and wants to know why rows and columns get the sizes they get. Read this page to predict where twaco puts a widget, why a row keeps a minimum height and why the page scrolls instead of each row.
 
-## Placement and row sizing
+On this page:
+
+- [Place a widget](#place-a-widget)
+- [Add a footer row and a compact date](#add-a-footer-row-and-a-compact-date)
+- [Add widgets in order](#add-widgets-in-order)
+- [Share a row between panels](#share-a-row-between-panels)
+- [Build a two-column form](#build-a-two-column-form)
+- [Build a card of label/value rows](#build-a-card-of-labelvalue-rows)
+- [Why rows keep a floor and the page scrolls](#why-rows-keep-a-floor-and-the-page-scrolls)
+- [Layout rules: v1 and legacy](#layout-rules-v1-and-legacy)
+- [Build a layout by hand](#build-a-layout-by-hand)
+- [Cap the width of a fixed-size control](#cap-the-width-of-a-fixed-size-control)
+
+WARNING: Every `mashup add` plans by default and writes only with `--apply`.
+
+## Place a widget
 
 For a tab container, the catalogue's property names and style value are:
 
@@ -40,6 +55,8 @@ share one row, and the row holding a panel of fixed rows is sized to fit it. `--
 property; `--prop Name=value` changes a catalogue property with its expected type. Structured
 properties take JSON, including a grid's column format:
 
+## Add a footer row and a compact date
+
 `mashup add <mashup> button --in <column> --bottom` puts a widget in a footer row at the foot of a
 column, as the kits place a filter panel's Apply; `--right-of` that button adds Clear beside it. The
 footer stays the column's last row, so widgets added later go above it. In a column of controls it is
@@ -47,10 +64,14 @@ the row that grows, its controls at its bottom; beside a grid or a chart it is f
 A compact date, as the kits show in a two-field range, is `--prop FormatToken=DD-MM-YY` on the
 date picker; the default format is Composer's.
 
+## Add widgets in order
+
 Every add beside an anchor lands immediately next to it, so five `--right-of A` adds come out
 reversed. To add a series in order, chain from the widget just added: the add prints
 `next: --right-of <id> keeps order` (in `notes` with `--json`, and in MCP), and `--end` appends
 at the far end of the row instead.
+
+## Share a row between panels
 
 Generated panels placed `--right-of` each other share the row's width equally, unless a panel
 has an explicit width. A filling chart, grid, tree, collection or contained mashup inside a panel
@@ -60,6 +81,8 @@ the remaining height and keeps its measured floor. On a short page the enclosing
 rather than shrinking every generated row into a separate scroller. Explicit container geometry
 set with `mashup set` is retained. Removing a stacked panel unwraps a generated column left with
 one generated child, provided the wrapper has no authored properties, styling or references.
+
+## Build a two-column form
 
 For a two-column form, use `--right-of` for the second field, then
 `--below <widget> --in-column` to stack within either field's column. Repeat it beneath each
@@ -86,6 +109,8 @@ The left column contains Field 01 and Description; the right contains Field 02, 
 Checkbox. Use the ids your command returns in an existing mashup. MCP `mashup_add` takes
 `below: "<widget>"` with `in_column: true`; `in_column` requires `below`.
 
+## Build a card of label/value rows
+
 A card of label/value rows, as the design kits draw one ("● Objective ........ 12"), takes three
 more steps. `--right-of <widget> --end` puts a widget at the far end of the anchor's row: the row
 splits into a start group (what was there) and an end group (the new widget), spread apart and
@@ -110,7 +135,9 @@ twaco mashup add Acme.App.Kpi_MU label --right-of ptcslabel-6 --end --label 12 -
 twaco mashup add Acme.App.Kpi_MU separator --below shape-5 --apply
 ```
 
-Pages twaco lays out keep working on short screens (a laptop at 1440x717, or a page shown in a
+## Why rows keep a floor and the page scrolls
+
+Pages that twaco lays out keep working on short screens (a laptop at 1440x717, or a page shown in a
 master). Runtime lets every row of a responsive container shrink to nothing and gives each one a
 scrollbar of its own, so a squeezed page would grow a scrollbar in every row. The rows a placement
 makes never shrink below their content (`flex-shrink` 0); instead the page, the outermost
@@ -143,7 +170,20 @@ row gets. Rows that were already there, fixed rows, template slots and a `flex-g
 `flex-shrink` you set yourself are left alone; to give more spare height to one of two growing
 rows, set its `flex-grow` to 2 or 3.
 
-Three things to know when you build a layout by hand. A container from `mashup add <mashup>
+## Layout rules: v1 and legacy
+
+Two rule sets decide the sizing.
+
+- New mashups use v1 by default. v1 propagates content height to the page and disables inner container scrolling, so tall grids keep their pagination visible.
+- Pass `--rules legacy` (MCP `rules: "legacy"`) to `mashup new` to opt out.
+- A mashup keeps its stored `twacoPageRules` marker for add, set and recipe edits. An absent marker means legacy.
+- Copying with `--from` preserves the source rule set. Gadgets and masters keep their existing layout behavior.
+
+See [Mashup recipes](MASHUP_RECIPES.md#layout-rules-of-the-mashup) for the effect on panels, filter panels and charts.
+
+## Build a layout by hand
+
+Three rules apply when you build a layout by hand. A container from `mashup add <mashup>
 flexcontainer` grows like any responsive container (`flex-grow` 1), so a row of buttons beside a
 grid takes an equal share of the height; give it `--prop flex-grow=0` to keep its controls' height.
 A column whose children all have a fixed height spreads them out, because Runtime gives each a
@@ -155,6 +195,8 @@ share of the spare height rather than honouring `justify-content`; add a growing
 size the template gives it: `list-page`'s toolbar is a fixed 50px row (`flex-size` `fixed`, equal
 `flex-min-height` and `flex-max-height`), which clips a two-line description. Make it taller with
 `mashup set <mashup> <toolbar container> --prop flex-min-height=72px --prop flex-max-height=72px`.
+
+## Cap the width of a fixed-size control
 
 When adding a fixed-size control, twaco caps its `Width` at the available pixel width of a fixed
 or range-limited container, including through generated wrappers. Container padding, borders,
