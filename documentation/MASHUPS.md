@@ -90,7 +90,7 @@ twaco mashup add Acme.App.Metrics_MU button --in filter-footer --label Apply --a
 twaco mashup add Acme.App.Metrics_MU button --in filter-footer --label Reset --apply
 ```
 
-Content is white with a 24px margin. `list-page` gives its toolbar the same grey band. Its shared content container (including title, toolbar and body) has a 24px margin on every side, like the kit's content (the kit stores `24 24 24 0` beside a sibling that supplies the left 24px). The colours are ordinary widget styles
+Content is white with a 24px margin. `list-page` gives its toolbar the same grey band. Its shared content container has a 24px margin on every side. The container holds the title, toolbar and body. The kit's content looks the same: the kit stores `24 24 24 0` beside a sibling that supplies the left 24px. The colours are ordinary widget styles
 in the root's StyleProperties, so `mashup set <mashup> <slot> --style background=...` changes them.
 `dashboard` keeps the kits' 24px page margin around everything; `blank` has none, since it also serves
 contained mashups and collection cells.
@@ -484,7 +484,7 @@ Use `data:<Entity>.<Service>[as <alias>].Data_Error` to react to a service failu
 Composer's service event list omits it. `ServiceInvokeFailed` and `ServiceInvokeError` are not
 the emitted names. `ServiceInvokeCompleted` fires on success; `AllDataChanged` also fires after
 a failure clears the result, so use completion when chaining a save to a close or reload.
-Twaco derives this event support from local platform source and isolated runtime callbacks.
+twaco derives this event support from local platform source and isolated runtime callbacks.
 No live server test confirms it. Composer's binding validator can remove this unlisted event on a
 service returning NOTHING when you save the mashup. Review the exported wiring after Composer
 edits. Recheck it when you upgrade ThingWorx.

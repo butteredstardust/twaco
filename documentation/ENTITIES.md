@@ -291,20 +291,20 @@ itself in the network, and a connection listed twice.
   many server Things remain outside the repository. It writes only with `--apply`.
 
 WARNING: A Network import replaces the server list. The deploy plan says how many connections each
-import adds, moves and **REMOVES**. Twaco refuses a server whose connections changed since the last
+import adds, moves and **REMOVES**. twaco refuses a server whose connections changed since the last
 deploy, like any other server change (`--force` overrides). Pull first to keep them.
 
 ### Import a Network from a CSV file
 
 `network import` brings an asset export into the same hierarchy. Its `--file` is UTF-8 RFC 4180 CSV.
 
-- Twaco accepts a BOM, CRLF, quoted commas, doubled quotes and quoted newlines.
+- twaco accepts a BOM, CRLF, quoted commas, doubled quotes and quoted newlines.
 - A header with semicolons and no comma means that the file is semicolon-separated, as spreadsheets
   save it where the decimal mark is a comma.
 - The headers `name` and `parent` are required. The headers `type`, `template`, `description` and
   `project` are optional.
 - An empty `parent` makes a root.
-- Twaco applies parents before their children, even if the CSV puts the child first.
+- twaco applies parents before their children, even if the CSV puts the child first.
 - A row without a `type` keeps an existing connection's type. A new connection gets `Contains`.
 - A row that gives a different parent or type changes the connection only with `--move`.
 

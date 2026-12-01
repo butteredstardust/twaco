@@ -19,7 +19,7 @@ On this page:
 ## Rename an entity or a building block
 
 ThingWorx has no rename: an entity's name is its identity. A rename is therefore three steps.
-Twaco does the first step and the last step.
+twaco does the first step and the last step.
 
 1. **Repoint the repository.** `twaco rename` rewrites every reference and moves the files.
 2. **Create the new names on the server.** Run `twaco deploy --apply`.
@@ -79,13 +79,13 @@ A name matches as a whole token. It is not part of a longer name. Examples are `
   reference, and twaco renames it. An example is `Acme.App.Manager.GetOrders`, as
   `[validate] inherited_overrides` writes it. An entity followed by anything else that is not an
   entity is left for a person.
-- Twaco finds the same name in these places: an attribute, a text node, a script, a mashup's JSON, a
+- twaco finds the same name in these places: an attribute, a text node, a script, a mashup's JSON, a
   URL (`/Thingworx/MediaEntities/Acme.App.Icon_MD`), a localization token (`[[Acme.App.Save]]`),
   and the ids that a mashup derives from an entity (`DynamicThingShapes_Acme.App.Management_TS`).
 - A **short name** such as `T` is rewritten only where it is the entire value or a whole quoted
   string. The same name inside longer text (`T/T1/A1`) is reported as a **review** finding and left
   alone.
-- Twaco rewrites nothing that the rule does not name.
+- twaco rewrites nothing that the rule does not name.
 
 ### What a rename writes and checks
 
@@ -103,8 +103,8 @@ The command refuses before it touches anything in these cases:
 
 Safety measures:
 
-- Twaco writes the files through temporary files. If any step fails, it restores them.
-- Twaco refuses a file that someone saved after the plan was made, and does not overwrite it.
+- twaco writes the files through temporary files. If any step fails, it restores them.
+- twaco refuses a file that someone saved after the plan was made, and does not overwrite it.
 - Before the first write, twaco applies the rename to a throwaway copy of the workspace. It refuses,
   and writes nothing, if the rename would leave an entity's sidecars out of step with its XML. A
   workspace over 1 GiB is not copied. The output then says that the rename was not verified first.
@@ -118,7 +118,7 @@ record of which old entities exist on a server. Commit it.
 
 ### Names that contain the old name
 
-Twaco reports files and folders whose *name* contains the old name (`docs/Acme.App.notes.md`). It
+twaco reports files and folders whose *name* contains the old name (`docs/Acme.App.notes.md`). It
 does not rename them.
 
 To rename back, run `rename prefix Acme.Platform Acme.App --apply --text`. This restores the
@@ -147,7 +147,7 @@ It renames the field in these places:
   template's property, so twaco follows the inheritance chain);
 - a DataTable's accumulated shape and indexes, with `datatable.json` regenerated.
 
-Twaco does not touch tables of another shape that happen to have a field of the same name. Twaco does
+twaco does not touch tables of another shape that happen to have a field of the same name. twaco does
 not change scripts and mashup bindings that read the field by name. It lists every remaining
 whole-word mention as a review finding.
 
@@ -171,12 +171,12 @@ It follows the callers:
 - the `post_import`, `deploy_service` and `inherited_overrides` entries of `twaco.toml`.
 
 The service must be declared on the entity that you name. If the entity inherits it, twaco says where
-it lives. Twaco also renames entities that inherit the service and override it. Otherwise the
+it lives. twaco also renames entities that inherit the service and override it. Otherwise the
 override would stop overriding.
 
-Twaco lists any other mention as a **review** finding and never changes it. Examples are a log
+twaco lists any other mention as a **review** finding and never changes it. Examples are a log
 message, a call on a receiver that twaco cannot resolve, and a bare name in `inherited_overrides`.
-Twaco does not rewrite scripts and tools outside the entities, such as a documentation generator or
+twaco does not rewrite scripts and tools outside the entities, such as a documentation generator or
 a test.
 
 ### Rename a service's input
@@ -200,7 +200,7 @@ It refuses these new names:
 - a name that every ThingWorx script has (`me`, `result`, `logger`, `Things` and so on).
 
 A shorthand property (`{ cardUid }`) or a redeclared name leaves that whole script as a review
-finding. A SQL service names its inputs inside the query as `[[name]]` or `<<name>>`. Twaco lists
+finding. A SQL service names its inputs inside the query as `[[name]]` or `<<name>>`. twaco lists
 those for you to change.
 
 ### Rename a property
@@ -221,7 +221,7 @@ property through the entities that inherit it:
 - the reads and writes in scripts: `me.Level`, `this.Level`, `me["Level"]`, `Things["T"].Level`, and
   a variable assigned from `Things["T"]`.
 
-`me.Level(` is a service call, and twaco leaves it alone. Twaco refuses a property declared on an
+`me.Level(` is a service call, and twaco leaves it alone. twaco refuses a property declared on an
 ancestor, and names the declaring entity. It lists these as review findings: another receiver, a
 quoted string, and the mashups that bind the property. A server keeps the old property's persisted
 value and a ValueStream's logged data under the old name.
@@ -274,7 +274,7 @@ A field rename also edits the field's literals in `GetDBInfo`: its own `fields`,
 foreign keys, and the foreign keys of other tables that point at it.
 
 Run the script before the import, with `twaco db run` or psql. Back the tables up first. The script
-header says how. Twaco lists SQL files outside the sources, such as a migration that an earlier
+header says how. twaco lists SQL files outside the sources, such as a migration that an earlier
 rename wrote. `--text` never changes them.
 
 ## Carry permissions to the new entities
@@ -299,8 +299,8 @@ The command does these things:
 4. It reads each set back.
 5. It marks the ledger entry carried.
 
-A set that reads back different is reported as a failure. Twaco still attempts the rest, and the
-command exits 2. `--detail` also shows the platform's own difference count. Twaco reports and skips
+A set that reads back different is reported as a failure. twaco still attempts the rest, and the
+command exits 2. `--detail` also shows the platform's own difference count. twaco reports and skips
 entities that are missing on either side.
 
 ## Copy DataTable rows
@@ -313,7 +313,7 @@ twaco datatable copy Acme.Old_DT Acme.New_DT                  # a plan: the fiel
 twaco datatable copy Acme.Old_DT Acme.New_DT --map label=title --apply
 ```
 
-Twaco matches fields in this order:
+twaco matches fields in this order:
 
 1. by name;
 2. by the field renames in `.twaco/renames.json`;
@@ -326,14 +326,14 @@ The command refuses these cases:
 - a target that already has rows (`--append` allows it);
 - a table over `--max-rows` (default 100000).
 
-After the write, twaco reads the target's row count and rows back, and compares them. Twaco does not
+After the write, twaco reads the target's row count and rows back, and compares them. twaco does not
 carry each row's source, tags and timestamp. The platform stamps the caller and the time.
 
 ## Delete old entities
 
 After a rename and a deploy, the old entities stay on the server. Nothing but you removes them.
 
-WARNING: A delete is permanent. Twaco exports a backup first. See
+WARNING: A delete is permanent. twaco exports a backup first. See
 [Restore a backup](DEPLOY.md#restore-a-backup).
 
 ```sh
@@ -360,7 +360,7 @@ Refusals and the flags that accept them:
 - `--allow-outside-dependents` accepts structural dependents outside the set.
 - A disabled Thing cannot answer the dependency question, so its dependents are unknown. The plan
   refuses it until you enable it or pass `--allow-outside-dependents`. The plan then warns.
-- Deleting a FileRepository Thing deletes all its files. Twaco refuses it until
+- Deleting a FileRepository Thing deletes all its files. twaco refuses it until
   `--allow-file-repository-data-loss` acknowledges that loss. When you acknowledge it, the plan still
   warns about it.
 - `--force` accepts the first two acknowledgements (`--allow-repository-defined` and
@@ -386,12 +386,12 @@ twaco move service Acme.Common_TS Acme.Singleton Format --leave-delegate    # ca
 twaco move property Acme.Manager_TT Acme.Common_TS Level
 ```
 
-The commands plan by default. Twaco lifts the definition (and a service's implementation and sidecar
+The commands plan by default. twaco lifts the definition (and a service's implementation and sidecar
 folder) out of one entity's XML. It puts the definition into the other entity's XML byte for byte,
-re-indented to where it lands. Twaco never re-indents a script inside its CDATA section. It refuses
+re-indented to where it lands. twaco never re-indents a script inside its CDATA section. It refuses
 to write if the script would not arrive unchanged.
 
-Twaco refuses these cases:
+twaco refuses these cases:
 
 - a name that the target already has;
 - a name that anything the target inherits has;
@@ -406,8 +406,8 @@ Twaco refuses these cases:
   that stop resolving: scripts, mashup bindings and `twaco.toml`. These are the same findings that a
   rename of the member makes.
 - `--leave-delegate` keeps the service on the source, with a body that calls the moved service on a
-  Thing target. Twaco builds the body from the service's signature.
-- Twaco does not move property values stored on Things.
+  Thing target. twaco builds the body from the service's signature.
+- twaco does not move property values stored on Things.
 - The next `deploy` makes the server follow.
 
 ## Move entities to another project
@@ -429,7 +429,7 @@ it:
 - an entity of a project that does not depend on the new one uses a moved entity;
 - a moved entity uses an entity of a project that the new one does not depend on.
 
-Twaco does not check a mere mention of the name. It refuses a misfiled entity, and a collection that
+twaco does not check a mere mention of the name. It refuses a misfiled entity, and a collection that
 the new project does not keep.
 
 On the server, the next deploy's import gives the entities their new project. Until then,
@@ -456,7 +456,7 @@ The plan lists these items:
 
 `retemplate` refuses a loss that holds data or has references, unless you pass `--accept-loss`. The
 only edits are the `thingTemplate` or `baseThingTemplate` attribute and the `ImplementedShape`
-elements, made in place. Twaco accepts a template that is not in the solution (a platform template),
+elements, made in place. twaco accepts a template that is not in the solution (a platform template),
 and the plan says its own members are not known.
 
 ## Run SQL through a Thing
@@ -481,7 +481,7 @@ twaco db query -q "SELECT count(*) FROM dashboards"
 
 The script is one transaction. A failing statement undoes the whole script. Use `--no-transaction`
 for a statement that cannot run in one (`CREATE DATABASE`). `db query` runs a read-only `SQLQuery`,
-with the database itself set read-only (PostgreSQL), so it cannot change anything. Twaco never prints
+with the database itself set read-only (PostgreSQL), so it cannot change anything. twaco never prints
 the password.
 
 If a run is killed before it can delete its Thing (power loss, a closed terminal), the Thing stays on

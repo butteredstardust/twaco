@@ -750,7 +750,7 @@ argument values. An MCP message log holds a numeric `id`, and `<string>` for a s
   stage and subprocess.
 - An invalid filter or an unopenable file prints one `twaco:` warning on stderr. The command
   then runs without logs.
-- Twaco never writes a log to stdout. A log file that is standard output (`/dev/stdout`) gets
+- twaco never writes a log to stdout. A log file that is standard output (`/dev/stdout`) gets
   the same warning and is ignored. This check runs on Unix only.
 
 ```sh
@@ -778,12 +778,12 @@ Progress follows these rules:
 - A bar shows when stderr is a terminal. With a pipe, a file or a CI run, twaco draws nothing.
 - Logs on stderr (`--log` without `--log-file`) switch the bars off. Use `--log-file` to keep
   both.
-- Twaco never draws on stdout. Stdout is the same with or without a bar.
+- twaco never draws on stdout. Stdout is the same with or without a bar.
 - A bar shows phase names and entity names. It never shows a URL, a parameter or a credential.
 
 ## Colour
 
-Twaco colours status words in terminal output. Each stream is decided on its own.
+twaco colours status words in terminal output. Each stream is decided on its own.
 
 - Stdout carries `ok`, `FAIL`, `BROKEN`, `warn` and the status verdicts.
 - Stderr carries the `twaco:` prefix of an error.

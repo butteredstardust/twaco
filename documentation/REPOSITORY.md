@@ -85,7 +85,7 @@ because the definition belongs to its ancestor.
 - The first `extract` of a solution whose overrides have no folder writes those folders. This is a
   one-time layout change.
 - Until that `extract`, `sync` leaves an override without a folder exactly as it is, even with
-  `--allow-structural`.
+  `--allow-add-remove`.
 - Only `thing service override --revert` removes an override.
 
 `check` resolves an override's inherited definition for these uses:
@@ -126,7 +126,7 @@ refuses it unless you pass `--allow-add-remove`. With that flag:
 - A deleted folder removes the service, together with the entity's run-time permissions for it.
 
 The folder's name and the `name` in its `definition.xml` must agree. `sync` refuses a sidecar that
-names a SQL service or a service that the entity only overrides. Twaco does not add those from
+names a SQL service or a service that the entity only overrides. twaco does not add those from
 sidecars.
 
 An existing but empty `services/` directory means that the entity deliberately manages zero
@@ -193,7 +193,7 @@ A solution without `[lint]` uses the gates of the `checks-v1` preset. To take up
 style from either preset:
 
 1. Set `[lint] extends = ["house-v1"]` in `twaco.toml`. If a `[[check]]` hook is named
-   `comment budget`, `comment prose` or `comment header`, remove it first. Twaco runs that gate
+   `comment budget`, `comment prose` or `comment header`, remove it first. twaco runs that gate
    itself, and refuses a hook with its name.
 2. Run `twaco fmt --all` to format and order existing scripts. `twaco lint --rule comments` lists
    what the comment rules find, by rule.

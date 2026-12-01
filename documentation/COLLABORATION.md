@@ -159,7 +159,7 @@ separately:
   An agent and a person, or two agents, cannot interleave their writes. These commands take the
   lock: extract, sync, fmt, types, bundle, an applied deploy, push, adopt, `repo pull` and
   `entity status --record`. A file that you name yourself is written without the lock: `export`,
-  `package`, `entity get --out` and a `config-table` backup. Twaco detects a lock left by a crashed
+  `package`, `entity get --out` and a `config-table` backup. twaco detects a lock left by a crashed
   process and clears it.
 - **Agents.** `twaco mcp` serves most of this work to an AI agent ([MCP server](MCP_SERVER.md)).
   `twaco guide` gives it the knowledge it needs ([Knowledge](KNOWLEDGE.md)). Write what you learn

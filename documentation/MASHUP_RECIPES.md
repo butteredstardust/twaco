@@ -420,6 +420,8 @@ Combo charts:
 twaco mashup recipe chart Acme.App.Dash_MU chart --data data:Acme.Manager.GetRows --x Name --series Count:bar --series Total:line:secondary --apply
 ```
 
+The recipe binds the call but does not run it. twaco prints `is bound but has no trigger; run twaco mashup on ...`. Run the printed `twaco mashup on` command to add the trigger.
+
 - The series order sets the DataField and SeriesType slots.
 - `secondary` uses the right Y axis with the field name as its label. An omitted axis means primary.
 - Only bar and line, and primary and secondary, are accepted.
@@ -433,6 +435,8 @@ Add a 40px line chart after the container's existing value content. It binds All
 ```sh
 twaco mashup recipe sparkline Acme.App.Dash_MU tile --data data:Acme.Manager.GetRows --x Name --value Count --apply
 ```
+
+The recipe binds the call but does not run it. twaco prints `is bound but has no trigger; run twaco mashup on ...`. Run the printed `twaco mashup on` command to add the trigger.
 
 ### columns
 
@@ -603,6 +607,8 @@ Set the empty text of a collection or grid with `--say "No results."`. A list ha
 ```sh
 twaco mashup recipe empty-state Acme.App.Results_MU <widget> --say "No results." --apply
 ```
+
+When you pass `--data`, the recipe binds the call but does not run it. twaco prints `is bound but has no trigger; run twaco mashup on ...`. Run the printed `twaco mashup on` command to add the trigger.
 
 ### section
 

@@ -1484,7 +1484,10 @@ CI also checks both front ends, rebuilds, retained hand edits and conflicts.
 
 Remaining differences from the kit:
 
-- **A**: Native trend tiles replace the contained trend doodads (static direction, service-bound sparklines); detail pairs map numeric values through an offline StateDefinition; the right chart is a native bar+line combo with a secondary axis; charts sit in framed grey panels with their date toolbars.
+- **A**: Native trend tiles replace the contained trend doodads. They have a static direction and service-bound sparklines.
+  Detail pairs map numeric values through an offline StateDefinition.
+  The right chart is a native bar+line combo with a secondary axis.
+  Charts sit in framed grey panels with their date toolbars.
 - **H**: Search invokes SearchAssets. Its contract has only query, so category/date filtering needs another service contract. View Details is the kit's transparent eye-icon button, selection-gated; navigation is outside the event subset. Pagination slices the grid locally.
 - **J**: Asset fields substitute for a dedicated alert contract. Severity/date controls need filtering services; Form is styled but cannot open a popup through spec events. Application uses a second grid over the same source.
 - **K**: Apply binds all side-filter values; Reset is present but has no reset recipe in specs. The template chevron is retained; no collapsible recipe is exposed. Toolbar search/category/date and View Details are visual controls awaiting separate filter/navigation wiring. Pagination uses the existing local slicing recipe.

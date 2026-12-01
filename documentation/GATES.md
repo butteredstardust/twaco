@@ -35,9 +35,9 @@ in `[gates] advisory` and `[gates] strict`. "Blocks" means that a finding fails 
 | [formatting](#formatting) | each script has the formatter's layout | blocks |
 | [script traps](#script-traps-gate) | no script uses a Rhino trap | blocks |
 | [code order](#code-order) | main code comes before helper functions | blocks |
-| [comment header](#comment-header) | service headers follow `comments.header.*` | blocks, preset only |
 | [comment budget](#comment-budget) | scripts hold little comment text | blocks, preset only |
 | [comment prose](#comment-prose) | comments follow `comments.prose.*` | blocks, preset only |
+| [comment header](#comment-header) | service headers follow `comments.header.*` | blocks, preset only |
 | [project](#project) | entity files agree with each other | blocks |
 | [project dependencies](#project-dependencies) | `dependsOn` names every used project | blocks |
 | [configuration tables](#configuration-tables) | table definitions, rows and DataShape agree | blocks, with notes |
@@ -50,7 +50,7 @@ in `[gates] advisory` and `[gates] strict`. "Blocks" means that a finding fails 
 | [menus](#menus) | submenu items name a Menu | blocks |
 | [requirements](#requirements) | `requirements.toml` lists every dependency | blocks, skipped when absent |
 | [ai references](#ai-references) | MCP namespaces and AI agents name real items | blocks, with notes |
-| [structure](#structure) | exports follow the structure rules | advisory |
+| [structure](#structure) | exports follow the structure rules | reports; blocks only with `[gates] strict` |
 
 Two more gates are not in the list of 21. [your hooks](#your-hooks) runs your `[[check]]` commands.
 [live parse](#live-parse) runs only on request.
@@ -94,11 +94,6 @@ Fails when a script uses something that the ThingWorx Rhino engine punishes. See
 
 Fails when a service's main code is below its helper functions.
 
-### comment header
-
-Fails when a service header comment breaks a `comments.header.*` rule. The gate runs only when the
-`[lint]` preset enables it, such as `house-v1` ([Configuration](CONFIGURATION.md#lint)).
-
 ### comment budget
 
 Fails when a script has too much comment text, as a `comments.budget.*` rule counts it. The gate
@@ -108,6 +103,11 @@ runs only when the `[lint]` preset enables it.
 
 Fails when a comment breaks a `comments.prose.*` rule, such as `history` or `passive`. The gate runs
 only when the `[lint]` preset enables it.
+
+### comment header
+
+Fails when a service header comment breaks a `comments.header.*` rule. The gate runs only when the
+`[lint]` preset enables it, such as `house-v1` ([Configuration](CONFIGURATION.md#lint)).
 
 ### project
 
@@ -250,13 +250,14 @@ The gate is skipped when `requirements.toml` is absent. It runs offline. List `r
 
 ### structure
 
-Fails when:
+Reports when:
 
 - subscription attributes or event rows are invalid;
 - an entity export disagrees with the XSD that `[gates] structure_xsd` or `TWACO_STRUCTURE_XSD`
   selects.
 
-The gate is offline and advisory. Deploy reports its findings.
+The gate is offline. It reports `skip` when no XSD is configured. It does not stop a run. It blocks
+only when `[gates] strict` names it. Deploy reports its findings.
 
 ### ai references
 

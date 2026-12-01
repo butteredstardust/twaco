@@ -1,6 +1,6 @@
 # Deploy
 
-For a developer who sends changes from the repository to a ThingWorx server. Read this page to
+For a developer who imports changes from the repository to a ThingWorx server. Read this page to
 check status, deploy, recover from conflicts, restore backups and sync localization tables.
 
 On this page:
@@ -43,7 +43,7 @@ twaco deploy --only <Entity> --apply        # the import
 twaco call <Thing> <Service> '<json>' --apply --with-logs   # a write needs --apply
 ```
 
-Then commit. `deploy --apply` and `entity push --apply` record what they sent in
+Then commit. `deploy --apply` and `entity push --apply` record what they imported in
 `.twaco/baselines/<profile>.json`, one file per server profile. Commit those files too.
 
 `sync` writes back only the spans it changed, so an untouched entity stays byte for byte the same.
@@ -70,7 +70,7 @@ Counts, detail and the exit status reflect the updated baseline.
 - Status and doctor never migrate outdated baselines automatically.
 - Entities listed as `no-baseline-differs` need investigation with `entity diff`, pull or adopt.
   `--record` does not resolve their differences.
-- A full `--all --record` also prunes baseline entries of entities that are in neither the
+- A full `--all --record` also removes baseline entries of entities that are in neither the
   repository nor on the server.
 - `twaco doctor` names incompatible and orphan entries and the command that fixes each.
 
@@ -108,7 +108,7 @@ ancestor for **live** server status. It does not turn status into an offline com
 
 - server-changed or both-changed;
 - different from the server, with no baseline (the common ancestor is unknown);
-- known to the baseline, but deleted on the server.
+- known to the baseline, but removed on the server.
 
 1. Run `twaco entity diff <Entity>`. It lists the element paths where the repository and the server
    disagree. It compares them as status and deploy compare them: it leaves out inherited and
@@ -189,7 +189,8 @@ The diagram shows the order of the steps.
 flowchart TD
     gates["Run the gates<br/>(unless --skip-checks)"] --> bundle["Build one bundle per project<br/>in depends_on order"]
     bundle --> loc["Plan localization tables<br/>(whole solution only)"]
-    loc --> parse["Send every script<br/>to the server parser"]
+    loc --> backup["Back up entities that --force<br/>would overwrite"]
+    backup --> parse["Check every script<br/>with the server parser"]
     parse -- "a script fails" --> stopP["Refused: entity,<br/>service, line"]
     parse --> conflict["Compare each entity<br/>with the baseline"]
     conflict -- "conflict, no --force" --> stopC["Refused as a conflict"]
@@ -197,7 +198,8 @@ flowchart TD
     applyQ -- "no" --> planOut["Print the plan"]
     applyQ -- "yes" --> import["Import each bundle,<br/>read each entity back"]
     import --> calls["Run deploy and post_import services<br/>(--only skips post_import)"]
-    calls --> rec["Record the new baseline"]
+    calls --> reread["Re-read every entity"]
+    reread --> rec["Record the baseline"]
     rec --> locPush["Import changed localization tables,<br/>Default first"]
 ```
 
@@ -210,18 +212,24 @@ With `--apply`, `deploy` takes these steps:
    order that the importer needs.
 3. It plans the localization tables, as `twaco localization push` does. It stops on a table that
    the server would refuse. This step applies to a deploy of the whole solution only.
-4. It sends every script to the server's parser. It stops on any failure.
-5. It checks every entity for a conflict with the baseline.
-6. It imports each bundle, reads each entity back, and fails if the server did not keep the entity.
-7. It calls the project's deploy and post-import services, if `[project.deploy]` names them.
-8. It records the new baseline.
-9. It imports each localization table that differs from the server, Default first, and reads it
-   back. It never prunes. `twaco localization push --prune` deletes server tokens.
+4. With `--force`, it exports the entities that the deploy would overwrite, when they hold changes
+   that the repository has never seen ([Restore a backup](#restore-a-backup)).
+5. It checks every script with the server's parser. It stops on any failure.
+6. It checks every entity for a conflict with the baseline.
+7. It imports each bundle, reads each entity back, and fails if the server did not keep the entity.
+8. It calls the project's deploy and post-import services, if `[project.deploy]` names them.
+9. It re-reads every entity, then records the baseline on disk.
+10. It imports each localization table that differs from the server, Default first, and reads it
+   back. It never removes tokens. `twaco localization push --prune` removes server tokens.
 
 With `--only`, the project's deploy service runs, but its `post_import` calls are skipped. They are
 written for a whole project's import.
 
-A deploy stopped by any blocking gate exits 2 and sends nothing. JSON and MCP report
+A service can change an entity, for example when it restores a database password. The re-read in
+step 9 then moves the server side of the baseline to the changed entity. The result lists that
+entity in `changed_by_deploy`.
+
+A deploy stopped by any blocking gate exits 2 and imports nothing. JSON and MCP report
 `deployed: false`.
 
 The sequence diagram shows the same flow from the user's side. It leaves out the localization
@@ -234,6 +242,7 @@ sequenceDiagram
     participant Server as ThingWorx server
     You->>twaco: twaco deploy [--apply]
     twaco->>twaco: run the gates, bundle each project in dependency order
+    twaco->>twaco: with --force, back up the entities it would overwrite
     twaco->>Server: parse every service script
     twaco->>Server: read each entity the bundles hold
     twaco->>twaco: compare each with the baseline of the last deploy
@@ -245,8 +254,9 @@ sequenceDiagram
         twaco-->>You: the plan: what it imports, and what it calls
     else with --apply
         twaco->>Server: import each project's bundle, in order
-        twaco->>Server: read each entity back and record the new baseline
+        twaco->>Server: read each entity back
         twaco->>Server: run the configured deploy and post-import services
+        twaco->>Server: re-read every entity and record the baseline
         twaco-->>You: what changed
     end
 ```
@@ -254,7 +264,7 @@ sequenceDiagram
 `deploy` refuses before it imports anything in these cases:
 
 - a script does not parse;
-- the server's copy of an entity is not the one that your last deploy left there (changed, deleted
+- the server's copy of an entity is not the one that your last deploy left there (changed, removed
   or never recorded), and `--force` is absent.
 
 When the Importer refuses an entity, it answers only HTTP 406. twaco then reads the server's
@@ -276,8 +286,8 @@ Use these options to deploy a part of the solution.
   designer's mashups.
 - `--only` and `--changed-since` are refused together.
 
-`twaco bundle` builds the document without sending it. Both commands note repository references
-left outside a selection, and add nothing for them. Deleted entities are reported but never deleted
+`twaco bundle` builds the document without importing it. Both commands note repository references
+left outside a selection, and add nothing for them. Removed entities are reported but never removed
 from a server.
 
 ### Gates in a narrowed deploy
@@ -288,7 +298,7 @@ With `--only-projects`, what is wrong in the other projects does not stop the de
   its entity file or its sidecar folder under `src/`.
 - A finding that twaco cannot place in one project still blocks. An example is a finding in
   `twaco.toml`. A gate that could not run also blocks.
-- Twaco takes the projects that the deploy leaves out to be on the server already. A `depends_on`
+- twaco takes the projects that the deploy leaves out to be on the server already. A `depends_on`
   cycle among them does not stop the deploy.
 
 `--only`, `--changed-since` and `--exclude` narrow the gates the same way, entity by entity.
@@ -323,11 +333,11 @@ The localization tables are shared by every project. A deploy of some projects o
 - MCP `bundle` takes `overwrite: true` for the same purpose.
 - `bundle --profile <name>` applies that profile's mashup patches. Without it, no patch applies.
   A hand-imported bundle cannot preserve server-owned parts.
-- `bundle --handoff` records the whole repository. Twaco refuses it with any of the options above.
+- `bundle --handoff` records the whole repository. twaco refuses it with any of the options above.
 
 ## Push one entity
 
-`twaco entity push Things/Acme.Orders` sends one entity. The same conflict check applies as for
+`twaco entity push Things/Acme.Orders` imports one entity. The same conflict check applies as for
 `deploy`.
 
 In plans and applies, it runs the per-entity deploy gates:
@@ -349,19 +359,19 @@ A missing referenced entity names the required order. Run `twaco entity push Dat
 
 ## Restore a backup
 
-A delete is gone for good. A forced push or deploy replaces changes that the repository has never
-seen. Twaco therefore saves the server's copy first.
+A removal is permanent. A forced push or deploy replaces changes that the repository has never
+seen. twaco therefore saves the server's copy first.
 
 - `entity delete --apply` exports every entity it is about to delete.
 - `entity push --force` and `deploy --force` export the entities they would overwrite, when those
   entities hold such changes.
 
-Twaco writes the exports into `.twaco/backups/<date-time>/<Collection>/<Name>.xml`, with a
+twaco writes the exports into `.twaco/backups/<date-time>/<Collection>/<Name>.xml`, with a
 `backup.json` that says why.
 
 - A backup that cannot be taken stops the command before anything changes.
 - `--no-backup` goes ahead without a backup.
-- Twaco keeps the newest 20 sets. It prunes only after an operation succeeds. A failed
+- twaco keeps the newest 20 sets. It removes old sets only after an operation succeeds. A failed
   operation's set stays as the record of what it was about to change.
 
 To restore a set:
@@ -392,10 +402,10 @@ Each file holds only the project's tokens. twaco also reads other names and flat
 table name inside each file. twaco edits these files in place, so section comments and row order
 survive.
 
-A file can hold several tables, as an extension ships them. Twaco reads it table by table.
+A file can hold several tables, as an extension ships them. twaco reads it table by table.
 
 - `status` compares it.
-- `push` imports each of its tables alone. It cuts the other tables out of the bytes it sends.
+- `push` imports each of its tables alone. It cuts the other tables out of the bytes it imports.
 - `pull`, `set` and `remove` edit it table by table. They leave its other tables byte-for-byte
   unchanged.
 
@@ -403,7 +413,7 @@ A file can hold several tables, as an extension ships them. Twaco reads it table
 twaco localization status --detail                 # each token: same, differs, local only, server only
 twaco localization pull --apply                    # the server's tokens into the files
 twaco localization push --apply                    # import the tables that differ, Default first; read back
-twaco localization push --prune --apply            # also delete server tokens no file has
+twaco localization push --prune --apply            # also remove server tokens no file has
 twaco localization new de --language-common German --language-native Deutsch --apply
 twaco localization set Acme.App.Title --value Title --apply
 twaco localization set Acme.App.Title --value Titel --table de --apply
@@ -413,10 +423,10 @@ twaco localization remove Acme.App.Title --apply   # from every table
 A project's tokens are those named under its prefixes: the project name followed by `.`, or
 `[project.localization] prefixes`. Every command but `status` plans until `--apply`.
 
-- An import never removes a token. For that reason, deleting needs `--prune`.
+- An import never removes a token. For that reason, removal needs `--prune`.
 - A language token must also be in Default. The server's token services refuse one that is not,
-  although an import takes it. Twaco therefore refuses to push such a token.
-- A token pruned from Default is pruned from every language table that has it.
+  although an import takes it. twaco therefore refuses to push such a token.
+- A token removed from Default is removed from every language table that has it.
 - `status` exits 1 for such a token, a duplicate or an unreadable file, because each blocks a push.
 
 Files that twaco creates carry no `projectName`. Importing one with a `projectName` would put the

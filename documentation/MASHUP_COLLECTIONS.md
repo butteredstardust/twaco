@@ -81,10 +81,10 @@ twaco mashup on P.Page_MU --event mashup:Loaded --invoke data:P.Kpi_TS.GetChartD
 
 Read from the 10.2 collection widget's source and checked against the kit's rendering:
 
-- With `UseMashupDimensions` false, every cell is exactly `CellWidth` wide (plus the cell-menu
-  strip when the actions sit beside the cell) and `CellHeight` tall, plus a row for the cell menu
-  when `CellActionsPosition` is `bottom` (the default). That row measured 50 px in Runtime, so a
-  270 px cell with a menu takes 320 px.
+- With `UseMashupDimensions` false, every cell is exactly `CellWidth` wide and `CellHeight` tall.
+  - When the actions sit beside the cell, add the cell-menu strip to the width.
+  - When `CellActionsPosition` is `bottom` (the default), add a row for the cell menu.
+  - That row is 50 px in Runtime, so a 270 px cell with a menu takes 320 px.
 - `Layout=flex` starts a new row when `n * CellWidth + (n - 1) * ColumnGap` reaches the
   collection's width less `LeftPadding`, `RightPadding` and its scrollbar. `ColumnGap` is the
   minimum space between cells; `RowHorizontalAlignment=space-evenly` spreads what is left over
