@@ -191,13 +191,26 @@ mod tests {
             let (mut stream, _) = listener.accept().unwrap();
             let mut buffer = [0u8; 8192];
             let mut request = Vec::new();
-            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+            let header_end = loop {
                 let read = stream.read(&mut buffer).unwrap();
-                assert!(read > 0);
+                request.extend_from_slice(&buffer[..read]);
+                if let Some(at) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break at + 4;
+                }
+                assert!(read > 0, "connection closed before the headers ended");
+            };
+            // Read the whole body before the reply. A close with unread bytes resets the
+            // connection, and the client then fails with a transport error.
+            let head = String::from_utf8_lossy(&request[..header_end]).to_ascii_lowercase();
+            let length = head
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length:"))
+                .map_or(0, |value| value.trim().parse::<usize>().unwrap());
+            while request.len() < header_end + length {
+                let read = stream.read(&mut buffer).unwrap();
+                assert!(read > 0, "connection closed before the body ended");
                 request.extend_from_slice(&buffer[..read]);
             }
-            // The request body is small and arrives with the headers or just after.
-            std::thread::sleep(Duration::from_millis(50));
             write!(
                 stream,
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
