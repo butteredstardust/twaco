@@ -962,6 +962,8 @@ fn pull_all(
     transaction.apply(lock).map_err(|error| {
         if error.changed_nothing() {
             nothing(error.to_string())
+        } else if error.installed_everything() {
+            RepoError::Invalid(format!("every pulled file was written: {error}"))
         } else {
             RepoError::Invalid(format!("the pull was left part-written: {error}"))
         }

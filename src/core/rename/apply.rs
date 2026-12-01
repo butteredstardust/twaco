@@ -221,6 +221,9 @@ fn from_transaction(solution: &Solution, error: TransactionError) -> RenameError
             },
         },
         TransactionError::Io { path, why } => RenameError::Apply { path, why },
+        unrecorded @ TransactionError::Unrecorded { .. } => RenameError::Unrecorded {
+            why: unrecorded.to_string(),
+        },
         TransactionError::Failed {
             why,
             rolled_back: true,

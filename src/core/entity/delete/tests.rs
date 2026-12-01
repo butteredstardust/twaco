@@ -1445,3 +1445,50 @@ fn a_tag_vocabulary_is_deleted_by_its_entity_service() {
     assert!(calls.contains(&"SERVICE DeleteDataTagVocabulary Acme.Data".to_string()));
     assert!(calls.contains(&"SERVICE DeleteModelTagVocabulary Acme.Model".to_string()));
 }
+
+#[test]
+fn file_repository_guard_follows_the_template_chain() {
+    let (_dir, _, solution) = solution();
+    let mut fake = Fake::new(&[("Things", "Acme.Files")]);
+    fake.template_xml.insert(
+        "Acme.Files".into(),
+        r#"<Thing name="Acme.Files" thingTemplate="Acme.Files_TT"/>"#.into(),
+    );
+    fake.template_xml.insert(
+        "Acme.Files_TT".into(),
+        r#"<ThingTemplate name="Acme.Files_TT" baseThingTemplate="FileRepository"/>"#.into(),
+    );
+    let report = execute(&fake, &solution, &["Things/Acme.Files"], true, false);
+    assert_eq!(report.entities[0].status, Status::Refused);
+    assert!(report.entities[0]
+        .refusals
+        .iter()
+        .any(|refusal| refusal.code == GuardCode::FileRepositoryDataLoss));
+}
+
+#[test]
+fn delete_refuses_when_the_template_chain_cannot_be_read() {
+    let (_dir, _, solution) = solution();
+    let mut fake = Fake::new(&[("Things", "Acme.Files")]);
+    fake.template_xml.insert(
+        "Acme.Files".into(),
+        r#"<Thing name="Acme.Files" thingTemplate="Acme.Files_TT"/>"#.into(),
+    );
+    fake.template_xml
+        .insert("Acme.Files_TT".into(), "<not xml".into());
+    let prepared = prepare(&solution, &["Things/Acme.Files".to_string()], false).unwrap();
+    let result = run(
+        &fake,
+        &solution,
+        prepared,
+        true,
+        ack(false, false, false),
+        "2026-10-02",
+    );
+    assert!(matches!(result, Err(DeleteError::Remote { .. })));
+    assert!(fake
+        .calls
+        .borrow()
+        .iter()
+        .all(|call| !call.starts_with("DELETE")));
+}

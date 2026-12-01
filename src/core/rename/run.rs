@@ -298,12 +298,17 @@ fn verify_before_writing(
     options: &RunOptions,
     scratch_hook: &mut dyn FnMut(&Solution),
 ) -> Result<Verified, RenameError> {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let scratch = std::env::temp_dir().join(format!(
-        "twaco-verify-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
+    // The system creates the folder fresh, with owner-only access, so no other process can
+    // plant or reuse it. Dropping the guard removes it.
+    let guard = match tempfile::Builder::new().prefix("twaco-verify-").tempdir() {
+        Ok(guard) => guard,
+        Err(error) => {
+            return Ok(Verified::Skipped(format!(
+                "no scratch folder could be created: {error}"
+            )))
+        }
+    };
+    let scratch = guard.path().to_path_buf();
     let result = (|| {
         let mut total = 0;
         match copy_workspace(&solution.root, &scratch, &mut total) {
@@ -380,7 +385,7 @@ fn verify_before_writing(
             })
         }
     })();
-    let _ = std::fs::remove_dir_all(&scratch);
+    drop(guard);
     result
 }
 

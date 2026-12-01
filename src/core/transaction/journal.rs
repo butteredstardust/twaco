@@ -40,8 +40,6 @@ pub(crate) enum Kind {
     Move,
 }
 
-impl Kind {}
-
 /// One file change. Paths are relative to the workspace root and written with `/`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Step {

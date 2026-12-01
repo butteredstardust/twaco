@@ -218,6 +218,13 @@ mod tests {
             },
             ErrorCode::RollbackFailed,
         );
+        is(
+            TransactionError::Unrecorded {
+                why: text(),
+                journal: path(),
+            },
+            ErrorCode::IoError,
+        );
     }
 
     #[test]
@@ -441,6 +448,7 @@ mod tests {
             },
             ErrorCode::RollbackFailed,
         );
+        is(RenameError::Unrecorded { why: text() }, ErrorCode::IoError);
         is(
             RenameError::Io {
                 path: path(),

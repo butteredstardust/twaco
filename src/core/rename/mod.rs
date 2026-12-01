@@ -481,6 +481,10 @@ pub enum RenameError {
         original: Box<RenameError>,
         leftover: Vec<PathBuf>,
     },
+    /// Every file is renamed; only the transaction journal is unfinished. Do not retry.
+    Unrecorded {
+        why: String,
+    },
 }
 
 impl fmt::Display for RenameError {
@@ -575,6 +579,9 @@ impl fmt::Display for RenameError {
                 "cannot apply planned edits to {}: {why}; run the rename again",
                 path.display()
             ),
+            RenameError::Unrecorded { why } => {
+                write!(f, "the rename is applied; do not run it again: {why}")
+            }
             RenameError::RollbackFailed { original, leftover } => write!(
                 f,
                 "rename failed ({original}) and rollback left paths requiring repair: {}",
@@ -613,7 +620,7 @@ impl Coded for RenameError {
             Self::GatesFail { .. } | Self::Preflight { .. } => ErrorCode::GateFailed,
             Self::Stale { .. } | Self::PlanChanged { .. } => ErrorCode::StalePlan,
             Self::RollbackFailed { .. } => ErrorCode::RollbackFailed,
-            Self::Io { .. } | Self::Apply { .. } => ErrorCode::IoError,
+            Self::Io { .. } | Self::Apply { .. } | Self::Unrecorded { .. } => ErrorCode::IoError,
             Self::Xml { .. }
             | Self::Splice { .. }
             | Self::InvalidLedger { .. }

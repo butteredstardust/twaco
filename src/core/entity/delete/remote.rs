@@ -116,7 +116,11 @@ pub(crate) fn incoming_dependencies(
             &serde_json::json!({}),
             Duration::from_secs(120),
         )?
-        .unwrap_or_else(|| serde_json::json!({ "rows": [] }));
+        // An empty reply is not "no dependents": the guard would pass on a reply that says nothing.
+        .ok_or_else(|| ServerError::InvalidResponse {
+            url: format!("{target}/Services/GetIncomingDependencies"),
+            why: "the reply is empty; expected an InfoTable with rows".to_string(),
+        })?;
     let rows = value.get("rows").and_then(Value::as_array).ok_or_else(|| {
         ServerError::InvalidResponse {
             url: format!("{target}/Services/GetIncomingDependencies"),
@@ -171,4 +175,64 @@ fn dependency_collection(entity_type: &str) -> String {
 pub struct Dependent {
     pub collection: String,
     pub name: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::profile::Profile;
+    use std::io::{Read, Write};
+
+    /// Answer one request with `200` and `reply`.
+    fn serve(reply: &'static str) -> (String, std::thread::JoinHandle<()>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 8192];
+            let mut request = Vec::new();
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let read = stream.read(&mut buffer).unwrap();
+                assert!(read > 0);
+                request.extend_from_slice(&buffer[..read]);
+            }
+            // The request body is small and arrives with the headers or just after.
+            std::thread::sleep(Duration::from_millis(50));
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            )
+            .unwrap();
+        });
+        (format!("http://{address}/Thingworx/"), handle)
+    }
+
+    fn incoming(reply: &'static str) -> Result<Vec<Dependent>, ServerError> {
+        let (url, server) = serve(reply);
+        let client = Client::new(Profile {
+            url,
+            username: "u".into(),
+            password: "pw-secret-1".into(),
+            app_key: None,
+            sdk: None,
+            extra: Default::default(),
+        });
+        let result = incoming_dependencies(&client, &EntityKey::new("Things", "Acme.T").unwrap());
+        server.join().unwrap();
+        result
+    }
+
+    #[test]
+    fn a_blank_dependency_reply_is_refused_not_read_as_no_dependents() {
+        for reply in ["", "  \n"] {
+            let error = incoming(reply).unwrap_err();
+            assert!(error.to_string().contains("empty"), "{error}");
+        }
+    }
+
+    #[test]
+    fn an_empty_row_list_means_no_dependents() {
+        assert_eq!(incoming(r#"{"rows":[]}"#).unwrap(), Vec::new());
+    }
 }

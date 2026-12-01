@@ -92,6 +92,8 @@ pub enum LocalizationError {
 fn write_failure(error: &super::transaction::TransactionError) -> String {
     if error.changed_nothing() {
         format!("no localization file was changed: {error}")
+    } else if error.installed_everything() {
+        format!("every localization file was written: {error}")
     } else {
         format!("localization files were left part-written: {error}")
     }

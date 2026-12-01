@@ -117,12 +117,33 @@ fn show(digest: &Option<String>) -> String {
 /// workspace lock held, ahead of the sweep for stale temporaries.
 pub(crate) fn recover_pending(root: &Path) -> Result<Vec<Recovered>, Refusal> {
     let folder = root.join(journal::DIRECTORY);
-    let Ok(entries) = std::fs::read_dir(&folder) else {
-        return Ok(Vec::new());
+    let entries = match std::fs::read_dir(&folder) {
+        Ok(entries) => entries,
+        // No folder means no journal. Any other failure hides journals, so it must refuse.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(Refusal(format!(
+                "recovery refused: {} cannot be listed ({error}). Fix its permissions; a \
+                 pending journal may be hidden.",
+                folder.display()
+            )))
+        }
     };
-    let mut files: Vec<_> = entries
-        .flatten()
-        .map(|entry| entry.path())
+    let mut paths = Vec::new();
+    for entry in entries {
+        match entry {
+            Ok(entry) => paths.push(entry.path()),
+            Err(error) => {
+                return Err(Refusal(format!(
+                    "recovery refused: an entry of {} cannot be read ({error}). A pending \
+                     journal may be hidden.",
+                    folder.display()
+                )))
+            }
+        }
+    }
+    let mut files: Vec<_> = paths
+        .into_iter()
         .filter(|path| {
             path.extension()
                 .is_some_and(|extension| extension == "json")

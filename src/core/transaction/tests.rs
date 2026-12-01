@@ -827,3 +827,66 @@ fn a_refused_recovery_warns_with_the_paths() {
         "{warning}"
     );
 }
+
+thread_local! {
+    pub(super) static FAIL_COMMIT_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[test]
+fn a_failed_commit_write_reports_installed_files_and_recovery_finishes_the_journal() {
+    let (_dir, root) = workspace("commit-write");
+    let lock = lock::acquire(&root, "test", &[]).unwrap();
+    FAIL_COMMIT_WRITE.with(|flag| flag.set(true));
+    let error = plan(&root).apply(&lock).unwrap_err();
+    FAIL_COMMIT_WRITE.with(|flag| flag.set(false));
+    drop(lock);
+    assert!(
+        matches!(error, TransactionError::Unrecorded { .. }),
+        "{error}"
+    );
+    assert!(!error.changed_nothing());
+    assert!(error.installed_everything());
+    assert!(
+        error.to_string().contains("every file is installed"),
+        "{error}"
+    );
+    assert!(
+        error.to_string().contains("finishes the journal"),
+        "{error}"
+    );
+    assert_after(&root);
+    let recovered = recover::recover_pending(&root).unwrap();
+    assert_eq!(recovered.len(), 1);
+    assert_after(&root);
+    assert_eq!(leftovers(&root), Vec::<String>::new());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_journal_folder_refuses_recovery_instead_of_reading_as_empty() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, root) = scratch("unreadable-journals");
+    let folder = root.join(journal::DIRECTORY);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o300)).unwrap();
+    // A superuser reads the folder anyway, so the refusal cannot be shown.
+    let readable = std::fs::read_dir(&folder).is_ok();
+    let outcome = recover::recover_pending(&root);
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    if readable {
+        return;
+    }
+    let refusal = outcome.unwrap_err();
+    assert!(refusal.0.contains("cannot be listed"), "{}", refusal.0);
+    assert!(
+        refusal.0.contains(&folder.display().to_string()),
+        "{}",
+        refusal.0
+    );
+}
+
+#[test]
+fn a_missing_journal_folder_recovers_nothing() {
+    let (_dir, root) = scratch("no-journals");
+    assert!(recover::recover_pending(&root).unwrap().is_empty());
+}
