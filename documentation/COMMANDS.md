@@ -1,8 +1,8 @@
 # Commands
 
 Every twaco command and flag, from `twaco` run with no arguments. Commands that change a server
-print a plan unless given `--apply`; `call` is the exception, because twaco cannot tell whether a
-service writes. A server command takes `--profile <name>` (default: `default`); see
+print a plan unless given `--apply`. `call` runs a service at once only when the service reads.
+`db query` always runs, and only reads. A server command takes `--profile <name>` (default: `default`); see
 [Configuration](CONFIGURATION.md#server-profiles). `twaco <command> --help` shows one command.
 
 ## Set up

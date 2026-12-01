@@ -18,7 +18,7 @@ implementations.
   outcome, not an error.
 - **An error** that wraps the domain's own errors without flattening them, with a `Coded` impl so
   every failure keeps its stable `ErrorCode`, and a `Display` that is the message both front ends
-  show today.
+  show.
 - **An executor**: `execute(solution, &request, open, &mut Notices) -> Result<Outcome, Error>`,
   where `open` builds the remote from a loaded profile so a test supplies a fake. It owns:
   - **the lock**: taken through `commands::lock_workspace`, only when applying and only when the
@@ -31,12 +31,33 @@ implementations.
 ## What an adapter holds
 
 - The command line: flags to a request, the executor call, `print_notices`, then the outcome as
-  the lines and exit status the command has always printed. The adapter takes no lock itself.
-- MCP: arguments to a request, the executor call, then the outcome as the JSON the tool has
-  always returned, with `notices` added when there are any. The tool takes no lock itself.
+  the lines and exit status of the command. The adapter takes no lock itself.
+- MCP: arguments to a request, the executor call, then the outcome as the tool's JSON result,
+  with `notices` added when there are any. The tool takes no lock itself.
 
 Output is not the outcome's job: the outcome is not a wire format, and a field is not added to it
 because one front end prints it.
+
+This diagram shows one call through the facade. A plan takes no lock. An apply takes the lock only
+when the command writes the workspace, and backs up first only when the apply is risky.
+
+```mermaid
+sequenceDiagram
+    participant A as CLI or MCP adapter
+    participant E as Executor (core/commands)
+    participant S as Server or files
+    A->>E: Request (parsed arguments)
+    E->>E: load the profile
+    alt plan
+        E->>S: read only
+        E-->>A: Outcome (plan), or Error if the plan is refused<br/>or a read fails
+    else apply
+        E->>E: take the workspace lock (if it writes files)
+        E->>S: back up if risky, then write
+        E-->>A: Outcome (applied) or Error
+    end
+    A->>A: project the Outcome to text, JSON or an MCP result
+```
 
 ## Rules for moving a command onto the facade
 

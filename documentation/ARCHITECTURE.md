@@ -38,8 +38,9 @@ These decide most design questions. A change that breaks one needs a very good r
    boundaries. Scripts follow the same rule: an ECMAScript parser (swc) reads them for byte
    spans only, and its output is never printed back.
 2. **The server is someone else's.** Every command that writes to a server plans unless told
-   to act; CLI `call` is the exception, since twaco cannot know whether a service writes. Deletes
-   are dependency-guarded and confirmed absent. Conflicts are refused rather than resolved. A gate that cannot run fails closed.
+   to act. CLI `call` runs at once only for a service it can show reads. `db query` runs
+   read-only SQL. Deletes are dependency-guarded and confirmed absent. Conflicts are refused
+   rather than resolved. A gate that cannot run fails closed.
 3. **Summaries first.** Results, on the command line and over MCP, lead with counts and the
    first few items; detail is asked for. An agent's context is a budget.
 4. **Offline unless it must not be.** Profiles are read only by commands that talk to a
@@ -51,15 +52,7 @@ These decide most design questions. A change that breaks one needs a very good r
 
 ## Layers
 
-```text
-main.rs  mcp/                   front ends: parse arguments, call core, print or return JSON
-   \      /
-  core::{commands, workflow}    orchestration shared by both: command policy; sync, extract, fmt, types refresh
-       |
-  core::{deploy, push, adopt, status, check, package, catalog, guide, ...}   features
-       |
-  core::{scan, splice, sidecar, entity, workspace, config, profile, server, lock}  foundations
-```
+The diagram above shows the layers: front ends, then `core::{commands, workflow}` (command policy, plus sync, extract, fmt and types refresh), then features, then foundations.
 
 Modules that belong to one domain nest under it: `core::mashup::*`, `core::rename::*` and
 `core::entity::*`. `mcp` is part of the library, but `src/main.rs` and `src/cli/` are a separate
@@ -73,21 +66,21 @@ item's signature needs it). An item that only unit tests use is `#[cfg(test)]`.
 | --- | --- |
 | `scan` | Tokenises XML into spans (start, end, empty, text, CDATA, comment), validating UTF-8 and refusing markup it would have to guess at. Finds an attribute's span in a tag. |
 | `splice` | Applies non-overlapping span replacements to a document. |
-| `script` | Parses one service script as ECMAScript and returns facts with byte spans: identifiers and their roles, member accesses and calls, variables bound to a Thing, strings, comments. A script the parser refuses yields no facts, and the rename passes leave it for review. |
+| `script` | Parses a service script as ECMAScript and returns facts with byte spans: identifiers, member accesses, calls, Thing variables, strings, comments. A script the parser refuses yields no facts, and the rename passes leave it for review. |
 | `entity` | Reads which entity a document is: collection, name, project. Its submodules hold the entity commands (see Features). |
 | `entity::key` | Validates entity and service-call addresses, preserving whether a service target was a bare Thing or a qualified entity. |
-| `index` | The solution as one immutable graph (petgraph) of what depends on what: entities and projects as nodes, references as edges that say how sure they are (structural, resolved, review). Answers dependents, inheritance, cycles and reachability, and lists what it could not read so a command can say what it left out. |
-| `workspace` | Finds a solution's entity files, reports unreadable ones and links, and reads and writes sidecars atomically; `atomic_replace` is the one way any file that may exist is replaced. A bare REST entity read is reported as unreadable so it can be fetched again as an `<Entities>` export. |
+| `index` | The solution as one immutable graph (petgraph) of dependencies. References are edges that say how sure they are (structural, resolved, review). Lists what it could not read, so a command can say what it left out. |
+| `workspace` | Finds a solution's entity files, reports unreadable ones and links, and reads and writes sidecars atomically. `atomic_replace` is the one way to replace a file that may exist. A bare REST entity read is reported as unreadable, so it can be fetched again as an `<Entities>` export. |
 | `sidecar`, `datashape`, `datatable`, `mashup` | Extract and sync each sidecar kind, including script-only inherited-service overrides. |
 | `normalise` | The comparison form of an entity: what ThingWorx changes on its own is removed, so the repository and server versions compare by content. |
-| `server_owned` | Validated ownership selectors shared by hashes, status, push, deploy and adopt; omits selected comparison nodes and transfers only scanner spans, keeping server values in memory. |
+| `server_owned` | Validated ownership selectors shared by hashes, status, push, deploy and adopt. It omits selected comparison nodes and transfers only scanner spans, so server values stay in memory. |
 | `config`, `profile` | `twaco.toml` and server profiles. |
 | `codes` | Stable error categories shared by front-end adapters. |
 | `server` | The HTTP client (ureq): REST entity reads, services, Importer, Exporter, file repositories, extension uploads. Credentials are redacted from every `Debug` and error. |
 | `lock` | One writer per workspace, with stale-lock detection; sweeps every hidden temporary a crashed write left. |
 | `parallel` | Bounded parallel map, for server calls. Workers enter the caller's tracing span. |
-| `progress` | The `Progress` trait for long operations: `start`, `advance`, `message`, `finish`, and a no-op default. `parallel::map_progress` reports from its workers. The CLI draws bars on stderr, and MCP sends `notifications/progress`. A message holds entity and phase names only. |
-| `diagnostics` | Installs the `tracing` subscriber when `--log`, `--log-file`, `TWACO_LOG` or `TWACO_LOG_FILE` asks. Writes to stderr or a file, never stdout. Log fields hold no credential: scrub a server URL with the client's secrets first. |
+| `progress` | The `Progress` trait for long operations: `start`, `advance`, `message`, `finish`, and a no-op default. `parallel::map_progress` reports from its workers. The CLI draws bars on stderr. MCP sends `notifications/progress`. A message holds entity and phase names only. |
+| `diagnostics` | Installs the `tracing` subscriber when `--log`, `--log-file`, `TWACO_LOG` or `TWACO_LOG_FILE` asks. Writes to stderr or a file, never stdout. A log field holds no credential: scrub a server URL with the client's secrets before you log it. |
 
 ### Features
 
@@ -100,7 +93,7 @@ item's signature needs it). An item that only unit tests use is `#[cfg(test)]`.
 | `bundle`, `deploy` | `bundle`, `deploy`: ordered bundles, live parse, import, read-back, deploy services, baseline |
 | `adopt` | `adopt`: a designer's export against the repository |
 | `config_table` | `config-table` |
-| `refs`, `rename` (`identity`, `field`, `table`, `member`, `run`, `apply`, `scan`, `property`, `sql`), `dbinfo` | `rename entity`, `prefix`, `field`, `service`, `param`, `table`, `property`: one matching rule (`refs`), one planner per rename family, a transaction with rollback (`apply`), a scratch-copy check before the first write (`run`), and the database half from parsed `GetDBInfo` literals (`dbinfo`, `rename::sql`) |
+| `refs`, `rename` (`identity`, `field`, `table`, `member`, `run`, `apply`, `scan`, `property`, `sql`), `dbinfo` | `rename entity`, `prefix`, `field`, `service`, `param`, `table`, `property`: one matching rule (`refs`), one planner per rename family, a transaction with rollback (`apply`), a scratch-copy check before the first write (`run`), and the database half (`dbinfo`, `rename::sql`). |
 | `relocate` | `move`, `copy`: a member's definition and implementation spliced from one entity's XML into another's, re-indented, with the sidecars and the callers it breaks |
 | `retemplate` | `retemplate`: the entity's inheritance changed in place, with the effective members compared before and after |
 | `backup` | the backup sets taken before a delete or a forced overwrite, and `entity restore` |
@@ -109,36 +102,31 @@ item's signature needs it). An item that only unit tests use is `#[cfg(test)]`.
 | `db` | `db run`, `db query`, `db clean`: SQL through a throwaway Database Thing |
 | `logs`, `settings` | `logs`, `logs level`, `settings` |
 | `repo`, `extensions`, `export`, `imports` | `repo`, `ext`, `export`, `import` |
-| `requirements` | `requirements init`, `requirements check`: external entity and Project dependency collection, the reviewed requirements.toml contract, offline gate and read-only server verification |
+| `requirements` | `requirements init`, `requirements check`: the reviewed requirements.toml contract for external entities and Projects, an offline gate and read-only server verification. |
 | `package` | `package`: bundles, source-control zips, extension packages |
 | `commands` | One module per state-changing command that holds its policy (lock, profile, plan versus apply, backup) as a request, a typed outcome and an executor; the CLI and MCP adapters only parse and project. See [COMMAND_FACADE.md](COMMAND_FACADE.md). |
-| `mcp/requests`, `mcp/registry.rs`, `mcp/outputs.rs` | MCP boundary request objects, the one table that defines every tool, and the shape of each tool's result, published as its `outputSchema`. See [MCP schemas](MCP_SCHEMAS.md). |
-| `transaction` | Local file changes that survive a crash: a journal written before the first change, stages and backups beside each file, and recovery on the next workspace lock that finishes the operation, undoes it, or refuses and names every path when a person has edited something. Used by `new building-block`, `move`, `copy` and `rename`; the other multi-file commands follow. See [TRANSACTIONS.md](TRANSACTIONS.md). |
+| `mcp/requests`, `mcp/registry.rs`, `mcp/outputs.rs` | MCP request objects, the one table that defines every tool, and the shape of each tool's result (its `outputSchema`). See [MCP schemas](MCP_SCHEMAS.md). |
+| `transaction` | Local file changes that survive a crash: a journal written before the first change, stages and backups beside each file, and recovery on the next workspace lock that finishes the operation, undoes it, or refuses and names every path when a person has edited something. Used by the commands that [MUTATION_CLASSES.md](MUTATION_CLASSES.md) classes as multi-file atomic. That page names the guarantee per command. See [TRANSACTIONS.md](TRANSACTIONS.md). |
 | `docs` | `twaco docs`: the solution written down as deterministic Markdown or JSON, from the index, the catalog and the DataShape model; it says what it does not cover (permissions, run-time references). |
 | `catalog` | `catalog`, on the same model `types` builds |
 | `contract` | `contract diff`: offline public contract comparison against a git revision's own solution, ledger renames and current repository callers |
 | `widgets` (+ `widgets/catalog.json`, generated by `scripts/generate_widget_catalog.mjs`) | `widgets`: the embedded ThingWorx 10.2 widget catalogue (defaults, binding contracts, events, services; function widgets from the 10.2 builder) |
-| `widget_cache` | `widgets --platform`, `widgets --webapp`: the legacy and extension widgets of an installation, contracts read statically with swc (`extension_widgets::read_report`) into `.twaco/widgets.json`; `Solution::load` installs it per thread, and widget lookups consult it after the embedded catalogue, which wins |
+| `widget_cache` | `widgets --platform`, `widgets --webapp`: the legacy and extension widgets of an installation, read statically with swc (`extension_widgets::read_report`) into `.twaco/widgets.json`. `Solution::load` installs the cache per thread. Lookups consult the cache after the embedded catalogue, which wins. |
 | `mashup::templates` (+ `mashup/templates/layouts/*.json`), `mashup::templates_view` | `mashup templates`; the layout templates, as data, that `mashup new` builds from |
-| `mashup::layout` (+ `layout/legacy.json`, `layout/v1.json`) | The layout rule table: ordered rules with stable ids, typed `when` predicates and decisions (surface, size, gutter, align, justify, props), first match per decision. The template files are skeletons whose layout properties read `"@rule"`; `legacy` preserves unversioned mashup output; ordinary new mashups default to `v1`, and edits keep the document's stored rule set. `layout::context` builds the question (an operation or a document node: template and slot, widget, `op`, `label`, facts such as authored or row-of-panels) and `layout::resolve` evaluates it into decisions with the rule id of each; authoring (`add`, `add-contained`, `set`, recipes, `edit.rs` row reflow), `mashup::validate` (advisories only) and `mashup::why` all call it, so they cannot disagree. An explicit authored setting (`twacoLayoutAuthored`) wins over the table. `tests/mashup_layout.rs` holds template and authoring output to `tests/fixtures/mashup/layout/` and `tests/mashup_why.rs` holds `mashup why` output to `tests/fixtures/mashup/why/` (`TWACO_BLESS=1`). |
+| `mashup::layout` (+ `layout/legacy.json`, `layout/v1.json`) | The layout rule table: ordered rules with stable ids, typed `when` predicates and decisions. `layout::resolve` evaluates a `layout::context` question into decisions. Authoring, `mashup::validate` and `mashup::why` all call it, so they cannot disagree. An explicit `twacoLayoutAuthored` setting wins. Templates mark rule-decided properties as `"@rule"`. `legacy` preserves unversioned output. New mashups default to `v1`, and edits keep the stored rule set. `tests/mashup_layout.rs` and `tests/mashup_why.rs` hold output to fixtures (`TWACO_BLESS=1`). See [Mashup layout](MASHUP_LAYOUT.md). |
 | `mashup::edit`, `mashup::address` | The mashup content as an editable document (placement by the responsive layout, id allocation, structural problems) and the address language `bind`/`on`/`describe` share |
-| `mashup::authoring` (`new`, `add`, `bind`, `on`, `end`, `parameter`, `event`, `recipes`) | `mashup new`, `add`, `add-contained`, `bind`, `on`, `param`, `event`, `recipe`: plans over the content and the entity XML, written through `mashup::sync`, `splice` and one transaction (a parameter's every copy, in the mashup and every container or navigation function that shows it, changes together) |
+| `mashup::authoring` (`new`, `add`, `bind`, `on`, `end`, `parameter`, `event`, `recipes`) | `mashup new`, `add`, `add-contained`, `bind`, `on`, `param`, `event`, `recipe`: plans over the content and the entity XML, written through `mashup::sync`, `splice` and one transaction. A parameter's every copy changes together. |
 | `mashup::tokens` (`convergence.yaml`, `clean.yaml`, `brutalist.yaml`, `mapping.txt`) | Offline design-token inheritance and resolution shared by page specs, recipe surfaces, command styling and native StyleTheme generation; convergence preserves the kit values. |
-| `mashup::page` (`schema`, `elements`, `components`, `extract`, `ids`, `compile`, `baseline`, `merge`, `build`), `mashup::authoring::session` | Offline page-spec compiler and baseline-aware build: strict located YAML, stable IDs, keyed three-way merging with hand edits, and journaled atomic application through the command facade. See [Page specs](PAGE_SPECS.md). |
+| `mashup::page` (`schema`, `elements`, `components`, `extract`, `ids`, `compile`, `baseline`, `merge`, `build`), `mashup::authoring::session` | Offline page-spec compiler and baseline-aware build: strict located YAML, stable IDs, keyed three-way merging with hand edits, journaled atomic application through the command facade. See [Page specs](PAGE_SPECS.md). |
 | `mashup::describe`, `mashup::validate`, `contained_check` | `mashup describe`, `mashup validate`, and the `contained mashups` gate of `check` |
 | `guide`, `help`, `javadoc` | `guide` (topics in `knowledge/`, compiled in), `help`, `javadoc` (fetched and cached) |
 | `init`, `doctor` | `init`, `doctor` |
 
 ## Testing
 
-- **Unit tests** sit beside the code they test. A server is replaced by a fake behind a small
-  trait (`Remote`) or a local TCP listener, so no test needs ThingWorx.
+- **Unit tests** sit beside the code. A fake behind the `Remote` trait or a local TCP listener replaces the server.
 - **`tests/offline.rs` and `tests/call.rs`** run the built binary end to end.
-- **`tests/corpus.rs`** asserts the round-trip properties over real repositories: tokens tile
-  every document; a no-op edit is the identity; extraction then sync changes nothing; the
-  committed sidecars are reproduced byte for byte. Point `TWACO_CORPUS` at one or more real
-  ThingWorx repositories (separated as `PATH` is) to run them; without it they skip. These
-  are the tests to run after touching `scan`, `splice` or any sidecar module.
+- **`tests/corpus.rs`** checks round-trip properties over real repositories. Set `TWACO_CORPUS` after you touch `scan`, `splice` or a sidecar module.
 
 See [Testing](TESTING.md) for commands.
 
@@ -173,6 +161,6 @@ See [Testing](TESTING.md) for commands.
    `commands::lock_workspace`, so both front ends take it the same way (see
    [COMMAND_FACADE.md](COMMAND_FACADE.md)).
 5. Regenerate [Commands](COMMANDS.md) with `TWACO_BLESS=1 cargo test --bin twaco commands_md`, and document
-   the command wherever it belongs in the user guide.
+   the command wherever it belongs in [the documentation index](README.md).
 6. Classify the command in [Mutation classes](MUTATION_CLASSES.md); its coverage test fails
    until the CLI command and MCP tool each have a row.

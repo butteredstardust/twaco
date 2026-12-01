@@ -2,7 +2,7 @@
 
 twaco changes several local files in one operation when it renames an entity, moves a service or
 creates a building block. The transaction module (`src/core/transaction/`) makes such an
-operation survive a crash: a killed process or a power cut between two writes no longer leaves the
+operation survive a crash: a killed process or a power cut between two writes does not leave the
 workspace half changed. The next twaco command that takes the workspace lock finishes the
 operation or undoes it.
 
@@ -10,12 +10,14 @@ Before any workspace write, the lock also refuses a `.twaco`, sidecar, project, 
 localization path that is a symbolic link or Windows junction, so twaco never writes outside the
 solution through one.
 
-`new building-block`, `move`, `copy`, `adopt` and every `rename` use it, one transaction for the
-whole operation. `extract` uses one per entity: an entity's sidecars change together, and entities
-stay independent, so one that fails is reported and the others are still extracted. `fmt` also
-uses one per entity, staging formatted scripts and the shared sync plan before writing either.
-A refused sync writes nothing for that entity; a failed write rolls its transaction back. A file that
-already holds what it should adds no step, so an extract that changes nothing writes nothing.
+The commands that [MUTATION_CLASSES.md](MUTATION_CLASSES.md) classes as multi-file atomic use it,
+one transaction for the whole operation. Examples: `new building-block`, `move`, `copy`, `adopt`, every `rename`, `reproject`,
+`entity pull`, `repo pull`, `localization`, `mashup`, `permissions apply` and `network import`.
+`extract` uses one per entity: an entity's sidecars change together, and entities stay independent.
+A failing entity is reported, and twaco extracts the others. `fmt` also uses one per entity.
+It stages formatted scripts and the shared sync plan before it writes either. A refused sync writes
+nothing for that entity. A failed write rolls its transaction back. A file that already holds what it
+should adds no step, so an extract that changes nothing writes nothing.
 `sync` needs none: it works out an entity file's new bytes in memory, every kind of sidecar in
 turn, and replaces the file once, so a crash leaves it as it was or as it should be. Each
 command's entry in [MUTATION_CLASSES.md](MUTATION_CLASSES.md) says what it guarantees.
@@ -48,6 +50,31 @@ command's entry in [MUTATION_CLASSES.md](MUTATION_CLASSES.md) says what it guara
 
 Stages and backups are not `*.twaco-tmp` files, so the lock's sweep for stale temporaries never
 touches them.
+
+## States
+
+`staging`, `applying` and `committed` are the three states a journal records. `cleaned`, `rolledForward`,
+`rolledBack` and `refused` are outcomes of recovery. They are not recorded in the journal. Recovery
+reaches `cleaned` by two more paths: a `committed` journal left behind, and a `staging` journal whose paths fail the path check. Recovery
+reads the files, so a `staging` journal whose files already hold their after state is treated as
+`applying`.
+
+```mermaid
+stateDiagram-v2
+    [*] --> staging: journal written,<br/>new bytes and backups staged
+    staging --> applying: destinations replaced<br/>one at a time
+    applying --> committed: all steps done
+    committed --> [*]: stages, backups and<br/>journal removed
+    committed --> cleaned: recovery, journal<br/>left behind
+    staging --> cleaned: recovery, every file<br/>in its before state
+    applying --> cleaned: recovery, every file<br/>in its before state
+    applying --> rolledForward: recovery, staged bytes<br/>match and are intact
+    applying --> rolledBack: recovery, no roll-forward<br/>and backups intact
+    applying --> refused: a file holds neither state
+    cleaned --> [*]
+    rolledForward --> [*]
+    rolledBack --> [*]
+```
 
 ## Recovery
 

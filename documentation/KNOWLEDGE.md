@@ -84,6 +84,8 @@ twaco help search "configuration tables"
 twaco help page <page> --section "Creating a Configuration Table"
 ```
 
+![Output of `twaco help search "thing subscriptions"`: three help pages, each with its path and a one-line summary](images/help-search.png)
+
 ## `twaco javadoc`
 
 The ThingWorx Platform Java API documentation, version 10.1.0, the one PTC publishes.
@@ -97,6 +99,8 @@ twaco javadoc service 'Resources["InfoTableFunctions"].Sort'
 twaco javadoc service Things/Acme.Pump.GetPropertyValues
 ```
 
+![Output of `twaco javadoc search InfoTable`: ten matching classes and members, with their packages](images/javadoc-search.png)
+
 `service` takes a service the way a script, a log or a REST path writes it, and finds the class
 that documents it: a Resource is its own class, any other entity its type's (`Thing`,
 `ThingTemplate`, ...), and a member that class does not declare is looked for in the classes it
@@ -106,6 +110,13 @@ It is most useful for two things: the Java methods of objects a script holds (`I
 `ValueCollection`, `Thing`), and the exact parameter names of Resource services. `Sort` takes
 `ascending`, not `isAscending`, and a call with the wrong name does not fail; the parameter
 simply never arrives.
+
+`twaco javadoc search`, `class` and `service` search the public API documentation. By default
+they use the cached public 10.1 documentation. To read the matching documentation shipped with a
+ThingWorx Extension SDK offline, pass `--sdk <path>`, set `TWACO_SDK`, or set `sdk = "..."` in the
+selected local server profile. A path may be the SDK zip, its extracted folder, or its
+`thingworx-javadocs-*.jar`; the jar is read in place and `--refresh` does not apply. JSON results
+keep a `jar:file:` URL and report the SDK version.
 
 ## Writing your own
 
