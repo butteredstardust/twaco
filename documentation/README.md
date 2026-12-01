@@ -91,6 +91,7 @@ until `--apply`; `sync` and `deploy` take them to the server.
 ## By type
 
 - Tutorial: [Quick start](QUICK_START.md), [First page](FIRST_PAGE.md).
-- How-to: [Install](INSTALL.md), [Repository](REPOSITORY.md), [Deploy](DEPLOY.md), [Collaboration](COLLABORATION.md), [Refactoring](REFACTORING.md), [Entities](ENTITIES.md), [Extensions](EXTENSIONS.md), [Mashups](MASHUPS.md), [Permissions](PERMISSIONS.md), [Server tools](SERVER_TOOLS.md), [Releases](RELEASES.md).
-- Reference: [Commands](COMMANDS.md), [Configuration](CONFIGURATION.md), [Gates](GATES.md), [Page specs](PAGE_SPECS.md), [Mashup recipes](MASHUP_RECIPES.md), [Mashup collections](MASHUP_COLLECTIONS.md).
+- How-to: [Install](INSTALL.md), [Repository](REPOSITORY.md), [Deploy](DEPLOY.md), [Collaboration](COLLABORATION.md), [Refactoring](REFACTORING.md), [Entities](ENTITIES.md), [Extensions](EXTENSIONS.md), [Mashups](MASHUPS.md), [Permissions](PERMISSIONS.md), [Server tools](SERVER_TOOLS.md), [Releases](RELEASES.md), [Testing](TESTING.md).
+- Reference: [Commands](COMMANDS.md), [Configuration](CONFIGURATION.md), [Gates](GATES.md), [Page specs](PAGE_SPECS.md), [Mashup recipes](MASHUP_RECIPES.md), [Mashup collections](MASHUP_COLLECTIONS.md), [MCP server](MCP_SERVER.md), [Knowledge](KNOWLEDGE.md), [MCP schemas](MCP_SCHEMAS.md), [Mutation classes](MUTATION_CLASSES.md).
 - Explanation: [How twaco works](HOW_TWACO_WORKS.md), [Mashup layout](MASHUP_LAYOUT.md), [Architecture](ARCHITECTURE.md), [Command facade](COMMAND_FACADE.md), [Transactions](TRANSACTIONS.md).
+- Short list: [User guide](USER_GUIDE.md), a one-page list of the how-to pages.

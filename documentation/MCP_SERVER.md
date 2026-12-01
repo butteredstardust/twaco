@@ -81,10 +81,10 @@ claude mcp add twaco -- twaco mcp --tools core,mashup
 ## How the tools behave
 
 - **Dry runs by default.** Every tool that changes a server takes `dry_run`, which defaults to
-  `true`: the result is the plan. The agent passes `dry_run: false` to act. That includes
-  `call`, because twaco cannot know whether a service writes. `db_query` has none: it runs
-  read-only SQL through a temporary Thing it deletes again, and `db_clean` removes one a crash
-  left behind.
+  `true`: the result is the plan. The agent passes `dry_run: false` to act. `call` runs at once
+  only when the service reads (see [Server tools](SERVER_TOOLS.md)); it plans every other
+  service. `db_query` has no `dry_run`: it runs read-only SQL through a temporary Thing it
+  deletes again, and `db_clean` removes one a crash left behind.
 - **Summaries first.** A result is a compact summary: counts, the first few items, what to ask
   for next. `detail: true` returns everything. A check over a large solution costs a few
   hundred tokens, not tens of thousands.
@@ -214,7 +214,7 @@ in its text block. It has no `structuredContent`, which is kept for results that
 | `widgets` | no | The embedded ThingWorx 10.2 widget catalogue, or one widget's properties, events and services |
 | `retemplate` | workspace | Change a template, base template or implemented shapes, with a report of what is gained and lost; plan by default |
 | `permissions` | no | Compare entities' permissions in the repository with the server's |
-| `permissions_init` | workspace | Draft a `permissions.toml` for each project without one, from what it grants today; plan by default |
+| `permissions_init` | workspace | Draft a `permissions.toml` for each project without one, from the permissions it grants; plan by default |
 | `permissions_audit` | no | Check each project's `permissions.toml` against the entity XML; `server: true` also against the server |
 | `permissions_apply` | workspace | Write each project's policy into its entity XML; plan by default |
 | `permissions_push` | server | Make the server's permission sets exactly the repository's; plan by default |
@@ -275,8 +275,9 @@ Every command has a tool except these two, each for a reason:
 
 These differ on purpose:
 
-- **`call` plans by default** over MCP and acts on the command line: a person typing `twaco call`
-  means it, and twaco cannot tell which services write.
+- **`call` plans a write by default**, over MCP and on the command line alike. A service that
+  reads runs at once in both. The command line plans until `--apply`; MCP plans until
+  `dry_run: false`.
 - **`adopt` is two tools.** `adopt_report` compares and writes nothing; `adopt_apply` writes
   without a dry run, as one transaction. `reverts` in the report is what `--fail-on-revert` fails
   on.

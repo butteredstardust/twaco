@@ -84,6 +84,8 @@ twaco help search "configuration tables"
 twaco help page <page> --section "Creating a Configuration Table"
 ```
 
+![Output of `twaco help search "thing subscriptions"`: three help pages, each with its path and a one-line summary](images/help-search.png)
+
 ## `twaco javadoc`
 
 The ThingWorx Platform Java API documentation, version 10.1.0, the one PTC publishes.
@@ -96,6 +98,8 @@ twaco javadoc class InfoTable
 twaco javadoc service 'Resources["InfoTableFunctions"].Sort'
 twaco javadoc service Things/Acme.Pump.GetPropertyValues
 ```
+
+![Output of `twaco javadoc search InfoTable`: ten matching classes and members, with their packages](images/javadoc-search.png)
 
 `service` takes a service the way a script, a log or a REST path writes it, and finds the class
 that documents it: a Resource is its own class, any other entity its type's (`Thing`,

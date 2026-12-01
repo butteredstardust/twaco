@@ -12,7 +12,7 @@ cargo test --doc
 # crash-recovery tests
 cargo nextest run --features test-failpoints -E 'test(transaction) | test(crash)'
 
-# cargo test still works when its libtest behavior is useful
+# cargo test runs the libtest harness when you need it
 cargo test
 cargo clippy --all-targets        # lints
 cargo fmt --all --check           # formatting; `cargo fmt` fixes it

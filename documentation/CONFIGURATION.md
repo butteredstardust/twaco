@@ -12,6 +12,84 @@ twaco reads these configuration files:
 `twaco init` proposes a `twaco.toml` from the entities themselves; most solutions need little
 beyond what it writes.
 
+## Contents
+
+- [Server profiles](#server-profiles): how to reach a server.
+- [`requirements.toml`](#requirementstoml): the dependency contract.
+- [`twaco.toml`](#twacotoml): the solution file, one subsection per table.
+- [`permissions.toml`](#permissionstoml-who-may-use-a-project): the permission policy.
+- [Diagnostic logs](#diagnostic-logs), [Progress](#progress) and [Colour](#colour).
+
+## Server profiles
+
+A profile is a TOML file named after it, `<name>.toml`, looked for in this order:
+
+1. `.twaco/profiles/<name>.toml` in the solution;
+2. `~/.twaco/profiles/<name>.toml` in your home folder.
+
+```toml
+url = "http://localhost:8080/Thingworx"   # the server's /Thingworx address
+username = "Administrator"
+password = "..."
+app_key = "..."                           # optional; alone, it replaces username and password
+database_password = "..."                 # any other key, for ${profile:key} placeholders
+allow_test_users = true                   # a test server: users seed and twaco test may act on it
+test_password = "..."                     # the password of every [[test.user]]
+sdk = "C:/ThingWorx/Extension-SDK"          # optional: Extension SDK Javadoc for `twaco javadoc`
+```
+
+Commands use the profile `default` unless given `--profile <name>`, or `profile` over MCP.
+`twaco javadoc` uses a profile's optional `sdk` only after an explicit `--sdk` (or MCP `sdk`)
+and `TWACO_SDK`; it may name the SDK download zip, an extracted SDK folder, or the
+`thingworx-javadocs-*.jar` itself. The jar is read in place and is never copied into twaco's
+cache or the repository.
+Environment variables override a profile's fields, or replace the file entirely:
+`TWACO_URL`, `TWACO_USERNAME`, `TWACO_PASSWORD` and `TWACO_APP_KEY` (or the `TWX_` spellings).
+
+twaco signs in with the username and password (Basic). A profile with an `app_key` and neither
+a username nor a password signs in with the key instead, sent as an `appKey` header; the
+server's `AllowApplicationKeyInURL` setting does not apply to a header. A profile with both keeps
+Basic, so `twaco appkey create ... --save <profile>` never changes who an existing profile acts
+as. A key acts as its user, with that user's permissions, until it expires. On ThingWorx 10.2
+the Importer, and so every deploy, accepts a key; older servers can refuse one
+with 401 or 403. Use a profile with a username and password there.
+
+A profile is only read by a command that talks to a server, so offline commands work without one. Profile values are never printed; `twaco doctor`
+shows which file or variables a profile resolved from.
+
+Keep profiles, and the backups a delete or a forced push saves, out of git: a backup holds the server's
+copy of an entity as it is, a database Thing's password included. A solution's `.gitignore` should
+hold the lines below. `twaco init --write` and `twaco init --agents` add the missing ones, and
+`twaco doctor` warns when any is missing. An ignore line does not untrack a file committed before it, so
+`twaco doctor` also asks git whether it tracks anything under `.twaco/profiles`, `.twaco/backups` or
+`.twaco/transactions` or `.twaco/handoffs`. A tracked backup is a warning. A tracked profile is a failure: history keeps it, so change the password it holds.
+
+```gitignore
+.twaco/profiles/
+.twaco/lock
+.twaco/lock.holder
+.twaco/backups/
+.twaco/handoffs/
+.twaco/transactions/
+.twaco/types/
+.twaco/platform.json
+**/services/*/jsconfig.json
+**/services/*/twaco-globals.d.ts
+```
+
+Commit `.twaco/baselines/`. It holds one file per server profile (`<profile>.json`), each
+recording every entity's state on that server at the last deploy or push (and what
+`entity status --record` adopted), so a later deploy can tell a teammate's server-side change from
+yours. twaco reads a legacy `.twaco/baseline.json` as the `default` profile's until that profile next
+records; other profiles begin without a baseline, and `entity status --all --record --profile
+<name>` gives one to every entity that already matches that server.
+
+Each recorded hash carries the version of the comparison form it was made with (`v7:...`). When a
+new twaco compares differently, an entry from the old version counts as unrecorded rather than
+as a change on both sides: an entity whose two sides match reads `no-baseline-same` and is
+recorded again by its next deploy, and `twaco doctor` counts the old entries.
+`twaco entity status --all --record` records again, at once, every entity that matches the server.
+
 ## `requirements.toml`
 
 An optional reviewed contract at the solution root, committed with the source. Draft it with
@@ -601,16 +679,53 @@ Every pattern in `twaco.toml` (`[unused] keep`, `[adopt] ignore_paths`, `[[serve
 text. `*` stands for any run of characters within one `/` step, and `**` crosses steps. Every other
 character is literal, brackets included, so `ConfigurationTable[ConnectionInfo]` means itself.
 
-### `[types]`, `[help]`, `[repositories]`, `[localization]`, `[project.localization]`, `[package]`, `[knowledge]`
+### `[types]`
 
 | Key | Meaning |
 | --- | --- |
-| `types.tsc` | The TypeScript compiler command for `types --check`, before twaco's own `-p` arguments. Default: `tsc` (`tsc.cmd` on Windows) on `PATH`. It receives no credentials, has a 600-second timeout, each output stream is capped at 16 MiB, and must report twaco's known type-error canary. TypeScript 7 reports fewer JavaScript findings than 5.x, such as a value that may be null. |
+| `types.tsc` | The TypeScript compiler command for `types --check`, before twaco's own `-p` arguments. Default: `tsc` (`tsc.cmd` on Windows) on `PATH`. |
+
+The compiler receives no credentials. It has a 600-second timeout, and each output stream is capped at 16 MiB. It must report twaco's known type-error canary. TypeScript 7 reports fewer JavaScript findings than 5.x, such as a value that may be null.
+
+### `[help]`
+
+| Key | Meaning |
+| --- | --- |
 | `help.version` | The help center release `twaco help` reads, such as `10.1`. Default: the server's version, else the newest. |
+
+### `[repositories]`
+
+| Key | Meaning |
+| --- | --- |
 | `repositories.root` | The folder holding one subfolder per FileRepository, for `repo status`, `push` and `pull`. Default `filerepository`. A pull writes only inside the solution. |
+
+### `[localization]`
+
+| Key | Meaning |
+| --- | --- |
 | `localization.root` | The folder holding localization table files. Default `localization`. Edits write only inside the solution. |
+
+### `[project.localization]`
+
+| Key | Meaning |
+| --- | --- |
 | `project.localization.prefixes` | Token-name prefixes this project owns. Default the project name followed by `.`. |
-| `package.*` | Extension metadata for `twaco package extension`: `version` (1.0.0), `group` (the solution's name), `vendor`, `minimum_thingworx` (9.0.0), `build_timeout_seconds` (1800: an extension build that runs longer is killed with its child processes). Each project's `artifactId` is its name in lower case. |
+
+### `[package]`
+
+| Key | Meaning |
+| --- | --- |
+| `package.*` | Extension metadata for `twaco package extension`. Each project's `artifactId` is its name in lower case. |
+| `package.version` | Default `1.0.0`. |
+| `package.group` | Default the solution's name. |
+| `package.vendor` | The vendor name. |
+| `package.minimum_thingworx` | Default `9.0.0`. |
+| `package.build_timeout_seconds` | Default `1800`. An extension build that runs longer is killed with its child processes. |
+
+### `[knowledge]`
+
+| Key | Meaning |
+| --- | --- |
 | `knowledge.paths` | Markdown files or folders `twaco guide` reads besides its built-in topics. Each must exist and stay inside the solution. Default: AGENTS.md, CLAUDE.md and `docs/`, where they exist. |
 
 ### `[test]` and `[[test.user]]`: test users
@@ -658,7 +773,7 @@ input.
 A project's permission policy lives in `permissions.toml` in the project's root folder (the
 `root` of its `[[project]]`). It is the source of truth for the project's permissions:
 `twaco permissions audit` checks the entity XML against it, offline, and `twaco permissions apply`
-writes it there. `twaco permissions init` drafts one from what a project grants today. A project
+writes it there. `twaco permissions init` drafts one from the permissions a project grants. A project
 without the file is left alone.
 
 The policy needs nothing from the Solution Framework. When the project has a permission helper
@@ -794,73 +909,3 @@ twaco colours status words in terminal output. Each stream is decided on its own
 
 The text is the same with and without colour. Only the escape codes differ.
 MCP output never has colour.
-
-## Server profiles
-
-A profile is a TOML file named after it, `<name>.toml`, looked for in this order:
-
-1. `.twaco/profiles/<name>.toml` in the solution;
-2. `~/.twaco/profiles/<name>.toml` in your home folder.
-
-```toml
-url = "http://localhost:8080/Thingworx"   # the server's /Thingworx address
-username = "Administrator"
-password = "..."
-app_key = "..."                           # optional; alone, it replaces username and password
-database_password = "..."                 # any other key, for ${profile:key} placeholders
-allow_test_users = true                   # a test server: users seed and twaco test may act on it
-test_password = "..."                     # the password of every [[test.user]]
-sdk = "C:/ThingWorx/Extension-SDK"          # optional: Extension SDK Javadoc for `twaco javadoc`
-```
-
-Commands use the profile `default` unless given `--profile <name>`, or `profile` over MCP.
-`twaco javadoc` uses a profile's optional `sdk` only after an explicit `--sdk` (or MCP `sdk`)
-and `TWACO_SDK`; it may name the SDK download zip, an extracted SDK folder, or the
-`thingworx-javadocs-*.jar` itself. The jar is read in place and is never copied into twaco's
-cache or the repository.
-Environment variables override a profile's fields, or replace the file entirely:
-`TWACO_URL`, `TWACO_USERNAME`, `TWACO_PASSWORD` and `TWACO_APP_KEY` (or the `TWX_` spellings).
-
-twaco signs in with the username and password (Basic). A profile with an `app_key` and neither
-a username nor a password signs in with the key instead, sent as an `appKey` header; the
-server's `AllowApplicationKeyInURL` setting does not apply to a header. A profile with both keeps
-Basic, so `twaco appkey create ... --save <profile>` never changes who an existing profile acts
-as. A key acts as its user, with that user's permissions, until it expires. On ThingWorx 10.2
-the Importer, and so every deploy, accepts a key; older servers have been seen to refuse one
-with 401 or 403, and a profile with a username and password is the answer there. A profile is only read by a command that talks to a server,
-so offline commands work without one. Profile values are never printed; `twaco doctor`
-shows which file or variables a profile resolved from.
-
-Keep profiles, and the backups a delete or a forced push saves, out of git: a backup holds the server's
-copy of an entity as it is, a database Thing's password included. A solution's `.gitignore` should
-hold the lines below. `twaco init --write` and `twaco init --agents` add the missing ones, and
-`twaco doctor` warns when any is missing. An ignore line does not untrack a file committed before it, so
-`twaco doctor` also asks git whether it tracks anything under `.twaco/profiles`, `.twaco/backups` or
-`.twaco/transactions` or `.twaco/handoffs`: a tracked backup is a warning, a tracked profile a failure (history keeps it,
-so change the password it holds).
-
-```gitignore
-.twaco/profiles/
-.twaco/lock
-.twaco/lock.holder
-.twaco/backups/
-.twaco/handoffs/
-.twaco/transactions/
-.twaco/types/
-.twaco/platform.json
-**/services/*/jsconfig.json
-**/services/*/twaco-globals.d.ts
-```
-
-Commit `.twaco/baselines/`. It holds one file per server profile (`<profile>.json`), each
-recording every entity's state on that server at the last deploy or push (and what
-`entity status --record` adopted), so a later deploy can tell a teammate's server-side change from
-yours. The former `.twaco/baseline.json` is read as the `default` profile's until that profile next
-records; other profiles begin without a baseline, and `entity status --all --record --profile
-<name>` gives one to every entity that already matches that server.
-
-Each recorded hash carries the version of the comparison form it was made with (`v7:...`). When a
-new twaco compares differently, an entry from the old version counts as unrecorded rather than
-as a change on both sides: an entity whose two sides match reads `no-baseline-same` and is
-recorded again by its next deploy, and `twaco doctor` counts the old entries.
-`twaco entity status --all --record` records again, at once, every entity that matches the server.

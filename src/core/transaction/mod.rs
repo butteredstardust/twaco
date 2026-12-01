@@ -1,10 +1,8 @@
 //! Local file changes that survive a crash.
 //!
-//! A command that must change several files (a rename, a new building block) used to undo a
-//! failure by remembering, in memory, what it had already written. A killed process or a power
-//! cut between two writes ran no undo and left the workspace half changed. A transaction writes
-//! its intent to disk first, so the next command to take the workspace lock can finish or undo
-//! what was interrupted.
+//! A command that changes several files (a rename, a new building block) writes its intent to
+//! disk first. A killed process or a power cut between two writes leaves the intent on disk. The
+//! next command to take the workspace lock finishes or undoes the interrupted operation.
 //!
 //! The protocol, with the workspace lock held throughout:
 //!

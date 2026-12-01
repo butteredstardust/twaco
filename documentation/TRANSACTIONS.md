@@ -14,7 +14,7 @@ The commands that [MUTATION_CLASSES.md](MUTATION_CLASSES.md) classes as multi-fi
 one transaction for the whole operation. Examples: `new building-block`, `move`, `copy`, `adopt`, every `rename`, `reproject`,
 `entity pull`, `repo pull`, `localization`, `mashup`, `permissions apply` and `network import`.
 `extract` uses one per entity: an entity's sidecars change together, and entities stay independent.
-A failing entity is reported, and twaco still extracts the others. `fmt` also uses one per entity.
+A failing entity is reported, and twaco extracts the others. `fmt` also uses one per entity.
 It stages formatted scripts and the shared sync plan before it writes either. A refused sync writes
 nothing for that entity. A failed write rolls its transaction back. A file that already holds what it
 should adds no step, so an extract that changes nothing writes nothing.
@@ -50,6 +50,29 @@ command's entry in [MUTATION_CLASSES.md](MUTATION_CLASSES.md) says what it guara
 
 Stages and backups are not `*.twaco-tmp` files, so the lock's sweep for stale temporaries never
 touches them.
+
+## States
+
+`staging`, `applying` and `committed` are the three states a journal records. `cleaned`, `rolledForward`,
+`rolledBack` and `refused` are outcomes of recovery. They are not recorded in the journal. Recovery
+reads the files, so a `staging` journal whose files already hold their after state is treated as
+`applying`.
+
+```mermaid
+stateDiagram-v2
+    [*] --> staging: journal written,<br/>new bytes and backups staged
+    staging --> applying: destinations replaced<br/>one at a time
+    applying --> committed: all steps done
+    committed --> [*]: stages, backups and<br/>journal removed
+    staging --> cleaned: recovery, every file<br/>in its before state
+    applying --> cleaned: recovery, every file<br/>in its before state
+    applying --> rolledForward: recovery, staged bytes<br/>match and are intact
+    applying --> rolledBack: recovery, backups intact
+    applying --> refused: a file holds neither state
+    cleaned --> [*]
+    rolledForward --> [*]
+    rolledBack --> [*]
+```
 
 ## Recovery
 

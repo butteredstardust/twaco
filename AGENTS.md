@@ -57,19 +57,23 @@ refuses a push that is behind `origin/main`; enable it once per clone with
 - Library items are `pub(crate)` unless the binary (`src/main.rs`, `src/cli/`) or `tests/` uses
   them; see ARCHITECTURE.md.
 - Comments say why, not what. Doc comments state the contract and what is refused.
-- Format with `cargo fmt` before you commit; CI runs `cargo fmt --all --check`. The tree was
-  formatted in one commit (listed in `.git-blame-ignore-revs`), so formatting touches only what you
-  changed.
+- Format with `cargo fmt` before you commit; CI runs `cargo fmt --all --check`. The formatting
+  commit is listed in `.git-blame-ignore-revs`, so formatting touches only what you changed.
 - Results lead with a summary; detail is opt-in (`--detail`, `detail: true`).
 - Error messages name the file, entity or flag, and say what to do.
 
 ## When you add a command
 
-Follow "Adding a command" in ARCHITECTURE.md: core module; a clap derive struct beside its
-handler, a variant in `Command` (`cli/command.rs`) and its arm in `dispatch`, and its `USAGE` row
-and help text in `cli/spec.rs` (`decorate()` applies the shared grammar policy); MCP tool and the
-`tools/list` test; the workspace lock if it writes; and documentation. When the usage text
-changes, regenerate `documentation/COMMANDS.md` with `TWACO_BLESS=1 cargo test --bin twaco commands_md`.
+1. Add the behaviour in a `src/core/` module.
+2. Add a clap derive struct beside its handler, a variant in `Command` (`src/cli/command.rs`) and
+   its arm in `dispatch`.
+3. Add its `USAGE` row and help text in `src/cli/spec.rs`. `decorate()` applies the shared grammar policy.
+4. Add the MCP tool and update the `tools/list` test.
+5. Take the workspace lock if the command writes (`commands::lock_workspace`).
+6. Document the command. When the usage text changes, regenerate `documentation/COMMANDS.md`
+   with `TWACO_BLESS=1 cargo test --bin twaco commands_md`.
+
+For detail, read "Adding a command" in [documentation/ARCHITECTURE.md](documentation/ARCHITECTURE.md#adding-a-command).
 
 ## Releases
 
