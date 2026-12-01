@@ -246,7 +246,9 @@ pub(super) fn sync_problems(solution: &Solution) -> Vec<String> {
             problems.push(format!("{}/{}", entity.info.collection, entity.info.name));
         }
     }
-    problems.extend(discovered.unreadable);
+    problems.extend(crate::core::workspace::UnreadableFile::texts(
+        &discovered.unreadable,
+    ));
     problems
 }
 

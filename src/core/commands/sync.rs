@@ -110,7 +110,14 @@ pub fn execute(
 fn select(
     solution: &Solution,
     target: &SyncTarget,
-) -> Result<(Vec<workspace::EntityFile>, Vec<String>, bool), SyncCommandError> {
+) -> Result<
+    (
+        Vec<workspace::EntityFile>,
+        Vec<workspace::UnreadableFile>,
+        bool,
+    ),
+    SyncCommandError,
+> {
     let found = workspace::discover(solution);
     let mut pool = found.entities;
     if let Some(project) = &target.project {

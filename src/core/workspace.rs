@@ -165,7 +165,49 @@ pub struct Discovery {
     /// Candidate files that could not be read or parsed. A repository is full of XML that is
     /// not an entity export, and that is silent by design -- but a file that *looks* like one
     /// and will not parse is a defect, not a thing to skip past.
-    pub unreadable: Vec<String>,
+    pub unreadable: Vec<UnreadableFile>,
+    /// Files under a configured collection folder that are not entity exports: an empty file,
+    /// or a document that holds no named entity. Discovery skips them without a word. A caller
+    /// that expects one collection to be complete reads them to name what is missing.
+    pub rejected: Vec<RejectedFile>,
+}
+
+/// A candidate file that discovery skipped as not an entity, with the collection folder it
+/// was found under, exactly as the project configures it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RejectedFile {
+    pub path: PathBuf,
+    pub collection: String,
+}
+
+/// A file or folder that discovery could not read, with the reason.
+///
+/// Callers read `path` and `reason` directly. Display renders `path: reason`, the text the
+/// command line and the JSON reports show. Nothing parses that text back apart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnreadableFile {
+    pub path: PathBuf,
+    pub reason: String,
+}
+
+impl UnreadableFile {
+    pub fn new(path: impl Into<PathBuf>, reason: impl fmt::Display) -> Self {
+        Self {
+            path: path.into(),
+            reason: reason.to_string(),
+        }
+    }
+
+    /// The rendered `path: reason` lines, for output that carries plain text.
+    pub fn texts(list: &[Self]) -> Vec<String> {
+        list.iter().map(ToString::to_string).collect()
+    }
+}
+
+impl fmt::Display for UnreadableFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.path.display(), self.reason)
+    }
 }
 
 /// Whether a collection's absent entities may be outside this repository's readable scope.
@@ -189,11 +231,11 @@ pub fn discover(solution: &Solution) -> Discovery {
     for project in &solution.projects {
         let (paths, failures) = entity_paths(solution, project);
         found.unreadable.extend(failures);
-        for path in paths {
+        for (path, collection) in paths {
             let bytes = match std::fs::read(&path) {
                 Ok(b) => b,
                 Err(e) => {
-                    found.unreadable.push(format!("{}: {e}", path.display()));
+                    found.unreadable.push(UnreadableFile::new(&path, e));
                     continue;
                 }
             };
@@ -208,7 +250,7 @@ pub fn discover(solution: &Solution) -> Discovery {
             {
                 found
                     .unreadable
-                    .push(format!("{}: {LEGACY_GADGET_DIAGNOSTIC}", path.display()));
+                    .push(UnreadableFile::new(&path, LEGACY_GADGET_DIAGNOSTIC));
             }
             match entity::parse(&bytes) {
                 Ok(info) => found
@@ -218,27 +260,33 @@ pub fn discover(solution: &Solution) -> Discovery {
                 // collection) still holds entities: skipping it would lose them quietly.
                 Err(entity::ParseFailureKind::NotAnEntity) if super::imports::entities_in_xml(&bytes).is_ok() => found
                     .unreadable
-                    .push(format!("{}: an export whose first collection holds no entity; keep one entity per file", path.display())),
+                    .push(UnreadableFile::new(&path, "an export whose first collection holds no entity; keep one entity per file")),
                 // Not an entity export: a sidecar fragment, a localization table, someone's
                 // notes. Expected, and not worth a word -- except for the REST read older
                 // versions of `entity get` wrote in place of an Importer export.
                 Err(entity::ParseFailureKind::NotAnEntity) => {
                     if let Some((collection, element, name)) = bare_entity_read(&bytes) {
-                        found.unreadable.push(format!(
-                            "{}: a bare <{element}> without the <Entities> export wrapper (a REST read, which the Importer ignores); fetch it again with `twaco entity get {collection}/{name} --out {}`",
-                            path.display(),
-                            path.display(),
+                        found.unreadable.push(UnreadableFile::new(
+                            &path,
+                            format!(
+                                "a bare <{element}> without the <Entities> export wrapper (a REST read, which the Importer ignores); fetch it again with `twaco entity get {collection}/{name} --out {}`",
+                                path.display(),
+                            ),
                         ));
+                    } else {
+                        found.rejected.push(RejectedFile { path, collection });
                     }
                 }
                 Err(entity::ParseFailureKind::Scan(e)) => {
-                    found.unreadable.push(format!("{}: {e}", path.display()))
+                    found.unreadable.push(UnreadableFile::new(&path, e))
                 }
             }
         }
     }
     found.entities.sort_by(|a, b| a.path.cmp(&b.path));
-    found.unreadable.sort();
+    // Sort by the rendered text, not by (path, reason). Path order compares per component, so
+    // it would put `a/b` before `a.xml`, unlike the text order reports show.
+    found.unreadable.sort_by_cached_key(ToString::to_string);
     found
 }
 
@@ -293,7 +341,7 @@ pub fn projects_json(solution: &Solution) -> Result<Value, super::config::Config
     Ok(json!({
         "solution": solution.solution.name,
         "projects": projects,
-        "unreadable": found.unreadable,
+        "unreadable": found.unreadable.iter().map(ToString::to_string).collect::<Vec<_>>(),
         "misfiled": misfiled,
     }))
 }
@@ -370,7 +418,10 @@ pub(crate) fn unread_folders(solution: &Solution) -> Vec<(String, usize)> {
 }
 
 /// Candidate entity file paths for one project, and the folders that could not be read.
-fn entity_paths(solution: &Solution, project: &Project) -> (Vec<PathBuf>, Vec<String>) {
+fn entity_paths(
+    solution: &Solution,
+    project: &Project,
+) -> (Vec<(PathBuf, String)>, Vec<UnreadableFile>) {
     let root = solution.project_root(project);
     let mut wanted: Vec<&str> = if project.collections.is_empty() {
         KNOWN_COLLECTIONS.to_vec()
@@ -385,11 +436,13 @@ fn entity_paths(solution: &Solution, project: &Project) -> (Vec<PathBuf>, Vec<St
     for collection in wanted {
         // Recursive: a project is free to file entities in subfolders of a collection, and a
         // flat read would make those invisible rather than reporting them.
-        collect_xml(&root.join(collection), &mut out, &mut failures);
+        let mut paths = Vec::new();
+        collect_xml(&root.join(collection), &mut paths, &mut failures);
+        out.extend(paths.into_iter().map(|path| (path, collection.to_string())));
     }
     // A project at `.` also sees every nested project folder while walking its collection
     // trees. The more specific configured root owns those files.
-    out.retain(|path| {
+    out.retain(|(path, _)| {
         !solution.projects.iter().any(|other| {
             if other.name == project.name {
                 return false;
@@ -405,12 +458,12 @@ fn entity_paths(solution: &Solution, project: &Project) -> (Vec<PathBuf>, Vec<St
 /// Every `.xml` under `dir`. A link is reported rather than followed, so nothing outside the
 /// project is read as its own; a folder that cannot be read is reported, not skipped. A
 /// collection folder that does not exist is simply empty.
-pub(crate) fn collect_xml(dir: &Path, out: &mut Vec<PathBuf>, failures: &mut Vec<String>) {
+pub(crate) fn collect_xml(dir: &Path, out: &mut Vec<PathBuf>, failures: &mut Vec<UnreadableFile>) {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
         Err(e) => {
-            failures.push(format!("{}: {e}", dir.display()));
+            failures.push(UnreadableFile::new(dir, e));
             return;
         }
     };
@@ -418,7 +471,7 @@ pub(crate) fn collect_xml(dir: &Path, out: &mut Vec<PathBuf>, failures: &mut Vec
         let entry = match entry {
             Ok(entry) => entry,
             Err(e) => {
-                failures.push(format!("{}: {e}", dir.display()));
+                failures.push(UnreadableFile::new(dir, e));
                 continue;
             }
         };
@@ -426,14 +479,14 @@ pub(crate) fn collect_xml(dir: &Path, out: &mut Vec<PathBuf>, failures: &mut Vec
         let kind = match entry.file_type() {
             Ok(kind) => kind,
             Err(e) => {
-                failures.push(format!("{}: {e}", path.display()));
+                failures.push(UnreadableFile::new(&path, e));
                 continue;
             }
         };
         if kind.is_symlink() {
-            failures.push(format!(
-                "{}: a link; twaco does not follow links",
-                path.display()
+            failures.push(UnreadableFile::new(
+                &path,
+                "a link; twaco does not follow links",
             ));
         } else if kind.is_dir() {
             collect_xml(&path, out, failures);
@@ -1541,7 +1594,7 @@ mod tests {
         let discovered_bare = root.join(".").join("StyleThemes").join("Acme.Theme.xml");
 
         assert_eq!(
-            found.unreadable,
+            UnreadableFile::texts(&found.unreadable),
             [format!(
                 "{}: a bare <StyleTheme> without the <Entities> export wrapper (a REST read, which the Importer ignores); fetch it again with `twaco entity get StyleThemes/Acme.Theme --out {}`",
                 discovered_bare.display(),

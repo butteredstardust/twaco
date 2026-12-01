@@ -87,7 +87,9 @@ pub fn execute(
     }
     let found = workspace::discover(solution);
     if !found.unreadable.is_empty() {
-        return Err(StatusCommandError::Unreadable(found.unreadable));
+        return Err(StatusCommandError::Unreadable(
+            workspace::UnreadableFile::texts(&found.unreadable),
+        ));
     }
     let bad = |error: adopt::AdoptError| StatusCommandError::Ancestor {
         path: path.to_path_buf(),

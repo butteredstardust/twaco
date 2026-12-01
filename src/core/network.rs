@@ -754,61 +754,38 @@ pub struct Listing {
 pub fn list(solution: &Solution) -> Listing {
     let mut listing = Listing::default();
     let discovery = workspace::discover(solution);
-    // Discovery reports a file it cannot parse as "path: reason". Keep the entries whose path
-    // has a `Networks` folder below the solution root: a truncated Network never parses far
-    // enough to name its collection, so the folder is the only reliable marker.
+    // Keep the entries whose path has a `Networks` folder below the solution root: a truncated
+    // Network never parses far enough to name its collection, so the folder is the only
+    // reliable marker.
     for entry in &discovery.unreadable {
-        let Some((path, reason)) = entry.split_once(": ") else {
-            continue;
-        };
-        let relative = std::path::Path::new(path)
+        let relative = entry
+            .path
             .strip_prefix(&solution.root)
-            .unwrap_or(std::path::Path::new(path));
+            .unwrap_or(&entry.path);
         if relative
             .components()
-            .any(|part| part.as_os_str() == "Networks")
+            .any(|part| part.as_os_str().eq_ignore_ascii_case("Networks"))
         {
             listing.failures.push(Failure {
-                path: path.into(),
-                reason: reason.into(),
+                path: entry.path.display().to_string(),
+                reason: entry.reason.clone(),
             });
         }
     }
-    // Discovery drops a document that holds no entity (an empty file, a Network without a name).
-    // Report every other file under a project's `Networks` folder, so it does not vanish.
-    let known: std::collections::BTreeSet<std::path::PathBuf> = discovery
-        .entities
+    // Discovery skips a document that holds no entity (an empty file, a Network without a
+    // name). Report each one found under the Network collection, so it does not vanish.
+    for rejected in discovery
+        .rejected
         .iter()
-        .map(|entry| entry.path.clone())
-        .chain(
-            listing
-                .failures
-                .iter()
-                .map(|failure| std::path::PathBuf::from(&failure.path)),
-        )
-        .collect();
-    let mut candidates = std::collections::BTreeSet::new();
-    for project in &solution.projects {
-        if !project.collections.is_empty() && !project.collections.iter().any(|c| c == "Networks") {
-            continue;
-        }
-        let mut paths = Vec::new();
-        // Folder read errors are already in `discovery.unreadable`.
-        workspace::collect_xml(
-            &solution.project_root(project).join("Networks"),
-            &mut paths,
-            &mut Vec::new(),
-        );
-        candidates.extend(paths);
-    }
-    for path in candidates.difference(&known) {
-        let reason = match std::fs::read(path) {
+        .filter(|rejected| rejected.collection.eq_ignore_ascii_case("Networks"))
+    {
+        let reason = match std::fs::read(&rejected.path) {
             Ok(bytes) if bytes.iter().all(u8::is_ascii_whitespace) => "empty file".to_string(),
             Ok(_) => "not a Network export: the file holds no named Network".to_string(),
             Err(error) => error.to_string(),
         };
         listing.failures.push(Failure {
-            path: path.display().to_string(),
+            path: rejected.path.display().to_string(),
             reason,
         });
     }
@@ -1362,6 +1339,35 @@ mod tests {
         assert!(!listing.failures[0].reason.is_empty());
     }
 
+    /// A path with ": " in it must not be cut at that spot into a path and a reason.
+    #[cfg(unix)]
+    #[test]
+    fn list_keeps_the_whole_path_of_an_unreadable_file_whose_name_holds_a_colon_and_space() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("Networks")).unwrap();
+        std::fs::write(root.join("twaco.toml"), "[[project]]\nname = \"P\"\n").unwrap();
+        std::fs::write(
+            root.join("Networks/P.Cut: odd.xml"),
+            "<Entities><Networks><Network name=\"P.Cut\" projectName=\"P\"><Connections><Connec",
+        )
+        .unwrap();
+        let solution = Solution::load(&root.join("twaco.toml")).unwrap();
+        let listing = list(&solution);
+        assert_eq!(listing.failures.len(), 1, "{listing:?}");
+        assert!(
+            listing.failures[0]
+                .path
+                .ends_with("Networks/P.Cut: odd.xml"),
+            "{listing:?}"
+        );
+        assert!(!listing.failures[0].reason.is_empty());
+        assert!(
+            !listing.failures[0].reason.contains("odd.xml"),
+            "{listing:?}"
+        );
+    }
+
     #[test]
     fn list_reports_a_network_file_with_truncated_xml() {
         let dir = tempfile::tempdir().unwrap();
@@ -1416,6 +1422,45 @@ mod tests {
             "{}",
             nameless.reason
         );
+    }
+
+    #[test]
+    fn list_ignores_an_empty_file_that_a_nested_project_owns() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("Networks/Child/Things")).unwrap();
+        std::fs::write(
+            root.join("twaco.toml"),
+            "[[project]]\nname = \"Parent\"\n\n[[project]]\nname = \"Child\"\nroot = \"Networks/Child\"\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("Networks/Child/Things/Empty.xml"), "").unwrap();
+        let solution = Solution::load(&root.join("twaco.toml")).unwrap();
+        let listing = list(&solution);
+        assert!(listing.rows.is_empty(), "{listing:?}");
+        assert!(listing.failures.is_empty(), "{listing:?}");
+    }
+
+    #[test]
+    fn list_reports_a_nameless_network_under_a_lowercase_configured_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("networks")).unwrap();
+        std::fs::write(
+            root.join("twaco.toml"),
+            "[[project]]\nname = \"P\"\ncollections = [\"networks\"]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("networks/NoName.xml"),
+            "<Entities><Networks><Network/></Networks></Entities>",
+        )
+        .unwrap();
+        let solution = Solution::load(&root.join("twaco.toml")).unwrap();
+        let listing = list(&solution);
+        assert_eq!(listing.failures.len(), 1, "{listing:?}");
+        assert!(listing.failures[0].path.ends_with("NoName.xml"));
+        assert!(listing.failures[0].reason.contains("no named Network"));
     }
 
     #[test]

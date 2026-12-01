@@ -170,7 +170,7 @@ pub(crate) fn load_model(solution: &Solution) -> (Model, Vec<String>) {
 /// [`load_model`] over a scan already made.
 pub(crate) fn load_model_from(discovered: &workspace::Discovery) -> (Model, Vec<String>) {
     let mut model = Model::default();
-    let mut skipped = discovered.unreadable.clone();
+    let mut skipped = workspace::UnreadableFile::texts(&discovered.unreadable);
     for file in &discovered.entities {
         // A Network has services of its own (a mashup data source can run them), but no members.
         if file.info.collection != "DataShapes"

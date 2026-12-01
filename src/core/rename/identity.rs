@@ -40,7 +40,7 @@ pub(super) fn plan_identity(solution: &Solution, spec: &Spec) -> Result<Plan, Re
     let mut discovery = workspace::discover(solution);
     if !discovery.unreadable.is_empty() {
         return Err(RenameError::Unreadable {
-            files: discovery.unreadable,
+            files: crate::core::workspace::UnreadableFile::texts(&discovery.unreadable),
         });
     }
     // Two projects may declare overlapping roots; one file is one entity however often it is found.

@@ -103,7 +103,9 @@ where
     };
     let found = workspace::discover(solution);
     if !found.unreadable.is_empty() {
-        return Err(PullError::Unreadable(found.unreadable));
+        return Err(PullError::Unreadable(
+            crate::core::workspace::UnreadableFile::texts(&found.unreadable),
+        ));
     }
     let named = matches!(request.target, Target::Names(_));
     let chosen = match &request.target {

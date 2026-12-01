@@ -153,7 +153,7 @@ pub(crate) fn plan_bundles(
 
     let found = super::workspace::discover(solution);
     if !found.unreadable.is_empty() {
-        return Err(found.unreadable.join("; "));
+        return Err(crate::core::workspace::UnreadableFile::texts(&found.unreadable).join("; "));
     }
     let derived = crate::core::permissions::derived::Derived::read(&found.entities)
         .map_err(|e| e.to_string())?;

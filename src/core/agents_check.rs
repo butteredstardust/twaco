@@ -37,10 +37,7 @@ pub(crate) fn run_in(
     let mut agent_documents = Vec::new();
     let mut report = Report::default();
     for unreadable in &discovered.unreadable {
-        let (path, why) = unreadable
-            .split_once(": ")
-            .unwrap_or((unreadable, "could not read"));
-        let ai = Path::new(path).components().any(|part| {
+        let ai = unreadable.path.components().any(|part| {
             matches!(
                 part.as_os_str().to_str(),
                 Some("AIAgents" | "MCPNamespaces")
@@ -49,9 +46,9 @@ pub(crate) fn run_in(
         if ai {
             report.examined += 1;
             report.problems.push(problem(
-                &relative(solution, Path::new(path)),
+                &relative(solution, &unreadable.path),
                 "unreadable",
-                why,
+                &unreadable.reason,
             ));
         }
     }
@@ -489,6 +486,26 @@ mod tests {
 
     fn thing(name: &str, body: &str) -> String {
         format!("<Entities><Things><Thing name=\"{name}\" projectName=\"P\"><ThingShape>{body}</ThingShape></Thing></Things></Entities>")
+    }
+
+    /// A path with ": " in it must not be cut at that spot into a path and a reason.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_agent_file_keeps_the_whole_path_when_its_name_holds_a_colon_and_space() {
+        let report = run(
+            &[(
+                "AIAgents/P.Cut: odd.xml",
+                "<Entities><AIAgents><AIAgent name=\"P.A\"><Conf",
+            )],
+            false,
+        );
+        let problem = report
+            .problems
+            .iter()
+            .find(|problem| problem.rule == "unreadable")
+            .unwrap_or_else(|| panic!("{:?}", report.problems));
+        assert_eq!(problem.file, "AIAgents/P.Cut: odd.xml");
+        assert!(!problem.message.contains("odd.xml"), "{}", problem.message);
     }
 
     #[test]

@@ -143,7 +143,9 @@ pub fn execute(
     };
     let found = workspace::discover(solution);
     if !found.unreadable.is_empty() {
-        return Err(BundleCommandError::Selection(found.unreadable.join("; ")));
+        return Err(BundleCommandError::Selection(
+            crate::core::workspace::UnreadableFile::texts(&found.unreadable).join("; "),
+        ));
     }
     let candidates = found
         .entities

@@ -13134,10 +13134,9 @@ fn legacy_gadget_folder_and_wrapper_are_distinct_and_diagnosed() {
             .to_string()
             .contains("<Mashups>")
     );
-    assert!(found
-        .unreadable
-        .iter()
-        .all(|message| message.contains("move the file under Mashups with a <Mashups> wrapper")));
+    assert!(found.unreadable.iter().all(|message| message
+        .reason
+        .contains("move the file under Mashups with a <Mashups> wrapper")));
 }
 
 #[test]

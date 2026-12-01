@@ -59,12 +59,8 @@ pub(crate) fn check_in(solution: &Solution, found: &workspace::Discovery) -> Vec
 
     for problem in &found.unreadable {
         problems.push(Problem {
-            // `<path>: <why>`; the first colon of a Windows path is its drive letter.
             file: {
-                let file = problem
-                    .split_once(": ")
-                    .map_or(problem.as_str(), |(file, _)| file);
-                let path = std::path::Path::new(file);
+                let path = &problem.path;
                 path.strip_prefix(&solution.root)
                     .unwrap_or(path)
                     .display()
@@ -72,7 +68,7 @@ pub(crate) fn check_in(solution: &Solution, found: &workspace::Discovery) -> Vec
                     .replace('\\', "/")
             },
             rule: "unreadable",
-            message: problem.clone(),
+            message: problem.to_string(),
         });
     }
     problems
@@ -564,6 +560,28 @@ fn relative(solution: &Solution, entity: &EntityFile) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A path with ": " in it must not be cut at that spot into a path and a reason.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_file_keeps_the_whole_path_when_its_name_holds_a_colon_and_space() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("twaco.toml"), "[[project]]\nname = 'P'\n").unwrap();
+        std::fs::create_dir_all(dir.path().join("Things")).unwrap();
+        std::fs::write(
+            dir.path().join("Things/P.Cut: odd.xml"),
+            "<Entities><Things><Thing name=\"P.T\" projectName=\"P\"><Thi",
+        )
+        .unwrap();
+        let solution = Solution::load(&dir.path().join("twaco.toml")).unwrap();
+        let found = workspace::discover(&solution);
+        let problems = check_in(&solution, &found);
+        let problem = problems
+            .iter()
+            .find(|problem| problem.rule == "unreadable")
+            .unwrap_or_else(|| panic!("{problems:?}"));
+        assert_eq!(problem.file, "Things/P.Cut: odd.xml");
+    }
 
     #[test]
     fn an_inherited_override_is_allowed_by_its_qualified_or_bare_name() {

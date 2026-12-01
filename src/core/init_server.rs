@@ -134,7 +134,7 @@ pub fn preflight(
     // unreadable entity file would stop them then.
     let found = workspace::discover(&solution);
     if let Some(unreadable) = found.unreadable.first() {
-        return Err(Error::Unreadable(unreadable.clone()));
+        return Err(Error::Unreadable(unreadable.to_string()));
     }
     Ok(Some(solution))
 }

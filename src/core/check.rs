@@ -873,18 +873,10 @@ fn sidecars_in_sync(solution: &Solution, found: &workspace::Discovery) -> GateRe
     for problem in &found.unreadable {
         result.findings.push(Finding {
             gate: "sidecars".to_string(),
-            // `<path>: <why>`; the first colon of a Windows path is its drive letter.
-            file: relative(
-                solution,
-                Path::new(
-                    problem
-                        .split_once(": ")
-                        .map_or(problem.as_str(), |(file, _)| file),
-                ),
-            ),
+            file: relative(solution, &problem.path),
             line: 0,
             rule: "unreadable".to_string(),
-            message: problem.clone(),
+            message: problem.to_string(),
         });
     }
 
@@ -2476,6 +2468,27 @@ mod tests {
         std::fs::write(bad.join("script.js"), "var a = 1;\nvar b = ;").unwrap();
         let solution = Solution::load(&root.join("twaco.toml")).unwrap();
         (root_guard, root, solution)
+    }
+
+    /// A path with ": " in it must not be cut at that spot into a path and a reason.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_entity_keeps_the_whole_path_when_its_name_holds_a_colon_and_space() {
+        let (_dir, root, solution) = live_solution();
+        std::fs::create_dir_all(root.join("Things")).unwrap();
+        std::fs::write(
+            root.join("Things/P.Cut: odd.xml"),
+            "<Entities><Things><Thing name=\"P.T\" projectName=\"P\"><Thi",
+        )
+        .unwrap();
+        let found = workspace::discover(&solution);
+        let result = sidecars_in_sync(&solution, &found);
+        let finding = result
+            .findings
+            .iter()
+            .find(|finding| finding.rule == "unreadable")
+            .unwrap_or_else(|| panic!("{:?}", result.findings));
+        assert_eq!(finding.file, "Things/P.Cut: odd.xml");
     }
 
     #[test]

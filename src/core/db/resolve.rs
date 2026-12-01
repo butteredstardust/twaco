@@ -19,7 +19,7 @@ pub(crate) fn resolve_thing(
     if !discovery.unreadable.is_empty() {
         return Err(DbError(format!(
             "cannot choose a database Thing while entity files are unreadable: {}",
-            discovery.unreadable.join("; ")
+            crate::core::workspace::UnreadableFile::texts(&discovery.unreadable).join("; ")
         )));
     }
     let mut bases = BTreeMap::new();

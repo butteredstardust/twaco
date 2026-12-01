@@ -249,7 +249,7 @@ fn refuse_linked_path(root: &Path, target: &Path) -> Result<(), NewBlockError> {
     Ok(())
 }
 
-fn unreadable_is_under(unreadable: &str, directory: &Path) -> bool {
+fn unreadable_is_under(unreadable: &Path, directory: &Path) -> bool {
     let normalize = |text: String| {
         let mut text = text.replace('\\', "/");
         while text.contains("/./") {
@@ -260,10 +260,10 @@ fn unreadable_is_under(unreadable: &str, directory: &Path) -> bool {
         text
     };
     let directory = normalize(directory.display().to_string());
-    let unreadable = normalize(unreadable.to_string());
+    let unreadable = normalize(unreadable.display().to_string());
     unreadable
         .strip_prefix(&directory)
-        .is_some_and(|rest| rest.starts_with(':') || rest.starts_with('/'))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
 /// The `PTC.Base` extension another project of this solution declares, from its Project XML.
@@ -561,8 +561,10 @@ pub(crate) fn plan(solution: &Solution, request: &Request) -> Result<Plan, NewBl
         }
     }
     if let Some(unreadable) = found.unreadable.iter().find(|unreadable| {
-        unreadable_is_under(unreadable, &base)
-            || wanted.iter().any(|name| unreadable.contains(name))
+        unreadable_is_under(&unreadable.path, &base)
+            || wanted
+                .iter()
+                .any(|name| unreadable.to_string().contains(name))
     }) {
         return Err(invalid(format!(
             "cannot check building block collisions because this file is unreadable: {unreadable}"

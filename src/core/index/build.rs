@@ -87,6 +87,19 @@ struct Declared {
 }
 
 impl Builder<'_> {
+    pub(super) fn note_unreadable_file(&mut self, file: &workspace::UnreadableFile) {
+        self.push_unreadable(Unreadable {
+            what: file.path.display().to_string(),
+            why: file.reason.clone(),
+        });
+    }
+
+    fn push_unreadable(&mut self, entry: Unreadable) {
+        if !self.unreadable.contains(&entry) {
+            self.unreadable.push(entry);
+        }
+    }
+
     pub(super) fn note_unreadable(&mut self, message: &str) {
         // Discovery and the model report `path: reason`; keep them apart when they say so.
         let (what, why) = message.split_once(": ").unwrap_or((message, ""));
@@ -94,9 +107,7 @@ impl Builder<'_> {
             what: what.to_string(),
             why: why.to_string(),
         };
-        if !self.unreadable.contains(&entry) {
-            self.unreadable.push(entry);
-        }
+        self.push_unreadable(entry);
     }
 
     fn add_projects(&mut self) {
@@ -189,8 +200,8 @@ impl Builder<'_> {
     }
 
     fn add_entities(&mut self, discovered: workspace::Discovery) {
-        for message in &discovered.unreadable {
-            self.note_unreadable(message);
+        for file in &discovered.unreadable {
+            self.note_unreadable_file(file);
         }
         for message in std::mem::take(&mut self.skipped) {
             self.note_unreadable(&message);
