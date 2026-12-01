@@ -2884,20 +2884,70 @@ fn batch_2a_elements_report_located_errors() {
 #[test]
 fn page_parameters_bind_into_a_page() {
     let (_dir, solution) = element_solution();
-    let text = "version: 1\nrules: v1\npage:\n  name: Acme.Params_MU\n  template: blank\n  parameters: {Title: STRING}\n  data:\n    rows: {service: Acme.Data.GetRows, on: load}\n  slots:\n    center:\n      - label: {id: t, props: {LabelText: {bind: param.Title}}}\n";
+    let text = "version: 1\nrules: v1\npage:\n  name: Acme.Params_MU\n  template: blank\n  parameters: {Heading: STRING}\n  data:\n    rows: {service: Acme.Data.GetRows, on: load}\n  slots:\n    center:\n      - label: {id: t, props: {LabelText: {bind: param.Heading}}}\n";
     let built = compile(&solution, "Acme", text).unwrap();
     assert_eq!(
         crate::core::mashup::describe::mashup_parameters(&built.entity).unwrap()[0].name,
-        "Title"
+        "Heading"
     );
     assert!(doc_of(&built).value()["DataBindings"]
         .as_array()
         .unwrap()
         .iter()
         .any(|b| b["SourceArea"] == "Mashup" && b["TargetId"] == built.ids["t"]));
-    let unknown = text.replace("param.Title", "param.Nope");
+    let unknown = text.replace("param.Heading", "param.Nope");
     let error = compile(&solution, "Acme", &unknown).unwrap_err();
     assert!(error.line >= 11, "{error}");
+}
+
+#[test]
+fn page_parameter_defaults_follow_the_rules_of_mashup_param() {
+    let (_dir, solution) = element_solution();
+    let spec = |parameters: &str| {
+        format!("version: 1\nrules: v1\npage:\n  name: Acme.Params_MU\n  template: blank\n  parameters: {parameters}\n")
+    };
+    let error = compile(
+        &solution,
+        "Acme",
+        &spec("{Flag: {type: BOOLEAN, default: 'yes'}}"),
+    )
+    .unwrap_err();
+    assert!(
+        error.message.contains("default must be true or false"),
+        "{error}"
+    );
+    let error = compile(
+        &solution,
+        "Acme",
+        &spec("{Count: {type: NUMBER, default: abc}}"),
+    )
+    .unwrap_err();
+    assert!(
+        error.message.contains("default must be a JSON number"),
+        "{error}"
+    );
+    let error = compile(
+        &solution,
+        "Acme",
+        &spec("{Width: {type: NUMBER, default: 3}}"),
+    )
+    .unwrap_err();
+    assert!(error.message.contains("Width"), "{error}");
+    let built = compile(
+        &solution,
+        "Acme",
+        &spec("{Zeta: {type: STRING, default: z}, Alpha: {type: BOOLEAN, default: true}}"),
+    )
+    .unwrap();
+    let keys: Vec<_> = doc_of(&built).value()["UI"]["Properties"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    let mut sorted = keys.clone();
+    sorted.sort();
+    assert_eq!(keys, sorted, "the server keeps these keys sorted");
 }
 
 #[test]

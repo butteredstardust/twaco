@@ -157,7 +157,7 @@ fn check_mashup(
         report.examined += 1;
         let differs = parameters
             .iter()
-            .filter(|p| !p.starts_with("ConfigForm_"))
+            .filter(|p| !crate::core::mashup::authoring::config_form_parameter(p))
             .any(|p| !cached.contains(p))
             || cached
                 .iter()

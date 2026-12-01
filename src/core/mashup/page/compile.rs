@@ -241,25 +241,16 @@ fn compile_nested(
         } else {
             format!("{name}:{declaration}:IN")
         };
+        let (description, default) = match &base_type.value {
+            schema::Parameter::Long(details) => (
+                details.description.as_deref().unwrap_or(""),
+                details.default.as_ref(),
+            ),
+            schema::Parameter::Short(_) => ("", None),
+        };
         session
-            .add_parameter_described(
-                &text,
-                match &base_type.value {
-                    schema::Parameter::Long(details) => {
-                        details.description.as_deref().unwrap_or("")
-                    }
-                    schema::Parameter::Short(_) => "",
-                },
-            )
+            .add_parameter_described(&text, description, default)
             .map_err(|e| Error::at(base_type.referenced, e))?;
-        if let schema::Parameter::Long(details) = &base_type.value {
-            if let Some(default) = &details.default {
-                session
-                    .document
-                    .root_properties_mut()
-                    .insert(name.clone(), default.clone());
-            }
-        }
     }
     if let Some(layout) = &page.layout {
         if layout.value != "as-built" {
@@ -2699,6 +2690,19 @@ fn navigate_event(
             .as_str(),
         navigate.referenced,
     )?;
+    for (name, value) in &nav.params {
+        if binding(&value.value).is_none() && authoring::container_property(name) {
+            return Err(Error::at(
+                navigate.referenced,
+                format!(
+                    "parameter {name} of {} shares its name with a property of the navigation \
+                     function; twaco does not set it, because that would overwrite the \
+                     function's {name}",
+                    nav.mashup.value
+                ),
+            ));
+        }
+    }
     if matches!(
         authoring::load_existing(solution, &nav.mashup.value),
         Err(authoring::AuthoringError::Unknown(_))

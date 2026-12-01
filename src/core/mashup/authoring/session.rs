@@ -200,16 +200,20 @@ impl Session {
     /// An input parameter, written as `mashup new --param` writes it.
     #[cfg(test)]
     pub(crate) fn add_parameter(&mut self, text: &str) -> Result<(), AuthoringError> {
-        self.add_parameter_described(text, "")
+        self.add_parameter_described(text, "", None)
     }
 
     pub(crate) fn add_parameter_described(
         &mut self,
         text: &str,
         description: &str,
+        default: Option<&Value>,
     ) -> Result<(), AuthoringError> {
         let mut definition = super::parse_new_parameter(text)?;
         definition.description = description.into();
+        definition.default = default
+            .map(|default| super::checked_default(&definition.base_type, default))
+            .transpose()?;
         super::set_content_parameter(&mut self.document, &definition, false);
         self.sync()?;
         self.entity = super::splice_parameter_definition(&self.entity, &definition, None, false)?;

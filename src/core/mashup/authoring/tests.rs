@@ -3596,6 +3596,259 @@ fn parameter_requests_twaco_cannot_stand_behind_are_refused() {
 }
 
 #[test]
+fn a_parameter_named_like_a_widget_property_is_refused_and_the_property_survives() {
+    let (_dir, solution) = parent_and_child();
+    let before = content_of(&solution, "Acme.Card_MU");
+    for name in ["Id", "Width", "Title", "_currentParameterDefs", "_other"] {
+        let mut add = param_request("Acme.Card_MU", ParameterAction::Add, name);
+        add.base_type = Some("STRING".into());
+        add.default = ParameterDefault::Set("x".into());
+        let error = plan_parameter(&solution, &add).unwrap_err();
+        assert_eq!(error.code(), ErrorCode::InvalidArguments, "{name}");
+        assert!(error.to_string().contains(name), "{error}");
+    }
+    assert_eq!(content_of(&solution, "Acme.Card_MU"), before);
+}
+
+/// Declare `name` (STRING) in the child's entity XML, as Composer keeps it beside the content.
+fn declare_in_entity(dir: &Path, name: &str) {
+    let entity_path = dir.join("acme/Mashups/Acme.Card_MU.xml");
+    let definition = ParameterDefinition {
+        name: name.into(),
+        base_type: "STRING".into(),
+        direction: "BOTH".into(),
+        description: String::new(),
+        default: None,
+        data_shape: None,
+        visible: true,
+    };
+    let entity = super::splice_parameter_definition(
+        &std::fs::read(&entity_path).unwrap(),
+        &definition,
+        None,
+        false,
+    )
+    .unwrap();
+    std::fs::write(&entity_path, entity).unwrap();
+}
+
+/// Add `name` (STRING) to the child's content definitions and its entity XML.
+fn declare_parameter(dir: &Path, name: &str) {
+    rewrite_mashup(dir, "Acme.Card_MU", |value| {
+        value["UI"]["Properties"]["_currentParameterDefs"]
+            .as_array_mut()
+            .unwrap()
+            .push(
+                json!({"ParameterName": name, "BaseType": "STRING", "Description": "",
+                "Aspects": {"bindingDirection": "BOTH"}}),
+            );
+    });
+    declare_in_entity(dir, name);
+}
+
+#[test]
+fn an_existing_parameter_named_like_a_root_property_can_be_set_and_removed() {
+    let (dir, solution) = parent_and_child();
+    let root_title = content_of(&solution, "Acme.Card_MU")["UI"]["Properties"]["Title"].clone();
+    assert!(!root_title.is_null());
+    declare_parameter(dir.path(), "Title");
+    let mut set = param_request("Acme.Card_MU", ParameterAction::Set, "Title");
+    set.description = Some("Shown".into());
+    param(&solution, &set).unwrap();
+    let child = content_of(&solution, "Acme.Card_MU");
+    let entry = child["UI"]["Properties"]["_currentParameterDefs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["ParameterName"] == "Title")
+        .unwrap();
+    assert_eq!(entry["Description"], "Shown");
+    assert_eq!(child["UI"]["Properties"]["Title"], root_title);
+    let remove = param_request("Acme.Card_MU", ParameterAction::Remove, "Title");
+    param(&solution, &remove).unwrap();
+    let child = content_of(&solution, "Acme.Card_MU");
+    assert!(child["UI"]["Properties"]["_currentParameterDefs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|entry| entry["ParameterName"] != "Title"));
+    assert_eq!(child["UI"]["Properties"]["Title"], root_title);
+}
+
+#[test]
+fn a_default_change_on_a_parameter_named_like_a_root_property_is_refused() {
+    let (dir, solution) = parent_and_child();
+    declare_parameter(dir.path(), "Title");
+    let before = content_of(&solution, "Acme.Card_MU");
+    for default in [ParameterDefault::Set("x".into()), ParameterDefault::Clear] {
+        let mut set = param_request("Acme.Card_MU", ParameterAction::Set, "Title");
+        set.default = default;
+        let error = plan_parameter(&solution, &set).unwrap_err();
+        assert_eq!(error.code(), ErrorCode::InvalidArguments);
+        let text = error.to_string();
+        assert!(
+            text.contains("Title") && text.contains("keeps its current default"),
+            "{text}"
+        );
+    }
+    assert_eq!(content_of(&solution, "Acme.Card_MU"), before);
+}
+
+#[test]
+fn a_container_parameter_changing_type_drops_its_old_cached_value() {
+    let (dir, solution) = parent_and_child();
+    declare_parameter(dir.path(), "Name");
+    rewrite_mashup(dir.path(), "Acme.Board_MU", |value| {
+        let widgets = value["UI"]["Widgets"][0]["Widgets"].as_array_mut().unwrap();
+        let properties = widgets
+            .iter_mut()
+            .find(|w| w["Properties"]["Type"] == "mashupcontainer")
+            .map(|w| &mut w["Properties"])
+            .unwrap();
+        properties["MashupParameters"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "BaseType": "STRING", "DefaultValue": "old", "Description": "",
+                "ParameterName": "Name"
+            }));
+    });
+    let mut set = param_request("Acme.Card_MU", ParameterAction::Set, "Name");
+    set.base_type = Some("LONG".into());
+    param(&solution, &set).unwrap();
+    let parent = content_of(&solution, "Acme.Board_MU");
+    let cache = container(&parent)["MashupParameters"].as_array().unwrap();
+    let entry = cache.iter().find(|e| e["ParameterName"] == "Name").unwrap();
+    assert_eq!(entry["BaseType"], "LONG");
+    assert!(entry.get("DefaultValue").is_none(), "{entry}");
+    assert_eq!(container(&parent)["Name"], "Acme.Card_MU");
+}
+
+#[test]
+fn a_changed_parameter_keeps_the_mandatory_flag_of_its_xml_definition() {
+    let (dir, _solution) = parent_and_child();
+    let path = dir.path().join("acme/Mashups/Acme.Card_MU.xml");
+    let before = std::fs::read_to_string(&path).unwrap();
+    assert!(before.contains("aspect.isMandatory=\"false\""));
+    let marked = before.replace(
+        "aspect.isMandatory=\"false\"",
+        "aspect.isMandatory=\"true\"",
+    );
+    let definition = ParameterDefinition {
+        name: "id".into(),
+        base_type: "LONG".into(),
+        direction: "IN".into(),
+        description: "Row".into(),
+        default: None,
+        data_shape: None,
+        visible: true,
+    };
+    let changed =
+        super::splice_parameter_definition(marked.as_bytes(), &definition, Some("id"), false)
+            .unwrap();
+    let changed = String::from_utf8(changed).unwrap();
+    assert!(changed.contains("description=\"Row\""), "{changed}");
+    assert!(changed.contains("aspect.isMandatory=\"true\""), "{changed}");
+    assert!(
+        !changed.contains("aspect.isMandatory=\"false\""),
+        "{changed}"
+    );
+}
+
+#[test]
+fn add_contained_refuses_a_setting_that_would_overwrite_a_container_property() {
+    let (dir, solution) = contained_fixture();
+    declare_parameter(dir.path(), "Name");
+    let error = plan_add_contained(
+        &solution,
+        &AddContainedRequest {
+            mashup: "Acme.Board_MU".into(),
+            child: "Acme.Card_MU".into(),
+            placement: None,
+            settings: vec![("Name".into(), "x".into())],
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.code(), ErrorCode::InvalidArguments);
+    assert!(error.to_string().contains("Name"), "{error}");
+}
+
+#[test]
+fn a_parameter_named_like_a_container_property_never_touches_that_property() {
+    let (dir, solution) = parent_and_child();
+    rewrite_mashup(dir.path(), "Acme.Card_MU", |value| {
+        value["UI"]["Properties"]["_currentParameterDefs"]
+            .as_array_mut()
+            .unwrap()
+            .push(
+                json!({"ParameterName": "Name", "BaseType": "STRING", "Description": "",
+                "Aspects": {"bindingDirection": "BOTH"}}),
+            );
+    });
+    declare_in_entity(dir.path(), "Name");
+    let mut set = param_request("Acme.Card_MU", ParameterAction::Set, "id");
+    set.description = Some("Row".into());
+    param(&solution, &set).unwrap();
+    let parent = content_of(&solution, "Acme.Board_MU");
+    assert_eq!(container(&parent)["Name"], "Acme.Card_MU");
+    let remove = param_request("Acme.Card_MU", ParameterAction::Remove, "Name");
+    param(&solution, &remove).unwrap();
+    let parent = content_of(&solution, "Acme.Board_MU");
+    assert_eq!(container(&parent)["Name"], "Acme.Card_MU");
+}
+
+#[test]
+fn setting_a_parameter_keeps_the_definition_fields_the_request_does_not_give() {
+    let (dir, solution) = parent_and_child();
+    let mut add = param_request("Acme.Card_MU", ParameterAction::Add, "title");
+    add.base_type = Some("STRING".into());
+    param(&solution, &add).unwrap();
+    rewrite_mashup(dir.path(), "Acme.Card_MU", |value| {
+        let entry = &mut value["UI"]["Properties"]["_currentParameterDefs"][1];
+        assert_eq!(entry["ParameterName"], "title");
+        entry["Aspects"]["isVisible"] = json!(false);
+        entry["Aspects"]["isMandatory"] = json!(true);
+    });
+    rewrite_mashup(dir.path(), "Acme.Board_MU", |value| {
+        value["UI"]["Widgets"][0]["Widgets"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "Properties": {"Id": "navigationfunction-4", "Type": "navigationfunction",
+                    "DisplayName": "navigationfunction-4", "TargetMashup": "Acme.Card_MU"},
+                "Widgets": []
+            }));
+    });
+    let mut set = param_request("Acme.Card_MU", ParameterAction::Set, "title");
+    set.description = Some("A title".into());
+    param(&solution, &set).unwrap();
+    let child = content_of(&solution, "Acme.Card_MU");
+    let entry = &child["UI"]["Properties"]["_currentParameterDefs"][1];
+    assert_eq!(entry["Description"], "A title");
+    assert_eq!(entry["Aspects"]["isVisible"], false);
+    assert_eq!(entry["Aspects"]["isMandatory"], true);
+    let parent = content_of(&solution, "Acme.Board_MU");
+    let copy = parent["UI"]["Widgets"][0]["Widgets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["Properties"]["Type"] == "navigationfunction")
+        .unwrap();
+    let shown: Vec<_> = copy["Properties"]["_currentParameterDefs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            (
+                entry["ParameterName"].as_str().unwrap(),
+                entry["shown"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(shown, [("id", json!(true)), ("title", json!(false))]);
+}
+
+#[test]
 fn a_mashup_without_sidecars_still_refreshes_its_containers() {
     let (dir, solution) = parent_and_child();
     std::fs::remove_dir_all(dir.path().join("src/Acme.Card_MU")).unwrap();
@@ -7213,7 +7466,7 @@ fn collection_fixture() -> (tempfile::TempDir, Solution) {
     apply_edit(&solution, &plan.edit, &lock(&solution)).unwrap();
     let mut cell = request("Acme.OrderCell_MU");
     cell.params = vec![
-        "Id:LONG:IN".into(),
+        "RowId:LONG:IN".into(),
         "Note:STRING".into(),
         "Picked:BOOLEAN:OUT".into(),
     ];
@@ -7289,7 +7542,7 @@ fn collection_add_writes_the_composer_contract_in_one_edit() {
     let before = tree_bytes(dir.path());
     let plan = plan_collection_add(
         &solution,
-        &collection_request(&[("id", "Id"), ("note", "Note")]),
+        &collection_request(&[("id", "RowId"), ("note", "Note")]),
     )
     .unwrap();
     assert!(before == tree_bytes(dir.path()), "planning changed a file");
@@ -7308,7 +7561,7 @@ fn collection_add_writes_the_composer_contract_in_one_edit() {
     // An object, as Composer stores it, not a JSON string.
     assert_eq!(
         properties["MashupPropertyBinding"],
-        json!({"id": "Id", "note": "Note"})
+        json!({"id": "RowId", "note": "Note"})
     );
     assert_eq!(properties["UIDField"], "id");
     assert_eq!(properties["CellWidth"], json!(200));
@@ -7334,7 +7587,7 @@ fn collection_add_notes_nothing_when_an_event_runs_the_call() {
     )
     .unwrap();
     apply_edit(&solution, &plan.edit, &lock(&solution)).unwrap();
-    let plan = plan_collection_add(&solution, &collection_request(&[("id", "Id")])).unwrap();
+    let plan = plan_collection_add(&solution, &collection_request(&[("id", "RowId")])).unwrap();
     assert!(plan.notes.is_empty(), "{:?}", plan.notes);
 }
 
@@ -7354,36 +7607,39 @@ fn collection_add_refuses_what_the_cell_or_the_result_lacks_and_writes_nothing()
         "has no parameter Missing",
     );
     refused(collection_request(&[("id", "Picked")]), "is an output");
-    refused(collection_request(&[("gone", "Id")]), "has no field gone");
     refused(
-        collection_request(&[("note", "Id")]),
+        collection_request(&[("gone", "RowId")]),
+        "has no field gone",
+    );
+    refused(
+        collection_request(&[("note", "RowId")]),
         "field note is STRING",
     );
     refused(collection_request(&[]), "at least one --map");
     refused(
-        collection_request(&[("id", "Id"), ("id", "Note")]),
+        collection_request(&[("id", "RowId"), ("id", "Note")]),
         "row field id is mapped twice",
     );
     refused(
-        collection_request(&[("id", "Id"), ("note", "Id")]),
-        "cell parameter Id is mapped twice",
+        collection_request(&[("id", "RowId"), ("note", "RowId")]),
+        "cell parameter RowId is mapped twice",
     );
-    let mut uid = collection_request(&[("id", "Id")]);
+    let mut uid = collection_request(&[("id", "RowId")]);
     uid.uid = Some("gone".into());
     refused(uid, "has no field gone");
-    let mut size = collection_request(&[("id", "Id")]);
+    let mut size = collection_request(&[("id", "RowId")]);
     size.width = Some(0);
     refused(size, "positive");
-    let mut itself = collection_request(&[("id", "Id")]);
+    let mut itself = collection_request(&[("id", "RowId")]);
     itself.cell = "Acme.Orders_MU".into();
     refused(itself, "cannot use itself");
-    let mut absent = collection_request(&[("id", "Id")]);
+    let mut absent = collection_request(&[("id", "RowId")]);
     absent.cell = "Acme.Nowhere_MU".into();
     assert!(plan_collection_add(&solution, &absent).is_err());
-    let mut field = collection_request(&[("id", "Id")]);
+    let mut field = collection_request(&[("id", "RowId")]);
     field.data = "data:Acme.Orders.Manager.GetOrders.id".into();
     refused(field, "INFOTABLE");
-    let mut uncalled = collection_request(&[("id", "Id")]);
+    let mut uncalled = collection_request(&[("id", "RowId")]);
     uncalled.data = "data:Acme.Orders.Manager.GetOrder".into();
     refused(uncalled, "mashup source add");
     assert!(before == tree_bytes(dir.path()), "a refusal changed a file");
@@ -7408,7 +7664,7 @@ fn collection_add_checks_fields_of_an_aliased_call_by_its_service() {
             }
         }
     });
-    let mut request = collection_request(&[("gone", "Id")]);
+    let mut request = collection_request(&[("gone", "RowId")]);
     request.data = "data:Acme.Orders.Manager.GetOrders[as Orders]".into();
     let error = plan_collection_add(&solution, &request)
         .err()
@@ -7424,14 +7680,14 @@ fn collection_add_checks_fields_of_an_aliased_call_by_its_service() {
 #[test]
 fn validate_reports_collection_maps_the_result_or_the_cell_lacks() {
     let (dir, solution) = collection_fixture();
-    let plan = plan_collection_add(&solution, &collection_request(&[("id", "Id")])).unwrap();
+    let plan = plan_collection_add(&solution, &collection_request(&[("id", "RowId")])).unwrap();
     apply_edit(&solution, &plan.edit, &lock(&solution)).unwrap();
     let id = plan.id.clone();
     rewrite_content(dir.path(), |content| {
         fn walk(widget: &mut Value, id: &str) {
             if widget["Properties"]["Id"] == id {
                 widget["Properties"]["MashupPropertyBinding"] =
-                    json!({"id": "Id", "gone": "Note", "note": "NoSuchParameter"});
+                    json!({"id": "RowId", "gone": "Note", "note": "NoSuchParameter"});
             }
             for child in widget["Widgets"].as_array_mut().into_iter().flatten() {
                 walk(child, id);
@@ -8803,7 +9059,7 @@ fn cell_menu_definition(dir: &Path, values: &[&str]) {
 #[test]
 fn a_cell_menu_item_event_is_checked_against_the_menu_state_definition() {
     let (dir, solution) = collection_fixture();
-    let plan = plan_collection_add(&solution, &collection_request(&[("id", "Id")])).unwrap();
+    let plan = plan_collection_add(&solution, &collection_request(&[("id", "RowId")])).unwrap();
     apply_edit(&solution, &plan.edit, &lock(&solution)).unwrap();
     let collection = plan.id.clone();
     cell_menu_definition(dir.path(), &["Edit", "More Details"]);
@@ -9359,7 +9615,7 @@ fn collection_columns_fit_the_platform_wrap_rule() {
 #[test]
 fn collection_add_cards_preset_writes_the_kit_card_collection() {
     let (dir, solution) = collection_fixture();
-    let mut request = collection_request(&[("id", "Id")]);
+    let mut request = collection_request(&[("id", "RowId")]);
     request.width = None;
     request.height = None;
     request.columns = Some(4);
@@ -9407,7 +9663,7 @@ fn collection_add_cards_preset_writes_the_kit_card_collection() {
 #[test]
 fn cards_preset_notes_a_double_outline_when_the_cell_draws_its_own_frame() {
     let (dir, solution) = collection_fixture();
-    let mut request = collection_request(&[("id", "Id")]);
+    let mut request = collection_request(&[("id", "RowId")]);
     request.preset = Some(CollectionPreset::Cards);
     let plain = plan_collection_add(&solution, &request).unwrap();
     assert!(
@@ -9460,7 +9716,7 @@ fn cards_preset_notes_a_double_outline_when_the_cell_draws_its_own_frame() {
 fn collection_add_keeps_explicit_sizes_and_catalogue_spacing() {
     let (_dir, solution) = collection_fixture();
     // A preset with an explicit width: the kit card's height.
-    let mut request = collection_request(&[("id", "Id")]);
+    let mut request = collection_request(&[("id", "RowId")]);
     request.width = Some(400);
     request.height = None;
     request.preset = Some(CollectionPreset::Cards);
@@ -9478,7 +9734,7 @@ fn collection_add_keeps_explicit_sizes_and_catalogue_spacing() {
     let plan = plan_collection_add(&solution, &request).unwrap();
     assert_eq!((plan.cell_width, plan.cell_height), (Some(185), Some(270)));
     // No preset: --columns uses the catalogue's paddings (0 and 24) and gap, and sets no height.
-    let mut request = collection_request(&[("id", "Id")]);
+    let mut request = collection_request(&[("id", "RowId")]);
     request.width = None;
     request.height = None;
     request.columns = Some(4);
@@ -9515,28 +9771,28 @@ fn collection_add_sets_a_checked_cell_menu_and_refuses_bad_sizing() {
             .to_string();
         assert!(error.contains(expected), "{expected}: {error}");
     };
-    let mut both = collection_request(&[("id", "Id")]);
+    let mut both = collection_request(&[("id", "RowId")]);
     both.columns = Some(4);
     refused(both, "not both");
-    let mut across = collection_request(&[("id", "Id")]);
+    let mut across = collection_request(&[("id", "RowId")]);
     across.width = None;
     across.across = Some(1200);
     refused(across, "give --columns too");
-    let mut zero = collection_request(&[("id", "Id")]);
+    let mut zero = collection_request(&[("id", "RowId")]);
     zero.width = None;
     zero.columns = Some(0);
     refused(zero, "positive");
-    let mut crowded = collection_request(&[("id", "Id")]);
+    let mut crowded = collection_request(&[("id", "RowId")]);
     crowded.width = None;
     crowded.columns = Some(40);
     refused(crowded, "40 columns do not fit");
-    let mut missing = collection_request(&[("id", "Id")]);
+    let mut missing = collection_request(&[("id", "RowId")]);
     missing.menu = Some("Acme.Menu_ST".into());
     refused(missing, "no readable StateDefinition Acme.Menu_ST");
     assert!(before == tree_bytes(dir.path()), "a refusal changed a file");
 
     cell_menu_definition(dir.path(), &["Edit", "More Details"]);
-    let mut request = collection_request(&[("id", "Id")]);
+    let mut request = collection_request(&[("id", "RowId")]);
     request.menu = Some("Acme.Menu_ST".into());
     let plan = plan_collection_add(&solution, &request).unwrap();
     assert_eq!(
@@ -13221,7 +13477,7 @@ fn moving_a_contained_mashup_subtree_keeps_cache_bindings_and_measured_floor() {
 #[test]
 fn moving_a_collection_keeps_its_cell_mashup_and_wiring() {
     let (_dir, solution) = collection_fixture();
-    let plan = plan_collection_add(&solution, &collection_request(&[("id", "Id")])).unwrap();
+    let plan = plan_collection_add(&solution, &collection_request(&[("id", "RowId")])).unwrap();
     apply_edit(&solution, &plan.edit, &lock(&solution)).unwrap();
     let name = "Acme.Orders_MU";
     let anchor = add_at(&solution, name, "label", Placement::In("center".into()));
@@ -14515,7 +14771,7 @@ fn a_service_the_mashup_cannot_resolve_shows_the_alias_syntax() {
 #[test]
 fn collection_add_accepts_the_selected_rows_of_a_call() {
     let (_dir, solution) = collection_fixture();
-    let mut request = collection_request(&[("id", "Id")]);
+    let mut request = collection_request(&[("id", "RowId")]);
     request.data = "data:Acme.Orders.Manager.GetOrders[SelectedRows]".into();
     let plan = plan_collection_add(&solution, &request).unwrap();
     assert!(
@@ -14540,7 +14796,7 @@ fn collection_add_accepts_the_selected_rows_of_a_call() {
         )),
         "{described:?}"
     );
-    let mut field = collection_request(&[("id", "Id")]);
+    let mut field = collection_request(&[("id", "RowId")]);
     field.data = "data:Acme.Orders.Manager.GetOrders[EntityName]".into();
     let error = plan_collection_add(&solution, &field)
         .unwrap_err()

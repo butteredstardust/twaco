@@ -222,6 +222,52 @@ fn native_navigation_literals_use_the_child_contract_without_a_manual_snapshot()
 }
 
 #[test]
+fn native_navigation_refuses_a_literal_parameter_named_like_a_function_property() {
+    let (_dir, solution) = element_solution();
+    let child = compile(
+        &solution,
+        "Acme",
+        &format!("{HEADER}  parameters: {{Name: STRING}}\n")
+            .replace("Acme.Native_MU", "Acme.Child_MU"),
+    )
+    .unwrap();
+    std::fs::write(
+        solution.root.join("acme/Mashups/Acme.Child_MU.xml"),
+        child.entity,
+    )
+    .unwrap();
+    let text = format!("{HEADER}  slots:\n    center:\n      - button: {{id: go, text: Go}}\n  events:\n    - {{on: go.Clicked, navigate: {{mashup: Acme.Child_MU, params: {{Name: x}}}}}}\n").replace("  layout: as-built\n", "");
+    let error = compile(&solution, "Acme", &text).unwrap_err().to_string();
+    assert!(
+        error.contains("Name") && error.contains("overwrite"),
+        "{error}"
+    );
+}
+
+#[test]
+fn native_embed_refuses_a_parameter_named_like_a_function_property() {
+    let (_dir, solution) = element_solution();
+    let child = compile(
+        &solution,
+        "Acme",
+        &format!("{HEADER}  parameters: {{URL: STRING}}\n")
+            .replace("Acme.Native_MU", "Acme.Child_MU"),
+    )
+    .unwrap();
+    std::fs::write(
+        solution.root.join("acme/Mashups/Acme.Child_MU.xml"),
+        child.entity,
+    )
+    .unwrap();
+    let text = format!("{HEADER}  slots:\n    center:\n      - embed: {{id: card, mashup: Acme.Child_MU, params: {{URL: x}}}}\n").replace("  layout: as-built\n", "");
+    let error = compile(&solution, "Acme", &text).unwrap_err().to_string();
+    assert!(
+        error.contains("URL") && error.contains("overwrite"),
+        "{error}"
+    );
+}
+
+#[test]
 fn native_static_navigation_with_one_trigger_keeps_close_events_and_its_snapshot() {
     let (_dir, solution) = element_solution();
     let text = format!("{HEADER}  slots:\n    center:\n      - navigate: {{id: navigationfunction-9, destination: Acme.External_MU, parameter_defs: [{{ParameterName: selected, BaseType: BOOLEAN, DefaultValue: false}}], props: {{MashupParameters: []}}}}\n  events:\n    - {{on: load, invoke: navigationfunction-9.Navigate}}\n    - {{on: navigationfunction-9.WindowClosed, invoke: mashup.CloseIfPopup}}\n").replace("  layout: as-built\n", "");

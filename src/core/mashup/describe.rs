@@ -8,6 +8,7 @@
 use crate::core::bindings::{self, Section};
 use crate::core::codes::{Coded, ErrorCode};
 use crate::core::config::Solution;
+use crate::core::mashup::authoring::{config_form_parameter, content_parameters};
 use crate::core::{mashup, types, workspace};
 use serde::Serialize;
 use serde_json::Value;
@@ -253,20 +254,14 @@ fn describe_in_detail(
     if detail {
         add_details(&mut description, &value["UI"]);
     }
+    let defined = content_parameters(&value);
     description.parameters = parameters
         .into_iter()
         .map(|mut parameter| {
-            let properties = value["UI"]["Properties"].as_object();
-            parameter.default = value["UI"]["Properties"]["_currentParameterDefs"]
-                .as_array()
-                .and_then(|defs| {
-                    defs.iter()
-                        .find(|def| def["ParameterName"] == parameter.name)
-                })
-                .zip(properties)
-                .and_then(|(def, properties)| {
-                    crate::core::mashup::authoring::root_default(properties, def, &parameter.name)
-                });
+            parameter.default = defined
+                .iter()
+                .find(|definition| definition.name == parameter.name)
+                .and_then(|definition| definition.default.clone());
             parameter
         })
         .collect();
@@ -612,22 +607,16 @@ fn containers(solution: &Solution, value: &Value) -> Vec<Container> {
                         let declared = mashup_parameters(&xml).ok()?;
                         let content: Value =
                             serde_json::from_str(&mashup::extract(&xml).ok()?.content).ok()?;
-                        let current =
-                            content["UI"]["Properties"]["_currentParameterDefs"].as_array();
+                        let defined = content_parameters(&content);
                         Some(
                             declared
                                 .into_iter()
                                 .filter(|parameter| {
-                                    !parameter.name.starts_with("ConfigForm_")
-                                        && current.is_none_or(|entries| {
-                                            entries
-                                                .iter()
-                                                .find(|entry| {
-                                                    entry["ParameterName"] == parameter.name
-                                                })
-                                                .is_none_or(|entry| {
-                                                    entry["Aspects"]["isVisible"] != false
-                                                })
+                                    defined
+                                        .iter()
+                                        .find(|entry| entry.name == parameter.name)
+                                        .map_or(!config_form_parameter(&parameter.name), |entry| {
+                                            entry.visible
                                         })
                                 })
                                 .collect(),
@@ -640,7 +629,6 @@ fn containers(solution: &Solution, value: &Value) -> Vec<Container> {
                     .unwrap_or_default();
                 let mut parameters = declared
                     .iter()
-                    .filter(|parameter| !parameter.name.starts_with("ConfigForm_"))
                     .map(|parameter| {
                         let status = match cached
                             .iter()
