@@ -68,6 +68,29 @@ twaco check               # every gate, one exit code
 Then add a server profile and deploy a change. The [quick start](documentation/QUICK_START.md)
 walks through every step, from exports to a first deploy.
 
+## A page spec
+
+A page spec names the data and the elements. `twaco mashup new` builds the mashup from it:
+
+```yaml
+version: 1
+rules: v1
+page:
+  name: Acme.Orders_MU
+  template: blank
+  data:
+    orders: {service: Acme.Manager.GetOrders, on: load}
+  slots:
+    center:
+      - toolbar: {id: tools, children: [{heading: {id: title, text: Orders}}]}
+      - row:
+          id: kpis
+          children: [{block: {id: count, caption: Orders, value: 84, color: lime}}]
+      - grid: {id: orders_grid, data: orders, columns: [{field: Name, title: Name}]}
+```
+
+[First page](documentation/FIRST_PAGE.md) builds one step by step.
+
 ## Use it with an AI agent
 
 twaco is an MCP server, so Claude Code, Codex, Cursor or any MCP client can use its commands as
