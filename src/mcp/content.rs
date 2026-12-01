@@ -1317,14 +1317,7 @@ pub(crate) fn extension_write_tool(
         tool::ExtensionWriteAction::Import => {
             let relative = required_text(&arguments.zip, "zip")?;
             // A zip of the solution, never one outside it.
-            let real = std::fs::canonicalize(solution.root.join(relative))
-                .map_err(|e| ToolError::with(ErrorCode::IoError, format!("{relative}: {e}")))?;
-            let root = std::fs::canonicalize(&solution.root).map_err(ToolError::io)?;
-            if !real.starts_with(&root) {
-                return Err(ToolError::invalid(format!(
-                    "{relative} is outside the solution"
-                )));
-            }
+            let real = super::in_path(solution, relative)?;
             let zip = std::fs::read(&real)
                 .map_err(|e| ToolError::with(ErrorCode::IoError, format!("{relative}: {e}")))?;
             let file_name = real
@@ -1463,8 +1456,7 @@ pub(crate) fn repo_write_tool(
         add_notices(&mut result, &notices);
         return Ok(result);
     }
-    let path =
-        repo::remote_path(required_text(&arguments.path, "path")?).map_err(ToolError::coded)?;
+    let path = required_text(&arguments.path, "path")?.to_string();
     let overwrite = arguments.overwrite;
     let change = match arguments.action {
         tool::RepoWriteAction::Put => {
@@ -1474,19 +1466,7 @@ pub(crate) fn repo_write_tool(
                 }
                 (Some(content), None) => content.as_bytes().to_vec(),
                 (None, Some(local)) => {
-                    // A file of the solution, never one outside it.
-                    let candidate = solution.root.join(local);
-                    let real = std::fs::canonicalize(&candidate).map_err(|e| {
-                        ToolError::with(ErrorCode::IoError, format!("{local}: {e}"))
-                    })?;
-                    let root = std::fs::canonicalize(&solution.root).map_err(ToolError::io)?;
-                    if !real.starts_with(&root) {
-                        return Err(ToolError::invalid(format!(
-                            "{local} is outside the solution"
-                        )));
-                    }
-                    std::fs::read(&real)
-                        .map_err(|e| ToolError::with(ErrorCode::IoError, format!("{local}: {e}")))?
+                    repo::read_solution_file(&solution.root, local).map_err(ToolError::coded)?
                 }
                 (None, None) => return Err(ToolError::invalid("put needs text or local")),
             };
@@ -1497,16 +1477,12 @@ pub(crate) fn repo_write_tool(
             }
         }
         tool::RepoWriteAction::Mkdir => repo::Change::Mkdir { path },
-        tool::RepoWriteAction::Rm if path == "/" => {
-            return Err(ToolError::invalid("the repository root cannot be deleted"))
-        }
         tool::RepoWriteAction::Rm => repo::Change::Remove {
             path,
             recursive: arguments.recursive,
         },
         tool::RepoWriteAction::Mv => {
-            let to =
-                repo::remote_path(required_text(&arguments.to, "to")?).map_err(ToolError::coded)?;
+            let to = required_text(&arguments.to, "to")?.to_string();
             repo::Change::Move {
                 from: path,
                 to,

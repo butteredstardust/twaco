@@ -34,6 +34,7 @@ impl Remote for Client {
             TIMEOUT,
         )?;
         let shape = |why: &str| ServerError::InvalidResponse {
+            method: crate::core::server::Method::Post,
             url: "Resources/EntityServices/Services/GetEntityList".to_string(),
             why: format!("subsystems: {why}"),
         };
@@ -99,9 +100,9 @@ pub struct Subsystem {
 }
 
 fn rows_of(reply: Option<Value>, what: &str) -> Result<Vec<Value>, SettingsError> {
-    reply
-        .and_then(|v| v.get("rows").and_then(Value::as_array).cloned())
-        .ok_or_else(|| SettingsError::Shape(format!("{what} returned no rows")))
+    super::server::info_table_rows(reply.as_ref(), what)
+        .cloned()
+        .map_err(SettingsError::Shape)
 }
 
 /// Whether a subsystem runs. A failed or odd answer is an error, never an unknown.

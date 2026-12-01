@@ -3,7 +3,7 @@ use super::style;
 use crate::{print_notices, DRIFT, FAILED, OK};
 use twaco::core::commands::{self, Mode};
 use twaco::core::config::Solution;
-use twaco::core::{deploy, profile, push, server, types, workflow};
+use twaco::core::{deploy, push, server, types, workflow};
 
 /// `twaco types [--platform | --check [--json]]`.
 #[derive(Debug, clap::Args)]
@@ -447,25 +447,16 @@ pub(crate) struct Check {
 
 /// The gate: every built-in check, then every one the solution declares.
 pub(crate) fn check(solution: &Solution, args: &Check) -> u8 {
-    let mut report = twaco::core::check::run(solution);
-    if args.live || solution.gates.live {
-        // Credentials are read only here, so the offline gates never need a profile.
-        let profile_name = args.profile.name();
-        let client = profile::load(&solution.root, profile_name)
-            .map(server::Client::new)
-            .map_err(|error| error.to_string());
-        let checker = client
-            .as_ref()
-            .map(|client| client as &dyn twaco::core::check::ScriptChecker)
-            .map_err(Clone::clone);
-        report
-            .gates
-            .push(twaco::core::check::live_parse_with_progress(
-                solution,
-                checker,
-                &super::progress::reporter(),
-            ));
-    }
+    let request = commands::check::CheckRequest {
+        live: args.live.then_some(true),
+        profile: args.profile.name().to_string(),
+    };
+    let report = commands::check::execute(
+        solution,
+        &request,
+        server::Client::new,
+        &super::progress::reporter(),
+    );
     // Summary by default, detail on request.
     let detail = args.detail.detail;
 
@@ -773,12 +764,19 @@ pub(crate) fn deploy_cmd(solution: &Solution, args: &Deploy) -> u8 {
     );
     if args.json.json {
         print_notices(&notices);
-        let (value, code) = deploy_json(result, apply);
+        let mut projection = commands::deploy::deploy_json(&result, !apply, true);
+        projection.add_override_hint(override_hint);
         println!(
             "{}",
-            serde_json::to_string_pretty(&value).expect("deploy result is JSON")
+            serde_json::to_string_pretty(&projection.value).expect("deploy result is JSON")
         );
-        return code;
+        return match projection.kind {
+            commands::deploy::DeployJsonKind::Done => OK,
+            commands::deploy::DeployJsonKind::Drift => DRIFT,
+            commands::deploy::DeployJsonKind::Failed | commands::deploy::DeployJsonKind::Error => {
+                FAILED
+            }
+        };
     }
     let outcome = match result {
         Ok(outcome) => outcome,
@@ -970,6 +968,14 @@ pub(crate) fn deploy_cmd(solution: &Solution, args: &Deploy) -> u8 {
     }
 }
 
+/// Name the CLI flag that overrides the stage a deploy result stopped at.
+fn override_hint(needed: commands::deploy::DeployOverride) -> &'static str {
+    match needed {
+        commands::deploy::DeployOverride::SkipChecks => "; pass --skip-checks to skip the gates",
+        commands::deploy::DeployOverride::Force => "; --force overwrites all of these",
+    }
+}
+
 fn print_deploy_gates(gates: &twaco::core::check::CheckReport) {
     println!("gates:");
     print_check_report(gates, false);
@@ -981,63 +987,6 @@ fn print_deploy_structure_findings(gates: &twaco::core::check::CheckReport) {
     for finding in gates.structure_findings() {
         println!("  {finding}");
     }
-}
-
-fn deploy_json(
-    result: Result<commands::deploy::DeployOutcome, commands::deploy::DeployCommandError>,
-    apply: bool,
-) -> (serde_json::Value, u8) {
-    use serde_json::json;
-    let gates = match &result {
-        Ok(commands::deploy::DeployOutcome::Complete { gates, .. }) => gates.as_ref(),
-        Ok(commands::deploy::DeployOutcome::GatesBlocked { report, .. }) => Some(report),
-        Err(error) => error.gates(),
-    };
-    let findings = gates.map_or_else(Vec::new, |gates| gates.structure_findings());
-    let (mut value, code) = match result {
-        Ok(commands::deploy::DeployOutcome::Complete {
-            report,
-            notes,
-            backup,
-            localization,
-            ..
-        }) => {
-            let plans: Vec<_> = report.plans.iter().map(|p| json!({"entity": format!("{}/{}", p.collection, p.name), "decision": format!("{:?}", p.decision), "warnings": p.warnings, "removed_members": p.removed_members, "server_owned": p.server_owned, "cleared": p.cleared, "repository_values": p.repository_values})).collect();
-            let result = json!({"ok": true, "dry_run": !apply, "projects": notes, "scripts_parsed": report.scripts_checked, "plans": plans,
-                "warnings": report.plans.iter().flat_map(|p| p.warnings.clone()).collect::<Vec<_>>(),
-                "server_owned": report.plans.iter().filter(|p| !p.server_owned.is_empty() || !p.cleared.is_empty() || !p.repository_values.is_empty()).map(|p| json!({"entity": format!("{}/{}", p.collection, p.name), "parts": p.server_owned, "clears": p.cleared, "repository_values": p.repository_values})).collect::<Vec<_>>(),
-                "imported": report.imported, "unchanged_projects": report.unchanged, "kept": report.kept.len(), "backup": backup,
-                "calls": report.calls.iter().map(|c| json!({"project": c.project, "call": c.call.to_string(), "skipped": c.skipped})).collect::<Vec<_>>(),
-                "localization": localization.map(|l| l.tables.iter().map(|t| json!({"table": t.table, "create": t.create, "set": t.set.len(), "imported": l.applied})).collect::<Vec<_>>()),
-                "network_connections": report.network_changes.iter().map(|n| json!({"name": n.name, "adds": n.adds, "moves": n.moves, "removes": n.removes})).collect::<Vec<_>>(),
-                "agents_narrowed_first": report.agents_narrowed.iter().map(agent_narrowing_json).collect::<Vec<_>>(),
-                "building_blocks": report.blocks.iter().map(block_step_json).collect::<Vec<_>>() });
-            (result, OK)
-        }
-        Ok(commands::deploy::DeployOutcome::GatesBlocked { report, .. }) => (
-            json!({"ok":false,"deployed":false,"stage":"gates","findings":report.findings(),"broken":report.broken(),"blocking_gates":report.blocking(8)}),
-            FAILED,
-        ),
-        Err(error) => {
-            let mut value = json!({"ok":false,"error":error.to_string(),"backup":error.backup()});
-            let code = if let commands::deploy::DeployCommandError::Deploy { why, .. } = &error {
-                value["warnings"] = json!(why.warnings());
-                if let deploy::DeployError::Conflicts(plans) = why.as_ref() {
-                    value["refused"] = json!(deploy::refused(plans).map(|p| json!({"entity":format!("{}/{}",p.collection,p.name),"decision":format!("{:?}",p.decision),"hint":p.hint,"warnings":p.warnings,"server_owned":p.server_owned,"cleared":p.cleared,"repository_values":p.repository_values})).collect::<Vec<_>>());
-                    DRIFT
-                } else {
-                    FAILED
-                }
-            } else {
-                FAILED
-            };
-            (value, code)
-        }
-    };
-    if !findings.is_empty() {
-        value["structure_findings"] = json!(findings);
-    }
-    (value, code)
 }
 
 /// The localization tables a whole-solution deploy carries.
@@ -1061,21 +1010,6 @@ fn print_deploy_localization(pushed: &twaco::core::localization::Pushed) {
             println!("localization {}: would import ({what})", table.table);
         }
     }
-}
-
-fn agent_narrowing_json(narrowing: &deploy::AgentNarrowing) -> serde_json::Value {
-    serde_json::json!({
-        "agent": format!("AIAgents/{}", narrowing.name),
-        "project": narrowing.project,
-        "dropped": narrowing.dropped.iter().map(|d| serde_json::json!({"namespace": d.namespace, "tools": d.tools, "resources": d.resources, "prompts": d.prompts})).collect::<Vec<_>>(),
-    })
-}
-
-fn block_step_json(step: &deploy::BlockStep) -> serde_json::Value {
-    serde_json::json!({
-        "project": step.project, "entry_point": step.entry_point, "state": step.state,
-        "runs": step.runs, "configured": step.done,
-    })
 }
 
 /// Each building block's deploy step: whether DeployComponent runs, and why.

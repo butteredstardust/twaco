@@ -43,7 +43,7 @@ pub(crate) fn apply(
     let derived = Derived::load(solution).map_err(|e| io_error(&solution.root, e))?;
     validate_takes(report, takes)?;
     // In the report's order, notes and writes alike, so the output reads as the comparison did.
-    let mut steps: Vec<(Option<Write>, String)> = Vec::new();
+    let mut steps: Vec<(Option<Write>, super::ApplyLine)> = Vec::new();
     for entry in &report.entities {
         // An identical entity has nothing to adopt and nothing worth a line.
         if entry.change == Change::Same {
@@ -72,7 +72,7 @@ pub(crate) fn apply(
                     let assets = mashup_assets(element).map_err(|why| io_error(&dir, why))?;
                     if !here.contains_key(&entry.entity) {
                         if assets.is_none() {
-                            steps.push((None, format!("skipped  Mashups/{name}: the export holds no mashup content to create it from")));
+                            steps.push((None, super::ApplyLine::skipped(format!("skipped  Mashups/{name}: the export holds no mashup content to create it from"))));
                             continue;
                         }
                         if let Some(existing) = mashup_already_here(solution, &here, name) {
@@ -96,15 +96,18 @@ pub(crate) fn apply(
                                     text
                                 };
                                 let line = format!("created  {}", relative_to(solution, &path));
-                                steps.push((Some(Write::Entity(path, text)), line));
+                                steps.push((
+                                    Some(Write::Entity(path, text)),
+                                    super::ApplyLine::applied(line),
+                                ));
                             }
                             None => {
                                 steps.push((
                                     None,
-                                    format!(
+                                    super::ApplyLine::skipped(format!(
                                     "skipped  Mashups/{name}: project {:?} is not in this solution",
                                     entry.project
-                                ),
+                                )),
                                 ));
                                 continue;
                             }
@@ -138,15 +141,13 @@ pub(crate) fn apply(
                             && !ui_taken(entry, takes)
                         {
                             steps.push((
-                                None,
-                                format!("kept     Mashups/{name}: its sidecars changed since the last sync; sync, then adopt again"),
-                            ));
+                                None, super::ApplyLine::kept(format!("kept     Mashups/{name}: its sidecars changed since the last sync; sync, then adopt again"))));
                             continue;
                         }
                         if current.as_ref() != Some(&assets) {
                             steps.push((
                                 Some(Write::Sidecars(dir, assets)),
-                                format!("sidecar  {name}"),
+                                super::ApplyLine::applied(format!("sidecar  {name}")),
                             ));
                         }
                     }
@@ -176,7 +177,10 @@ pub(crate) fn apply(
                         }
                         if let Some(text) = media_content(path, &encoded)? {
                             let line = format!("content  {}", relative_to(solution, path));
-                            steps.push((Some(Write::Entity(path.clone(), text)), line));
+                            steps.push((
+                                Some(Write::Entity(path.clone(), text)),
+                                super::ApplyLine::applied(line),
+                            ));
                         }
                     }
                 }
@@ -197,6 +201,7 @@ pub(crate) fn apply(
     refresh_field_sidecars(solution, &here, &mut steps)?;
     let mut transaction = Transaction::new(&solution.root, "adopt");
     let mut lines = Vec::new();
+    let mut entries = Vec::new();
     for (write, line) in steps {
         match write {
             Some(Write::Entity(path, text)) => transaction
@@ -271,7 +276,8 @@ pub(crate) fn apply(
             }
             None => {}
         }
-        lines.push(line);
+        lines.push(line.text.clone());
+        entries.push(line);
     }
     let wrote = !transaction.is_empty();
     tracing::info!(writes = transaction.len(), "adopt: writing");
@@ -281,6 +287,7 @@ pub(crate) fn apply(
     tracing::info!(wrote, "adopt: done");
     Ok(ApplyOutcome {
         lines,
+        entries,
         types: super::super::types::refresh_after_write(solution, wrote, lock),
         retypes,
     })
@@ -294,7 +301,7 @@ fn map_retyped_arguments(
     solution: &Solution,
     report: &Report,
     here: &BTreeMap<EntityRef, (Element, PathBuf)>,
-    steps: &mut Vec<(Option<Write>, String)>,
+    steps: &mut Vec<(Option<Write>, super::ApplyLine)>,
 ) -> Result<BTreeSet<(String, String, String)>, AdoptError> {
     let planned_xml: BTreeSet<PathBuf> = steps
         .iter()
@@ -341,7 +348,10 @@ fn map_retyped_arguments(
             let whole = [scan::Span::new(0, bytes.len())];
             if let Some(bytes) = retype::rewrite(&bytes, &whole, caller, &retypes) {
                 let line = format!("mapped   {}", relative_to(solution, &path));
-                added.push((Some(Write::Bytes(path, bytes)), line));
+                added.push((
+                    Some(Write::Bytes(path, bytes)),
+                    super::ApplyLine::applied(line),
+                ));
             }
         }
         let planned = steps.iter_mut().find_map(|(write, _)| match write {
@@ -370,7 +380,10 @@ fn map_retyped_arguments(
         let spans = retype::script_spans(&bytes);
         if let Some(rewritten) = retype::rewrite(&bytes, &spans, caller, &retypes) {
             let line = format!("mapped   {}", relative_to(solution, &entity.path));
-            added.push((Some(Write::Bytes(entity.path.clone(), rewritten)), line));
+            added.push((
+                Some(Write::Bytes(entity.path.clone(), rewritten)),
+                super::ApplyLine::applied(line),
+            ));
         }
     }
     steps.extend(added);
@@ -384,7 +397,7 @@ fn map_retyped_arguments(
 fn refresh_field_sidecars(
     solution: &Solution,
     here: &BTreeMap<EntityRef, (Element, PathBuf)>,
-    steps: &mut Vec<(Option<Write>, String)>,
+    steps: &mut Vec<(Option<Write>, super::ApplyLine)>,
 ) -> Result<(), AdoptError> {
     // The last planned write of each entity file is what it ends up holding.
     let mut planned: Vec<(&PathBuf, &[u8])> = Vec::new();
@@ -444,7 +457,10 @@ fn refresh_field_sidecars(
                 Err(_) => {
                     added.push((
                         Some(Write::Bytes(sidecar.clone(), wanted.into_bytes())),
-                        format!("created  {}", relative_to(solution, &sidecar)),
+                        super::ApplyLine::applied(format!(
+                            "created  {}",
+                            relative_to(solution, &sidecar)
+                        )),
                     ));
                     continue;
                 }
@@ -487,7 +503,7 @@ fn refresh_field_sidecars(
                     sidecar.clone(),
                     workspace::keeping_bom(&sidecar, bytes.into_bytes()),
                 )),
-                format!("sidecar  {}", relative_to(solution, &sidecar)),
+                super::ApplyLine::applied(format!("sidecar  {}", relative_to(solution, &sidecar))),
             ));
         }
     }
@@ -573,28 +589,25 @@ fn ui_should_write(entry: &EntityReport, takes: &[Take]) -> bool {
     matches!(entry.change, Change::Theirs | Change::Added) || ui_taken(entry, takes)
 }
 
-fn ui_skip_line(entry: &EntityReport, takes: &[Take]) -> String {
+fn ui_skip_line(entry: &EntityReport, takes: &[Take]) -> super::ApplyLine {
+    use super::ApplyLine;
     let path = entry.entity.path();
     if has_take(takes, TakeSide::Ours, &entry.entity.name) {
-        return format!("kept     {path}: ours");
+        return ApplyLine::kept(format!("kept     {path}: ours"));
     }
     match entry.change {
-        Change::Stale => format!("kept     {path}: stale, ours is newer"),
-        Change::Unknown if !ui_taken(entry, takes) => {
-            format!(
-                "conflict {path}: no base shows who changed it; --take theirs:{}, --take ours:{} or --take theirs:{TAKE_ALL_UI}",
-                entry.entity.name, entry.entity.name
-            )
-        }
-        Change::Conflict if !ui_taken(entry, takes) => {
-            format!(
-                "conflict {path}: both changed; --take theirs:{} or --take ours:{}",
-                entry.entity.name, entry.entity.name
-            )
-        }
-        Change::WeRemoved => format!("skipped  {path}: we removed it"),
-        Change::Same => format!("skipped  {path}: unchanged"),
-        _ => format!("skipped  {path}"),
+        Change::Stale => ApplyLine::kept(format!("kept     {path}: stale, ours is newer")),
+        Change::Unknown if !ui_taken(entry, takes) => ApplyLine::conflict(format!(
+            "conflict {path}: no base shows who changed it; --take theirs:{}, --take ours:{} or --take theirs:{TAKE_ALL_UI}",
+            entry.entity.name, entry.entity.name
+        )),
+        Change::Conflict if !ui_taken(entry, takes) => ApplyLine::conflict(format!(
+            "conflict {path}: both changed; --take theirs:{} or --take ours:{}",
+            entry.entity.name, entry.entity.name
+        )),
+        Change::WeRemoved => ApplyLine::skipped(format!("skipped  {path}: we removed it")),
+        Change::Same => ApplyLine::skipped(format!("skipped  {path}: unchanged")),
+        _ => ApplyLine::skipped(format!("skipped  {path}")),
     }
 }
 
@@ -693,7 +706,7 @@ fn plan_ui_entity(
     entry: &EntityReport,
     here: &BTreeMap<EntityRef, (Element, PathBuf)>,
     derived: &Derived,
-    steps: &mut Vec<(Option<Write>, String)>,
+    steps: &mut Vec<(Option<Write>, super::ApplyLine)>,
 ) -> Result<(), AdoptError> {
     let entity = &entry.entity;
     if !is_file_name(&entity.name) {
@@ -711,22 +724,25 @@ fn plan_ui_entity(
         let Some((path, bytes)) = new_entity_file(solution, entry, here, &prepared)? else {
             steps.push((
                 None,
-                format!(
+                super::ApplyLine::skipped(format!(
                     "skipped  {}: project {:?} is not in this solution",
                     entity.path(),
                     entry.project
-                ),
+                )),
             ));
             return Ok(());
         };
         steps.push((
             Some(Write::Bytes(path.clone(), bytes)),
-            format!("created  {}", relative_to(solution, &path)),
+            super::ApplyLine::applied(format!("created  {}", relative_to(solution, &path))),
         ));
         return Ok(());
     }
     let Some((_, path)) = here.get(entity) else {
-        steps.push((None, format!("skipped  {}: we removed it", entity.path())));
+        steps.push((
+            None,
+            super::ApplyLine::skipped(format!("skipped  {}: we removed it", entity.path())),
+        ));
         return Ok(());
     };
     let ours = std::fs::read(path).map_err(|e| io_error(path, e))?;
@@ -739,7 +755,10 @@ fn plan_ui_entity(
         )
         .is_ok_and(|theirs| ours == theirs)
     }) {
-        steps.push((None, format!("skipped  {}: unchanged", entity.path())));
+        steps.push((
+            None,
+            super::ApplyLine::skipped(format!("skipped  {}: unchanged", entity.path())),
+        ));
         return Ok(());
     }
     let bytes = replace_entity_bytes(
@@ -750,7 +769,7 @@ fn plan_ui_entity(
     )?;
     steps.push((
         Some(Write::Bytes(path.clone(), bytes)),
-        format!("replaced {}", relative_to(solution, path)),
+        super::ApplyLine::applied(format!("replaced {}", relative_to(solution, path))),
     ));
     Ok(())
 }
@@ -765,12 +784,15 @@ fn plan_backend(
     here: &BTreeMap<EntityRef, (Element, PathBuf)>,
     derived: &Derived,
     takes: &[Take],
-    steps: &mut Vec<(Option<Write>, String)>,
+    steps: &mut Vec<(Option<Write>, super::ApplyLine)>,
 ) -> Result<(), AdoptError> {
     let entity = &entry.entity;
     let entity_name = &entity.name;
     if has_take(takes, TakeSide::Ours, entity_name) {
-        steps.push((None, format!("kept     {}: ours", entity.path())));
+        steps.push((
+            None,
+            super::ApplyLine::kept(format!("kept     {}: ours", entity.path())),
+        ));
         return Ok(());
     }
     let prepared = prepare_entity(solution, export, entry, here, derived)?;
@@ -798,17 +820,17 @@ fn plan_backend(
         let Some((path, bytes)) = new_entity_file(solution, entry, here, &prepared)? else {
             steps.push((
                 None,
-                format!(
+                super::ApplyLine::skipped(format!(
                     "skipped  {}: project {:?} is not in this solution",
                     entity.path(),
                     entry.project
-                ),
+                )),
             ));
             return Ok(());
         };
         steps.push((
             Some(Write::Bytes(path.clone(), bytes)),
-            format!("created  {}", relative_to(solution, &path)),
+            super::ApplyLine::applied(format!("created  {}", relative_to(solution, &path))),
         ));
         steps.push((
             Some(Write::Services {
@@ -816,13 +838,16 @@ fn plan_backend(
                 services: their_services,
                 remove: Vec::new(),
             }),
-            format!("sidecar  {entity_name}"),
+            super::ApplyLine::applied(format!("sidecar  {entity_name}")),
         ));
         return Ok(());
     }
 
     let Some((ours_element, path)) = here.get(entity) else {
-        steps.push((None, format!("skipped  {}: we removed it", entity.path())));
+        steps.push((
+            None,
+            super::ApplyLine::skipped(format!("skipped  {}: we removed it", entity.path())),
+        ));
         return Ok(());
     };
     let ours_raw = std::fs::read(path).map_err(|e| io_error(path, e))?;
@@ -853,7 +878,10 @@ fn plan_backend(
                 .is_ok_and(|theirs| ours == theirs)
         })
     {
-        steps.push((None, format!("skipped  {}: unchanged", entity.path())));
+        steps.push((
+            None,
+            super::ApplyLine::skipped(format!("skipped  {}: unchanged", entity.path())),
+        ));
         return Ok(());
     }
     if (entry.change == Change::Theirs && !generated_here && !services_disagree)
@@ -868,7 +896,7 @@ fn plan_backend(
         let remove = stale_service_dirs(&service_dir, &their_services);
         steps.push((
             Some(Write::Bytes(path.clone(), bytes)),
-            format!("replaced {}", relative_to(solution, path)),
+            super::ApplyLine::applied(format!("replaced {}", relative_to(solution, path))),
         ));
         steps.push((
             Some(Write::Services {
@@ -876,7 +904,7 @@ fn plan_backend(
                 services: their_services,
                 remove,
             }),
-            format!("sidecar  {entity_name}"),
+            super::ApplyLine::applied(format!("sidecar  {entity_name}")),
         ));
         return Ok(());
     }
@@ -887,9 +915,14 @@ fn plan_backend(
         steps.push((
             None,
             match entry.change {
-                Change::Stale => format!("kept     {}: stale, ours is newer", entity.path()),
-                Change::WeRemoved => format!("skipped  {}: we removed it", entity.path()),
-                _ => format!("skipped  {}: unchanged", entity.path()),
+                Change::Stale => super::ApplyLine::kept(format!(
+                    "kept     {}: stale, ours is newer",
+                    entity.path()
+                )),
+                Change::WeRemoved => {
+                    super::ApplyLine::skipped(format!("skipped  {}: we removed it", entity.path()))
+                }
+                _ => super::ApplyLine::skipped(format!("skipped  {}: unchanged", entity.path())),
             },
         ));
         return Ok(());
@@ -897,12 +930,12 @@ fn plan_backend(
     if entry.change == Change::Unknown && report.base.is_none() {
         steps.push((
             None,
-            format!(
+            super::ApplyLine::conflict(format!(
                 "conflict {}: both changed; --take theirs:{} or --take ours:{}",
                 entity.path(),
                 entity_name,
                 entity_name
-            ),
+            )),
         ));
         return Ok(());
     }
@@ -964,13 +997,17 @@ fn plan_backend(
                 && !has_take(takes, TakeSide::Ours, &target)
             {
                 steps.push((
-                    None,
-                    format!("conflict {target}: both changed; --take theirs:{target} or --take ours:{target}"),
-                ));
+                    None, super::ApplyLine::conflict(format!("conflict {target}: both changed; --take theirs:{target} or --take ours:{target}"))));
             } else if change == Change::Stale {
-                steps.push((None, format!("kept     {target}: stale")));
+                steps.push((
+                    None,
+                    super::ApplyLine::kept(format!("kept     {target}: stale")),
+                ));
             } else if has_take(takes, TakeSide::Ours, &target) {
-                steps.push((None, format!("kept     {target}: ours")));
+                steps.push((
+                    None,
+                    super::ApplyLine::kept(format!("kept     {target}: ours")),
+                ));
             }
         }
     }
@@ -1019,14 +1056,14 @@ fn plan_backend(
         } else {
             ""
         };
-        steps.push((Some(Write::Bytes(path.clone(), output)), format!("merged   {entity_name}: took {took} services, kept {kept_stale} (stale), frame {frame}{suffix}")));
+        steps.push((Some(Write::Bytes(path.clone(), output)), super::ApplyLine::applied(format!("merged   {entity_name}: took {took} services, kept {kept_stale} (stale), frame {frame}{suffix}"))));
         steps.push((
             Some(Write::Services {
                 dir: service_dir,
                 services: chosen,
                 remove,
             }),
-            format!("sidecar  {entity_name}"),
+            super::ApplyLine::applied(format!("sidecar  {entity_name}")),
         ));
     }
     Ok(())

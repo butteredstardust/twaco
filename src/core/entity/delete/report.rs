@@ -132,4 +132,10 @@ impl Report {
             .iter()
             .any(|entity| matches!(entity.status, Status::Refused | Status::Failed))
     }
+
+    /// The one rule for success, in a plan and in an apply, shared by the CLI exit code and the
+    /// MCP result: no entity is refused or failed. A plan with a guarded refusal is not ok.
+    pub fn ok(&self) -> bool {
+        !self.failed()
+    }
 }

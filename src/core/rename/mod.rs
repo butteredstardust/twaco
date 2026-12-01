@@ -369,6 +369,36 @@ pub struct Outcome {
     pub sql: Option<SqlScript>,
 }
 
+impl Outcome {
+    /// What the verification after an apply found, in words: `None` when it found nothing or did
+    /// not run. A rename with a problem here is applied, and still not ok.
+    pub fn verification_problems(&self) -> Option<&'static str> {
+        let verification = self.verification.as_ref()?;
+        match (
+            !verification.sync_problems.is_empty(),
+            !verification.blocking_gates.is_empty(),
+        ) {
+            (true, true) => Some("sync entities and blocking gates"),
+            (true, false) => Some("sync entities"),
+            (false, true) => Some("blocking gates"),
+            (false, false) => None,
+        }
+    }
+
+    /// True when the database script could not be written.
+    pub fn sql_write_failed(&self) -> bool {
+        self.sql
+            .as_ref()
+            .is_some_and(|script| script.write_error.is_some())
+    }
+
+    /// The one rule for success, shared by the CLI exit code and the MCP result: the verification
+    /// found no problem and the database script was written.
+    pub fn ok(&self) -> bool {
+        self.verification_problems().is_none() && !self.sql_write_failed()
+    }
+}
+
 /// One failure-injection boundary in the mutating portion of apply.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Step {
@@ -481,6 +511,10 @@ pub enum RenameError {
         original: Box<RenameError>,
         leftover: Vec<PathBuf>,
     },
+    /// Every file is renamed; only the transaction journal is unfinished. Do not retry.
+    Unrecorded {
+        why: String,
+    },
 }
 
 impl fmt::Display for RenameError {
@@ -575,6 +609,9 @@ impl fmt::Display for RenameError {
                 "cannot apply planned edits to {}: {why}; run the rename again",
                 path.display()
             ),
+            RenameError::Unrecorded { why } => {
+                write!(f, "the rename is applied; do not run it again: {why}")
+            }
             RenameError::RollbackFailed { original, leftover } => write!(
                 f,
                 "rename failed ({original}) and rollback left paths requiring repair: {}",
@@ -613,7 +650,7 @@ impl Coded for RenameError {
             Self::GatesFail { .. } | Self::Preflight { .. } => ErrorCode::GateFailed,
             Self::Stale { .. } | Self::PlanChanged { .. } => ErrorCode::StalePlan,
             Self::RollbackFailed { .. } => ErrorCode::RollbackFailed,
-            Self::Io { .. } | Self::Apply { .. } => ErrorCode::IoError,
+            Self::Io { .. } | Self::Apply { .. } | Self::Unrecorded { .. } => ErrorCode::IoError,
             Self::Xml { .. }
             | Self::Splice { .. }
             | Self::InvalidLedger { .. }
@@ -882,6 +919,7 @@ pub fn summary_json(
         })
     });
     serde_json::json!({
+        "ok": outcome.ok(),
         "spec": {
             "kind": plan.spec.kind.word(),
             "old": plan.spec.old,

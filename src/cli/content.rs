@@ -1488,19 +1488,17 @@ pub(crate) fn repo_cmd(solution: &Solution, args: &Repo) -> u8 {
             Ok(())
         }
         ["put", repository, file, path] => {
-            let bytes = std::fs::read(file).map_err(|e| format!("{file}: {e}"))?;
-            let path = repo::remote_path(path).map_err(|e| e.to_string())?;
+            // Any file the user names, not only one inside the solution.
+            let bytes = repo::read_file(std::path::Path::new(file)).map_err(|e| e.to_string())?;
+            let path = path.to_string();
             repo_change(solution, repository, repo::Change::Put { path, bytes, overwrite: args.overwrite }, profile_name, args)
         }
         ["mkdir", repository, path] => {
-            let path = repo::remote_path(path).map_err(|e| e.to_string())?;
+            let path = path.to_string();
             repo_change(solution, repository, repo::Change::Mkdir { path }, profile_name, args)
         }
         ["rm", repository, path] => {
-            let path = repo::remote_path(path).map_err(|e| e.to_string())?;
-            if path == "/" {
-                return Err("the repository root cannot be deleted".to_string());
-            }
+            let path = path.to_string();
             repo_change(solution, repository, repo::Change::Remove { path, recursive: args.recursive }, profile_name, args)
         }
         [direction @ ("push" | "pull"), repository] => {
@@ -1546,8 +1544,7 @@ pub(crate) fn repo_cmd(solution: &Solution, args: &Repo) -> u8 {
             Ok(())
         }
         ["mv", repository, from, to] => {
-            let from = repo::remote_path(from).map_err(|e| e.to_string())?;
-            let to = repo::remote_path(to).map_err(|e| e.to_string())?;
+            let (from, to) = (from.to_string(), to.to_string());
             repo_change(solution, repository, repo::Change::Move { from, to, overwrite: args.overwrite }, profile_name, args)
         }
         _ => Err("repo takes: list | ls <repo> [<path>] | get <repo> <path> | status <repo> | put <repo> <file> <path> | mkdir <repo> <path> | rm <repo> <path> | mv <repo> <from> <to>".to_string()),

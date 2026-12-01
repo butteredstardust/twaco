@@ -1725,6 +1725,7 @@ pub(crate) const USAGE: &[Usage] = &[
         path: "entity delete",
         group: 2,
         text: r#"  entity delete <entity>...   plan guarded server deletion; Collection/Name or a bare server name
+                            exit 2 when any entity is refused or fails, in a plan too
       --renamed               also delete undeleted old entity/prefix names from .twaco/renames.json
       --allow-repository-defined  accept deletion of an entity the repository still defines
       --allow-outside-dependents  accept structural dependents outside this delete set
@@ -1739,6 +1740,7 @@ pub(crate) const USAGE: &[Usage] = &[
         group: 2,
         text: r#"  entity carry <old> <new>... copy run-time, design-time and visibility permissions of renamed entities
                               (pairs written Collection/Old Collection/New); principals follow the ledger
+                              exit 2 when any entity fails, in a plan too
       --renamed               also every entity the rename ledger has not yet carried or deleted
       --apply                 write the differing permissions, read each back, mark the ledger
       --detail                also ask the platform for its own difference count

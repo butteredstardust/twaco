@@ -218,6 +218,13 @@ mod tests {
             },
             ErrorCode::RollbackFailed,
         );
+        is(
+            TransactionError::Unrecorded {
+                why: text(),
+                journal: path(),
+            },
+            ErrorCode::IoError,
+        );
     }
 
     #[test]
@@ -227,6 +234,7 @@ mod tests {
         is(http(), ErrorCode::ServerError);
         is(
             ServerError::Rejected {
+                method: crate::core::server::Method::Post,
                 url: text(),
                 body: text(),
             },
@@ -239,6 +247,7 @@ mod tests {
         is(ServerError::InvalidUtf8 { at: 0 }, ErrorCode::ServerError);
         is(
             ServerError::InvalidResponse {
+                method: crate::core::server::Method::Post,
                 url: text(),
                 why: text(),
             },
@@ -441,6 +450,7 @@ mod tests {
             },
             ErrorCode::RollbackFailed,
         );
+        is(RenameError::Unrecorded { why: text() }, ErrorCode::IoError);
         is(
             RenameError::Io {
                 path: path(),
@@ -524,6 +534,15 @@ mod tests {
                     crate::core::entity::key::EntityKey::new("Things", "Acme.T").unwrap(),
                 ),
                 source: transport(),
+            },
+            ErrorCode::NotVerified,
+        );
+        is(
+            PushError::ReadBackUnreadable {
+                entity: Box::new(
+                    crate::core::entity::key::EntityKey::new("Things", "Acme.T").unwrap(),
+                ),
+                source: NormaliseError::Malformed(text()),
             },
             ErrorCode::NotVerified,
         );

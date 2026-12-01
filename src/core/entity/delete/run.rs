@@ -138,13 +138,14 @@ pub(crate) fn run(
             let bytes = remote
                 .fetch(&key)
                 .map_err(|why| DeleteError::Remote { entity: label, why })?;
-            if is_industrial_gateway(remote, &bytes).map_err(|why| DeleteError::Remote {
+            let chain = template_chain(remote, &bytes).map_err(|why| DeleteError::Remote {
                 entity: key.to_string(),
                 why,
-            })? {
+            })?;
+            if chain.iter().any(|name| name == "IndustrialGateway") {
                 gateways.insert(key.name().to_string());
             }
-            if is_file_repository(&bytes) {
+            if chain.iter().any(|name| name == "FileRepository") {
                 let message = "deleting this FileRepository Thing deletes all of its files";
                 if acknowledged.file_repository_data_loss {
                     warnings.push(message.to_string());
@@ -410,6 +411,7 @@ fn project_dependents(
         };
         let unread = |why: String| {
             remote_error(crate::core::server::ServerError::InvalidResponse {
+                method: crate::core::server::Method::Get,
                 url: target.key.to_string(),
                 why,
             })
@@ -473,35 +475,22 @@ fn delete_dependents_first(entities: &mut Vec<EntityResult>) {
     }
 }
 
-fn is_file_repository(bytes: &[u8]) -> bool {
-    let Ok(tokens) = scan::tokenize(bytes) else {
-        return false;
-    };
-    let Some(entity) = tokens
-        .iter()
-        .filter(|token| matches!(token.kind, Kind::Start | Kind::Empty))
-        .nth(2)
-    else {
-        return false;
-    };
-    scan::attribute(bytes, entity, "thingTemplate")
-        .ok()
-        .flatten()
-        .is_some_and(|span| {
-            scan::decode_entities(&String::from_utf8_lossy(span.of(bytes))) == "FileRepository"
-        })
-}
-
-// Read the server's template chain: runtime gateway references may be absent from repository XML.
-fn is_industrial_gateway(
+/// The template names above a Thing, nearest first. The walk ends at a platform root.
+///
+/// Refuses when any link cannot be read or the chain loops. A caller must not read that as
+/// "not in the chain". Runtime references may be absent from repository XML, so the server
+/// supplies the chain.
+fn template_chain(
     remote: &dyn Remote,
     bytes: &[u8],
-) -> Result<bool, crate::core::server::ServerError> {
+) -> Result<Vec<String>, crate::core::server::ServerError> {
     use crate::core::server::ServerError;
     let mut bytes = bytes.to_vec();
     let mut seen = BTreeSet::new();
+    let mut chain = Vec::new();
     loop {
         let tokens = scan::tokenize(&bytes).map_err(|error| ServerError::InvalidResponse {
+            method: crate::core::server::Method::Get,
             url: "entity template chain".into(),
             why: error.to_string(),
         })?;
@@ -513,6 +502,7 @@ fn is_industrial_gateway(
                 })
             })
             .ok_or_else(|| ServerError::InvalidResponse {
+                method: crate::core::server::Method::Get,
                 url: "entity template chain".into(),
                 why: "missing entity element".into(),
             })?;
@@ -526,20 +516,23 @@ fn is_industrial_gateway(
             .flatten()
             .map(|span| scan::decode_entities(&String::from_utf8_lossy(span.of(&bytes))))
             .unwrap_or_default();
-        if template == "IndustrialGateway" {
-            return Ok(true);
-        }
         if template.is_empty() || template == "GenericThing" {
-            return Ok(false);
+            return Ok(chain);
+        }
+        chain.push(template.clone());
+        if template == "IndustrialGateway" || template == "FileRepository" {
+            return Ok(chain);
         }
         if !seen.insert(template.clone()) {
             return Err(ServerError::InvalidResponse {
+                method: crate::core::server::Method::Get,
                 url: "entity template chain".into(),
                 why: format!("cycle at ThingTemplates/{template}"),
             });
         }
         let key = EntityKey::new("ThingTemplates", &template).map_err(|error| {
             ServerError::InvalidResponse {
+                method: crate::core::server::Method::Get,
                 url: "entity template chain".into(),
                 why: error.to_string(),
             }

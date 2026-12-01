@@ -57,6 +57,7 @@ impl Coded for TransactionError {
             Self::Failed {
                 rolled_back: false, ..
             } => ErrorCode::RollbackFailed,
+            Self::Unrecorded { .. } => ErrorCode::IoError,
         }
     }
 }
@@ -116,6 +117,12 @@ pub enum TransactionError {
         /// Paths that could not be put back because something else is there now.
         leftover: Vec<PathBuf>,
     },
+    /// Every file is installed, but the journal could not be marked committed. Nothing is
+    /// undone; the next command that takes the lock finishes the journal.
+    Unrecorded {
+        why: String,
+        journal: PathBuf,
+    },
 }
 
 impl fmt::Display for TransactionError {
@@ -123,6 +130,12 @@ impl fmt::Display for TransactionError {
         match self {
             Self::Invalid(why) | Self::Stale(why) => f.write_str(why),
             Self::Io { path, why } => write!(f, "{}: {why}", path.display()),
+            Self::Unrecorded { why, journal } => write!(
+                f,
+                "every file is installed, but the journal {} could not be marked committed: {why} \
+                 (the next twaco command that changes this workspace finishes the journal)",
+                journal.display()
+            ),
             Self::Failed {
                 why,
                 rolled_back: true,
@@ -167,8 +180,13 @@ impl TransactionError {
             Self::Failed {
                 rolled_back: false,
                 ..
-            }
+            } | Self::Unrecorded { .. }
         )
+    }
+
+    /// Whether every planned file is installed and only the journal still needs recovery.
+    pub(crate) fn installed_everything(&self) -> bool {
+        matches!(self, Self::Unrecorded { .. })
     }
 }
 
@@ -341,7 +359,11 @@ impl<'a> Transaction<'a> {
             return Err(self.undo(journal, stop));
         }
         journal.state = State::Committed;
-        journal::write(self.root, &journal).map_err(|why| self.io(&journal, why))?;
+        // Every file is installed here: an undo would be wrong, so report the files as changed.
+        commit_write(self.root, &journal).map_err(|why| TransactionError::Unrecorded {
+            why: why.to_string(),
+            journal: journal::path_of(self.root, &journal.operation_id),
+        })?;
         tracing::debug!(operation = %operation_id, steps, "transaction committed");
         failpoint!("after-commit");
         recover::clean(self.root, &journal, false);
@@ -589,6 +611,15 @@ impl<'a> Transaction<'a> {
             leftover,
         }
     }
+}
+
+/// Write the committed journal. A test can make this one write fail.
+fn commit_write(root: &Path, journal: &Journal) -> std::io::Result<()> {
+    #[cfg(test)]
+    if tests::FAIL_COMMIT_WRITE.with(std::cell::Cell::get) {
+        return Err(std::io::Error::other("injected commit failure"));
+    }
+    journal::write(root, journal)
 }
 
 fn new_operation_id() -> String {

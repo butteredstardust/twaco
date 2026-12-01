@@ -32,6 +32,7 @@ impl Remote for Client {
         let target = ServiceTarget::platform("ThingShapes", "IndustrialThingShape");
         let service = "QueryImplementingThingsWithData";
         let invalid = || ServerError::InvalidResponse {
+            method: crate::core::server::Method::Post,
             url: format!("{target}/Services/{service}"),
             why: "expected rows with name and IndustrialThing gateway reference".into(),
         };
@@ -116,23 +117,30 @@ pub(crate) fn incoming_dependencies(
             &serde_json::json!({}),
             Duration::from_secs(120),
         )?
-        .unwrap_or_else(|| serde_json::json!({ "rows": [] }));
-    let rows = value.get("rows").and_then(Value::as_array).ok_or_else(|| {
-        ServerError::InvalidResponse {
+        // An empty reply is not "no dependents": the guard would pass on a reply that says nothing.
+        .ok_or_else(|| ServerError::InvalidResponse {
+            method: crate::core::server::Method::Post,
             url: format!("{target}/Services/GetIncomingDependencies"),
-            why: "expected an InfoTable with rows".to_string(),
-        }
-    })?;
+            why: "the reply is empty; expected an InfoTable with rows".to_string(),
+        })?;
+    let rows = crate::core::server::info_table_rows(Some(&value), "GetIncomingDependencies")
+        .map_err(|why| ServerError::InvalidResponse {
+            method: crate::core::server::Method::Post,
+            url: format!("{target}/Services/GetIncomingDependencies"),
+            why,
+        })?;
     rows.iter()
         .map(|row| {
             let name = row.get("name").and_then(Value::as_str).ok_or_else(|| {
                 ServerError::InvalidResponse {
+                    method: crate::core::server::Method::Post,
                     url: format!("{target}/Services/GetIncomingDependencies"),
                     why: "a row has no string name".to_string(),
                 }
             })?;
             let entity_type = row.get("type").and_then(Value::as_str).ok_or_else(|| {
                 ServerError::InvalidResponse {
+                    method: crate::core::server::Method::Post,
                     url: format!("{target}/Services/GetIncomingDependencies"),
                     why: "a row has no string type".to_string(),
                 }
@@ -171,4 +179,77 @@ fn dependency_collection(entity_type: &str) -> String {
 pub struct Dependent {
     pub collection: String,
     pub name: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::profile::Profile;
+    use std::io::{Read, Write};
+
+    /// Answer one request with `200` and `reply`.
+    fn serve(reply: &'static str) -> (String, std::thread::JoinHandle<()>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buffer = [0u8; 8192];
+            let mut request = Vec::new();
+            let header_end = loop {
+                let read = stream.read(&mut buffer).unwrap();
+                request.extend_from_slice(&buffer[..read]);
+                if let Some(at) = request.windows(4).position(|w| w == b"\r\n\r\n") {
+                    break at + 4;
+                }
+                assert!(read > 0, "connection closed before the headers ended");
+            };
+            // Read the whole body before the reply. A close with unread bytes resets the
+            // connection, and the client then fails with a transport error.
+            let head = String::from_utf8_lossy(&request[..header_end]).to_ascii_lowercase();
+            let length = head
+                .lines()
+                .find_map(|line| line.strip_prefix("content-length:"))
+                .map_or(0, |value| value.trim().parse::<usize>().unwrap());
+            while request.len() < header_end + length {
+                let read = stream.read(&mut buffer).unwrap();
+                assert!(read > 0, "connection closed before the body ended");
+                request.extend_from_slice(&buffer[..read]);
+            }
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            )
+            .unwrap();
+        });
+        (format!("http://{address}/Thingworx/"), handle)
+    }
+
+    fn incoming(reply: &'static str) -> Result<Vec<Dependent>, ServerError> {
+        let (url, server) = serve(reply);
+        let client = Client::new(Profile {
+            url,
+            username: "u".into(),
+            password: "pw-secret-1".into(),
+            app_key: None,
+            sdk: None,
+            extra: Default::default(),
+        });
+        let result = incoming_dependencies(&client, &EntityKey::new("Things", "Acme.T").unwrap());
+        server.join().unwrap();
+        result
+    }
+
+    #[test]
+    fn a_blank_dependency_reply_is_refused_not_read_as_no_dependents() {
+        for reply in ["", "  \n"] {
+            let error = incoming(reply).unwrap_err();
+            assert!(error.to_string().contains("empty"), "{error}");
+        }
+    }
+
+    #[test]
+    fn an_empty_row_list_means_no_dependents() {
+        assert_eq!(incoming(r#"{"rows":[]}"#).unwrap(), Vec::new());
+    }
 }

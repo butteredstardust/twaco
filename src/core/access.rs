@@ -9,7 +9,7 @@
 //! target service is not called, and every call made is a read.
 
 use super::entity::key::ServiceTarget;
-use super::server::ServerError;
+use super::server::{info_table_rows, ServerError};
 use super::types::platform::Remote;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -84,7 +84,10 @@ pub fn explain(
             &json!({ "user": user, "type": "ServiceInvoke", "name": service }),
         )
         .map_err(|error| failed(&entity, "CheckPermissionForUser", &error))?;
-    let run_time = match first(&check).and_then(|row| row["result"].as_bool()) {
+    let answer = rows(&check, &entity, "CheckPermissionForUser")?
+        .first()
+        .and_then(|row| row["result"].as_bool());
+    let run_time = match answer {
         Some(true) => {
             reasons.push(format!("run time: {user} may invoke {service} on {entity}"));
             Verdict::Allowed
@@ -106,7 +109,8 @@ pub fn explain(
         "GetPermissionsForUser",
         &json!({ "user": user, "permissionName": "ServiceInvoke", "name": service }),
     ) {
-        for row in rows(&found) {
+        // Display only: a reply without rows adds no reason and never changes the verdict.
+        for row in rows(&found, &entity, "GetPermissionsForUser").unwrap_or_default() {
             let principal = row.get("principal").unwrap_or(row);
             if principal["type"] == "PermissionGroup" {
                 if let Some(group) = principal["name"].as_str() {
@@ -136,7 +140,8 @@ pub fn explain(
                 failed(&format!("Users/{user}"), service, &error)
             }
         })?;
-        let mut out: Vec<String> = rows(&reply)
+        let mut out: Vec<String> = rows(&reply, &format!("Users/{user}"), service)?
+            .iter()
             .filter_map(|row| row["name"].as_str().map(str::to_string))
             .collect();
         out.sort();
@@ -192,7 +197,9 @@ pub fn explain(
         .call(&target, "GetOwner", &json!({}))
         .ok()
         .and_then(|reply| {
-            first(&reply)
+            rows(&reply, &entity, "GetOwner")
+                .ok()?
+                .first()
                 .and_then(|row| row["result"].as_str())
                 .map(str::to_string)
         });
@@ -268,16 +275,12 @@ fn failed(entity: &str, service: &str, error: &ServerError) -> String {
     format!("{entity}.{service}: {error}")
 }
 
-fn rows(reply: &Option<Value>) -> impl Iterator<Item = &Value> {
-    reply
-        .as_ref()
-        .and_then(|value| value["rows"].as_array())
-        .into_iter()
-        .flatten()
-}
-
-fn first(reply: &Option<Value>) -> Option<&Value> {
-    rows(reply).next()
+/// The rows of a reply. A reply without them is an error: read as an empty table, a user's
+/// missing group list would show as "not an administrator".
+fn rows<'a>(reply: &'a Option<Value>, entity: &str, service: &str) -> Result<&'a [Value], String> {
+    info_table_rows(reply.as_ref(), service)
+        .map(Vec::as_slice)
+        .map_err(|why| format!("{entity}.{why}"))
 }
 
 #[cfg(test)]
@@ -470,5 +473,29 @@ mod tests {
             .iter()
             .any(|r| r.contains("visibility:") && r.contains("PermissionGroup Acme.Access")));
         assert_eq!(explanation.visibility, Verdict::Unknown);
+    }
+
+    /// A reply with no `rows` is malformed, not an empty table: a missing group list must not
+    /// read as "not an administrator".
+    #[test]
+    fn a_reply_without_rows_is_an_error_not_an_empty_table() {
+        let mut fake = server(true, &[], &[], json!([]));
+        fake.0.insert(
+            "Users/ann.GetGroups".to_string(),
+            json!({ "unexpected": 1 }),
+        );
+        let error = explain(&fake, "ann", "Things", "Acme.T", "Run").unwrap_err();
+        assert!(error.contains("GetGroups returned no rows"), "{error}");
+
+        let mut fake = server(true, &[], &[], json!([]));
+        fake.0.insert(
+            "Things/Acme.T.CheckPermissionForUser".to_string(),
+            json!({}),
+        );
+        let error = explain(&fake, "ann", "Things", "Acme.T", "Run").unwrap_err();
+        assert!(
+            error.contains("CheckPermissionForUser returned no rows"),
+            "{error}"
+        );
     }
 }

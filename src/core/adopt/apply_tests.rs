@@ -1202,3 +1202,71 @@ fn adopted_bytes_never_carry_the_principals_a_permission_group_explains() {
     assert!(written.contains("description=\"b\""), "{written}");
     assert!(written.contains("Acme.Other") && !written.contains("name=\"Acme.G\""));
 }
+
+#[test]
+fn apply_types_each_step_and_reports_a_written_mashup() {
+    let (_dir, solution, base, export) = ui_case(r#"{"x": 1}"#, r#"{"x": 2}"#, r#"{"x": 3}"#);
+    let content = solution.root.join("src/P.M/mashup/content.json");
+    std::fs::write(&content, r#"{"x": 5}"#).unwrap();
+    let report = compared(&solution, &base, &export);
+    let kept = apply(&solution, &export, &report, &[], &locked(&solution)).unwrap();
+    assert_eq!(kept.applied().count(), 0);
+    let left: Vec<LineOutcome> = kept.not_applied().map(|line| line.outcome).collect();
+    assert_eq!(left.len(), 1, "{:?}", kept.lines);
+    assert!(left[0].is_left());
+    assert!(!kept.mashup_written(&report));
+    assert_eq!(kept.next_steps(&report), [NextStep::NothingAdopted]);
+
+    let takes = [Take {
+        side: TakeSide::Theirs,
+        target: "P.M".to_string(),
+    }];
+    let written = apply(&solution, &export, &report, &takes, &locked(&solution)).unwrap();
+    assert_eq!(written.not_applied().count(), 0);
+    assert!(written.applied().count() > 0);
+    assert!(written.mashup_written(&report), "{:?}", written.lines);
+    assert_eq!(
+        written.next_steps(&report),
+        [NextStep::SyncMashupSidecars, NextStep::Check]
+    );
+}
+
+#[test]
+fn a_backend_apply_leaves_only_the_check_step() {
+    let (_dir, solution, base, export) = backend_case("old();", "old();", "theirs();");
+    let report = compared(&solution, &base, &export);
+    let outcome = apply(&solution, &export, &report, &[], &locked(&solution)).unwrap();
+    assert!(outcome.applied().count() > 0, "{:?}", outcome.lines);
+    assert_eq!(outcome.next_steps(&report), [NextStep::Check]);
+}
+
+#[test]
+fn a_ui_entity_with_no_base_is_listed_as_a_conflict() {
+    let (_dir, solution, _base, export) = ui_case(r#"{"x": 1}"#, r#"{"x": 2}"#, r#"{"x": 3}"#);
+    let report = compare(&solution, &export, &[]).unwrap();
+    let outcome = apply(&solution, &export, &report, &[], &locked(&solution)).unwrap();
+    assert_eq!(outcome.applied().count(), 0, "{:?}", outcome.lines);
+    let left: Vec<LineOutcome> = outcome.not_applied().map(|line| line.outcome).collect();
+    assert_eq!(left, [LineOutcome::Conflict], "{:?}", outcome.lines);
+}
+
+#[test]
+fn a_service_both_sides_changed_is_listed_as_a_conflict() {
+    let (_dir, solution, base, export) = backend_case("old();", "ours();", "theirs();");
+    let report = compared(&solution, &base, &export);
+    let outcome = apply(&solution, &export, &report, &[], &locked(&solution)).unwrap();
+    assert!(
+        outcome
+            .not_applied()
+            .any(|line| line.outcome == LineOutcome::Conflict),
+        "{:?}",
+        outcome.lines
+    );
+    assert!(
+        outcome
+            .applied()
+            .all(|line| !line.text.starts_with("conflict")),
+        "{:?}",
+        outcome.lines
+    );
+}

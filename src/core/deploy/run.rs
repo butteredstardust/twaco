@@ -264,7 +264,7 @@ pub(crate) fn run_with_progress(
                     name: error.key.name().to_string(),
                     why: if error.disappeared {
                         format!(
-                            "POST Exporter returned an invalid response: {} disappeared before its server-owned parts could be preserved; retry deploy",
+                            "GET Exporter returned an invalid response: {} disappeared before its server-owned parts could be preserved; retry deploy",
                             error.key
                         )
                     } else {

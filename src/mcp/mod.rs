@@ -19,9 +19,9 @@ use crate::core::entity::{carry, delete};
 use crate::core::index::Confidence;
 use crate::core::progress::{self as core_progress, Progress};
 use crate::core::{
-    adopt, backup, catalog, check, config_table, db, deploy, docs, export, extensions, guide, help,
-    impact, imports, javadoc, logs, newblock, profile, push, relocate, rename, repo, retemplate,
-    server, settings, types, unused, workspace,
+    adopt, backup, catalog, config_table, db, docs, export, extensions, guide, help, impact,
+    imports, javadoc, logs, newblock, profile, push, relocate, rename, repo, retemplate, server,
+    settings, types, unused, workspace,
 };
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;

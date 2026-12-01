@@ -123,9 +123,8 @@ impl Client {
                         Duration::from_secs(10),
                     )
                     .ok()??;
-                let user = reply
-                    .get("rows")?
-                    .as_array()?
+                let user = info_table_rows(Some(&reply), "GetCurrentUser")
+                    .ok()?
                     .first()?
                     .get("result")?
                     .as_str()?;
@@ -145,24 +144,7 @@ impl Client {
             ""
         };
         let url = format!("{}/{exporter}{}", self.base(), key.url_path());
-        let (sign_in, credential) = self.sign_in();
-        let headers = [
-            ("Accept", "text/xml"),
-            (sign_in, credential.expose()),
-            // Composer sends its JSON content-negotiation defaults even on a GET.
-            // MediaEntities otherwise return their media payload instead of an XML export.
-            ("Content-Type", "application/json"),
-            ("X-XSRF-TOKEN", XSRF_VALUE),
-            ("X-Requested-With", "XMLHttpRequest"),
-        ];
-        let response = transport(
-            &self.secrets,
-            &self.agent,
-            Method::Get,
-            &url,
-            &headers,
-            None,
-        )?;
+        let response = self.request(Method::Get, &url, Shape::JSON.accepting("text/xml"), None)?;
         let body = checked(&self.secrets, Method::Get, url.clone(), response)?;
         // The Exporter answers a missing entity with an empty collection and HTTP 200, where the
         // ordinary route says 404; report it the same way so callers see it as absent.
@@ -184,25 +166,10 @@ impl Client {
         key: &EntityKey,
     ) -> Result<serde_json::Value, ServerError> {
         let url = format!("{}/{}", self.base(), key.url_path());
-        let (sign_in, credential) = self.sign_in();
-        let headers = [
-            ("Accept", "application/json"),
-            (sign_in, credential.expose()),
-            ("Content-Type", "application/json"),
-            ("X-XSRF-TOKEN", XSRF_VALUE),
-            ("X-Requested-With", "XMLHttpRequest"),
-        ];
-        let response = transport(
-            &self.secrets,
-            &self.agent,
-            Method::Get,
-            &url,
-            &headers,
-            None,
-        )?;
+        let response = self.request(Method::Get, &url, Shape::JSON, None)?;
         let bytes = checked(&self.secrets, Method::Get, url.clone(), response)?;
         serde_json::from_slice(&bytes)
-            .map_err(|error| self.invalid_response(&url, error.to_string()))
+            .map_err(|error| self.invalid_response(Method::Get, &url, error.to_string()))
     }
 
     /// The entities of a collection, from its REST listing.
@@ -211,27 +178,12 @@ impl Client {
         collection: &str,
     ) -> Result<Vec<serde_json::Value>, ServerError> {
         let url = format!("{}/{}", self.base(), encode_path_segment(collection));
-        let (sign_in, credential) = self.sign_in();
-        let headers = [
-            ("Accept", "application/json"),
-            (sign_in, credential.expose()),
-            ("X-XSRF-TOKEN", XSRF_VALUE),
-        ];
-        let response = transport(
-            &self.secrets,
-            &self.agent,
-            Method::Get,
-            &url,
-            &headers,
-            None,
-        )?;
+        let response = self.request(Method::Get, &url, Shape::JSON, None)?;
         let bytes = checked(&self.secrets, Method::Get, url.clone(), response)?;
         let value: serde_json::Value = serde_json::from_slice(&bytes)
-            .map_err(|error| self.invalid_response(&url, error.to_string()))?;
-        let rows = value
-            .get("rows")
-            .and_then(serde_json::Value::as_array)
-            .ok_or_else(|| self.invalid_response(&url, "the listing has no rows".to_string()))?;
+            .map_err(|error| self.invalid_response(Method::Get, &url, error.to_string()))?;
+        let rows = info_table_rows(Some(&value), "the listing")
+            .map_err(|why| self.invalid_response(Method::Get, &url, why))?;
         Ok(rows.clone())
     }
 
@@ -250,20 +202,7 @@ impl Client {
     /// `fetch_entity` goes through the Exporter, so this asks the plain address for JSON.
     pub(crate) fn entity_exists(&self, key: &EntityKey) -> Result<bool, ServerError> {
         let url = format!("{}/{}", self.base(), key.url_path());
-        let (sign_in, credential) = self.sign_in();
-        let headers = [
-            ("Accept", "application/json"),
-            (sign_in, credential.expose()),
-            ("X-XSRF-TOKEN", XSRF_VALUE),
-        ];
-        let response = transport(
-            &self.secrets,
-            &self.agent,
-            Method::Get,
-            &url,
-            &headers,
-            None,
-        )?;
+        let response = self.request(Method::Get, &url, Shape::JSON, None)?;
         match checked_bytes(&self.secrets, Method::Get, url, response) {
             Ok(_) => Ok(true),
             Err(error) if error.is_not_found() => Ok(false),
@@ -279,21 +218,7 @@ impl Client {
             self.base(),
             key.url_path()
         );
-        let (sign_in, credential) = self.sign_in();
-        let headers = [
-            ("Accept", "application/json"),
-            (sign_in, credential.expose()),
-            ("Content-Type", "application/json"),
-            ("X-Requested-With", "XMLHttpRequest"),
-        ];
-        let response = transport(
-            &self.secrets,
-            &self.agent,
-            Method::Delete,
-            &url,
-            &headers,
-            None,
-        )?;
+        let response = self.request(Method::Delete, &url, Shape::JSON, None)?;
         checked(&self.secrets, Method::Delete, url, response).map(|_| ())
     }
 
@@ -315,16 +240,7 @@ impl Client {
             encode_path_segment(repository),
             segments.join("/")
         );
-        let (sign_in, credential) = self.sign_in();
-        let headers = [(sign_in, credential.expose()), ("X-XSRF-TOKEN", XSRF_VALUE)];
-        let response = transport(
-            &self.secrets,
-            &self.agent,
-            Method::Get,
-            &url,
-            &headers,
-            None,
-        )?;
+        let response = self.request(Method::Get, &url, Shape::JSON.without_accept(), None)?;
         checked_bytes(&self.secrets, Method::Get, url, response)
     }
 
@@ -332,16 +248,7 @@ impl Client {
     /// Read-only.
     pub(crate) fn fetch_web_file(&self, path: &str) -> Result<Vec<u8>, ServerError> {
         let url = format!("{}/{path}", self.base());
-        let (sign_in, credential) = self.sign_in();
-        let headers = [(sign_in, credential.expose()), ("X-XSRF-TOKEN", XSRF_VALUE)];
-        let response = transport(
-            &self.secrets,
-            &self.agent,
-            Method::Get,
-            &url,
-            &headers,
-            None,
-        )?;
+        let response = self.request(Method::Get, &url, Shape::JSON.without_accept(), None)?;
         checked_bytes(&self.secrets, Method::Get, url, response)
     }
 
@@ -379,21 +286,11 @@ impl Client {
         let boundary = boundary_for(xml);
         let body = multipart(&boundary, file_name, xml);
         let content_type = format!("multipart/form-data; boundary={boundary}");
-        let (sign_in, credential) = self.sign_in();
-        let headers = [
-            ("Accept", "application/json"),
-            (sign_in, credential.expose()),
-            ("Content-Type", content_type.as_str()),
-            ("X-XSRF-TOKEN", XSRF_VALUE),
-            ("X-Requested-With", "XMLHttpRequest"),
-        ];
         let started = crate::core::logs::now_ms();
-        let response = transport(
-            &self.secrets,
-            &self.agent,
+        let response = self.request(
             Method::Post,
             &url,
-            &headers,
+            Shape::JSON.sending(&content_type),
             Some(&body),
         )?;
         let reply = match checked(&self.secrets, Method::Post, url.clone(), response) {
@@ -442,6 +339,7 @@ impl Client {
             Ok(())
         } else {
             Err(ServerError::Rejected {
+                method: Method::Post,
                 url: scrub(&self.secrets, &url),
                 body: excerpt(&scrub(&self.secrets, &reply)),
             })
@@ -469,22 +367,13 @@ impl Client {
             url.push_str("?projectName=");
             url.push_str(&encode_path_segment(project));
         }
-        let (sign_in, credential) = self.sign_in();
-        let headers = [
-            ("Accept", "text/xml"),
-            (sign_in, credential.expose()),
-            ("Content-Type", "application/json"),
-            ("X-XSRF-TOKEN", XSRF_VALUE),
-            ("X-Requested-With", "XMLHttpRequest"),
-        ];
-        let response = transport_with_timeout(
-            &self.secrets,
-            &self.agent,
+        let response = self.request(
             Method::Get,
             &url,
-            &headers,
+            Shape::JSON
+                .accepting("text/xml")
+                .within(Duration::from_secs(600)),
             None,
-            Some(Duration::from_secs(600)),
         )?;
         checked(&self.secrets, Method::Get, url, response)
     }
@@ -505,22 +394,14 @@ impl Client {
         let boundary = boundary_for(zip);
         let body = multipart(&boundary, file_name, zip);
         let content_type = format!("multipart/form-data; boundary={boundary}");
-        let (sign_in, credential) = self.sign_in();
-        let headers = [
-            ("Accept", "*/*"),
-            (sign_in, credential.expose()),
-            ("Content-Type", content_type.as_str()),
-            ("X-XSRF-TOKEN", XSRF_VALUE),
-            ("X-Requested-With", "XMLHttpRequest"),
-        ];
-        let response = transport_with_timeout(
-            &self.secrets,
-            &self.agent,
+        let response = self.request(
             Method::Post,
             &url,
-            &headers,
+            Shape::JSON
+                .accepting("*/*")
+                .sending(&content_type)
+                .within(Duration::from_secs(600)),
             Some(&body),
-            Some(Duration::from_secs(600)),
         )?;
         // A refused or queued install answers 406 with the same report as a success, which
         // says why.
@@ -537,7 +418,7 @@ impl Client {
         let reply = checked(&self.secrets, Method::Post, url.clone(), response)?;
         let text = scrub(&self.secrets, &String::from_utf8_lossy(&reply));
         let mut report: serde_json::Value = serde_json::from_str(&text)
-            .map_err(|error| self.invalid_response(&url, error.to_string()))?;
+            .map_err(|error| self.invalid_response(Method::Post, &url, error.to_string()))?;
         scrub_strings(&self.secrets, &mut report);
         Ok(report)
     }
@@ -551,31 +432,21 @@ impl Client {
         let url = format!("{}/{ROUTE}", self.base());
         let body = serde_json::to_vec(&serde_json::json!({ "script": script }))
             .expect("a string always serialises as JSON");
-        let (sign_in, credential) = self.sign_in();
-        let headers = [
-            ("Accept", "application/json"),
-            (sign_in, credential.expose()),
-            ("Content-Type", "application/json"),
-            ("X-XSRF-TOKEN", XSRF_VALUE),
-            ("X-Requested-With", "XMLHttpRequest"),
-        ];
-        let response = transport(
-            &self.secrets,
-            &self.agent,
-            Method::Post,
-            &url,
-            &headers,
-            Some(&body),
-        )?;
+        let response = self.request(Method::Post, &url, Shape::JSON, Some(&body))?;
         let reply = checked(&self.secrets, Method::Post, url.clone(), response)?;
         let parsed: ScriptCheckResponse = serde_json::from_slice(&reply)
-            .map_err(|error| self.invalid_response(&url, error.to_string()))?;
+            .map_err(|error| self.invalid_response(Method::Post, &url, error.to_string()))?;
         if parsed.rows.len() != 1 {
-            return Err(
-                self.invalid_response(&url, format!("expected one row, got {}", parsed.rows.len()))
-            );
+            return Err(self.invalid_response(
+                Method::Post,
+                &url,
+                format!("expected one row, got {}", parsed.rows.len()),
+            ));
         }
-        Ok(parsed.rows.into_iter().next().expect("length checked"))
+        // The compiler message can echo script text, so it passes the shared redaction.
+        let mut row = parsed.rows.into_iter().next().expect("length checked");
+        row.message = scrub(&self.secrets, &row.message);
+        Ok(row)
     }
 
     /// Execute one opaque ThingWorx service call.
@@ -603,22 +474,11 @@ impl Client {
         serde_json::to_writer(&mut sizer, parameters).expect("JSON values always serialise");
         let mut body = zeroize::Zeroizing::new(Vec::with_capacity(sizer.0));
         serde_json::to_writer(&mut *body, parameters).expect("JSON values always serialise");
-        let (sign_in, credential) = self.sign_in();
-        let headers = [
-            ("Accept", "application/json"),
-            (sign_in, credential.expose()),
-            ("Content-Type", "application/json"),
-            ("X-XSRF-TOKEN", XSRF_VALUE),
-            ("X-Requested-With", "XMLHttpRequest"),
-        ];
-        let response = transport_with_timeout(
-            &self.secrets,
-            &self.agent,
+        let response = self.request(
             Method::Post,
             &url,
-            &headers,
+            Shape::JSON.within(timeout),
             Some(body.as_slice()),
-            Some(timeout),
         );
         // The transport has sent it and read the reply; clear it before the reply is parsed.
         drop(body);
@@ -628,12 +488,45 @@ impl Client {
         }
         serde_json::from_slice(&reply)
             .map(Some)
-            .map_err(|error| self.invalid_response(&url, error.to_string()))
+            .map_err(|error| self.invalid_response(Method::Post, &url, error.to_string()))
+    }
+
+    /// Send one request with the standard Composer headers and read the whole answer.
+    ///
+    /// WARNING: Every server call goes through here, so the sign-in and XSRF headers are never
+    /// missing. A call changes only what `shape` names; the headers are never passed in whole.
+    fn request(
+        &self,
+        method: Method,
+        url: &str,
+        shape: Shape<'_>,
+        body: Option<&[u8]>,
+    ) -> Result<Response, ServerError> {
+        let (sign_in, credential) = self.sign_in();
+        let mut headers = vec![
+            (sign_in, credential.expose()),
+            ("Content-Type", shape.content_type),
+            ("X-XSRF-TOKEN", XSRF_VALUE),
+            ("X-Requested-With", "XMLHttpRequest"),
+        ];
+        if let Some(accept) = shape.accept {
+            headers.push(("Accept", accept));
+        }
+        transport_with_timeout(
+            &self.secrets,
+            &self.agent,
+            method,
+            url,
+            &headers,
+            body,
+            shape.timeout,
+        )
     }
 
     /// An `InvalidResponse` with every secret removed from the address and the reason.
-    fn invalid_response(&self, url: &str, why: impl fmt::Display) -> ServerError {
+    fn invalid_response(&self, method: Method, url: &str, why: impl fmt::Display) -> ServerError {
         ServerError::InvalidResponse {
+            method,
             url: scrub(&self.secrets, url),
             why: scrub(&self.secrets, &why.to_string()),
         }
@@ -660,6 +553,71 @@ impl Client {
         header.push_str("Basic ");
         header.push_str(token.expose());
         header
+    }
+}
+
+/// The `rows` of an InfoTable reply. A reply with no `rows` array, or no reply at all, is an
+/// error: reading it as an empty table turns a malformed answer into a quiet "nothing found".
+///
+/// The error text names `what` was asked, for the caller's own error type to carry.
+pub(crate) fn info_table_rows<'a>(
+    reply: Option<&'a serde_json::Value>,
+    what: &str,
+) -> Result<&'a Vec<serde_json::Value>, String> {
+    reply
+        .and_then(|value| value.get("rows"))
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| format!("{what} returned no rows"))
+}
+
+/// What a request may change in the standard header set: Composer sends JSON content negotiation
+/// and `X-Requested-With` on every call, even a GET, and some routes answer differently without
+/// them.
+#[derive(Clone, Copy)]
+struct Shape<'a> {
+    accept: Option<&'a str>,
+    content_type: &'a str,
+    timeout: Option<Duration>,
+}
+
+impl<'a> Shape<'a> {
+    const JSON: Self = Self {
+        accept: Some("application/json"),
+        content_type: "application/json",
+        timeout: None,
+    };
+
+    /// Ask for another representation, such as the Exporter's XML.
+    fn accepting(self, accept: &'a str) -> Self {
+        Self {
+            accept: Some(accept),
+            ..self
+        }
+    }
+
+    /// Send no `Accept`. A file download has no media type to negotiate, and a narrow `Accept`
+    /// makes the server refuse a binary file with 406.
+    fn without_accept(self) -> Self {
+        Self {
+            accept: None,
+            ..self
+        }
+    }
+
+    /// Declare the body's own media type, such as a multipart upload.
+    fn sending(self, content_type: &'a str) -> Self {
+        Self {
+            content_type,
+            ..self
+        }
+    }
+
+    /// Bound this call by `timeout` instead of the client's default.
+    fn within(self, timeout: Duration) -> Self {
+        Self {
+            timeout: Some(timeout),
+            ..self
+        }
     }
 }
 
@@ -718,6 +676,7 @@ pub enum ServerError {
     },
     /// A 2xx whose body is not the success the endpoint promises.
     Rejected {
+        method: Method,
         url: String,
         body: String,
     },
@@ -726,6 +685,7 @@ pub enum ServerError {
         at: usize,
     },
     InvalidResponse {
+        method: Method,
         url: String,
         why: String,
     },
@@ -760,11 +720,13 @@ impl ServerError {
                 url: clean(url),
                 body: clean(body),
             },
-            ServerError::Rejected { url, body } => ServerError::Rejected {
+            ServerError::Rejected { method, url, body } => ServerError::Rejected {
+                method,
                 url: clean(url),
                 body: clean(body),
             },
-            ServerError::InvalidResponse { url, why } => ServerError::InvalidResponse {
+            ServerError::InvalidResponse { method, url, why } => ServerError::InvalidResponse {
+                method,
                 url: clean(url),
                 why: clean(why),
             },
@@ -817,10 +779,10 @@ impl ServerError {
                 }
                 Ok(())
             }
-            ServerError::Rejected { url, body } => {
+            ServerError::Rejected { method, url, body } => {
                 write!(
                     f,
-                    "POST {url} answered success status but not success: {body:?}"
+                    "{method} {url} answered success status but not success: {body:?}"
                 )
             }
             ServerError::UnsupportedCharset(charset) => write!(
@@ -830,8 +792,8 @@ impl ServerError {
             ServerError::InvalidUtf8 { at } => {
                 write!(f, "response declared UTF-8 but is invalid at byte {at}")
             }
-            ServerError::InvalidResponse { url, why } => {
-                write!(f, "POST {url} returned an invalid response: {why}")
+            ServerError::InvalidResponse { method, url, why } => {
+                write!(f, "{method} {url} returned an invalid response: {why}")
             }
             ServerError::ResponseTooLarge { method, url, limit } => write!(
                 f,
@@ -849,36 +811,37 @@ struct Response {
     body: Vec<u8>,
 }
 
-/// Validate a response's encoding, and turn a non-2xx into an error carrying the server's own
-/// explanation, which is where ThingWorx puts the useful part of a failure.
 /// Whether an Exporter answer holds a MediaEntity element rather than only the empty collection.
 fn holds_media_entity(body: &[u8]) -> bool {
     scan::tokenize(body)
         .is_ok_and(|tokens| scan::find_tag(&tokens, body, "MediaEntity", 0, tokens.len()).is_some())
 }
 
+/// Validate a response's encoding, and turn a non-2xx into an error carrying the server's own
+/// explanation, which is where ThingWorx puts the useful part of a failure.
 fn checked(
     secrets: &[Secret],
     method: Method,
     url: String,
     response: Response,
 ) -> Result<Vec<u8>, ServerError> {
+    // Read the status before the charset: an error page in another encoding must still arrive
+    // as `Http`, so callers can tell a 404 or a 406 from a body they cannot decode.
+    if !(200..300).contains(&response.status) {
+        return checked_bytes(secrets, method, url, response);
+    }
     validate_charset(response.content_type.as_deref(), &response.body)
         .map_err(|error| error.scrubbed(secrets))?;
-    if !(200..300).contains(&response.status) {
-        let detail = std::str::from_utf8(&response.body).expect("validate_charset checked UTF-8");
-        return Err(ServerError::Http {
-            method,
-            status: response.status,
-            url: scrub(secrets, &url),
-            body: excerpt(&scrub(secrets, detail)),
-        });
-    }
     Ok(response.body)
 }
 
 /// `checked` for a file's bytes, which are not text whatever the response's charset says: the
-/// server labels a repository PNG `UTF-8`. Only an error body is read as (lossy) text.
+/// server labels a repository PNG `UTF-8`. Only an error body is read as text.
+///
+/// This is the one guard for an error body, so every caller gets it. A scrub finds a secret by
+/// text match, and a body in another encoding hides one: UTF-16 holds NUL bytes between letters.
+/// The body stays out of the error when it declares a charset other than UTF-8, holds a NUL byte
+/// or is not valid UTF-8. The error then names the byte count instead.
 fn checked_bytes(
     secrets: &[Secret],
     method: Method,
@@ -886,11 +849,25 @@ fn checked_bytes(
     response: Response,
 ) -> Result<Vec<u8>, ServerError> {
     if !(200..300).contains(&response.status) {
+        let declared = declared_charset(response.content_type.as_deref())
+            .filter(|charset| !is_utf8_name(charset));
+        let text = match (&declared, std::str::from_utf8(&response.body)) {
+            (None, Ok(text)) if !text.contains('\0') => excerpt(&scrub(secrets, text)),
+            _ => {
+                let charset = declared
+                    .map(|charset| format!("charset {charset}"))
+                    .unwrap_or_else(|| "not UTF-8 text".to_string());
+                scrub(
+                    secrets,
+                    &format!("body not shown: {charset}, {} bytes", response.body.len()),
+                )
+            }
+        };
         return Err(ServerError::Http {
             method,
             status: response.status,
             url: scrub(secrets, &url),
-            body: excerpt(&scrub(secrets, &String::from_utf8_lossy(&response.body))),
+            body: text,
         });
     }
     Ok(response.body)
@@ -909,11 +886,7 @@ fn secrets_of(profile: &Profile) -> Vec<Secret> {
     }
     raw.extend(profile.app_key.as_ref().map(Secret::expose));
     for (key, value) in &profile.extra {
-        let key = key.to_ascii_lowercase();
-        if ["password", "secret", "key", "token"]
-            .iter()
-            .any(|word| key.contains(word))
-        {
+        if super::redact::is_secret_key(key) {
             raw.extend(value.as_str());
         }
     }
@@ -969,34 +942,13 @@ fn scrub_strings(secrets: &[Secret], value: &mut serde_json::Value) {
     }
 }
 
-/// `text` with every secret replaced by `<redacted>`. A long secret is replaced wherever it
-/// occurs; a short one only as a whole word, because replacing `pass` inside `bypass` would
-/// mangle the message without protecting anything.
+/// Secrets shorter than this many bytes are scrubbed only as whole words, so a short password
+/// does not mangle the server's prose. A server echoes a credential whole, not inside a word.
+const SCRUB_WHOLE_WORD_BELOW: usize = 8;
+
+/// `text` with every secret replaced by `<redacted>`.
 fn scrub(secrets: &[Secret], text: &str) -> String {
-    let mut out = text.to_string();
-    for secret in secrets {
-        let secret = secret.expose();
-        if secret.len() >= 8 {
-            out = out.replace(secret, "<redacted>");
-            continue;
-        }
-        let word = |c: char| c.is_alphanumeric() || c == '_';
-        let mut replaced = String::with_capacity(out.len());
-        let mut last = 0;
-        for (at, found) in out.match_indices(secret) {
-            let before = out[..at].chars().next_back();
-            let after = out[at + found.len()..].chars().next();
-            if before.is_some_and(word) || after.is_some_and(word) {
-                continue;
-            }
-            replaced.push_str(&out[last..at]);
-            replaced.push_str("<redacted>");
-            last = at + found.len();
-        }
-        replaced.push_str(&out[last..]);
-        out = replaced;
-    }
-    out
+    super::redact::redact(text, secrets, SCRUB_WHOLE_WORD_BELOW)
 }
 
 /// WARNING: Remove secrets before the cut. A cut through a secret leaves a prefix that the
@@ -1075,6 +1027,20 @@ pub(crate) fn encode_path_segment(value: &str) -> String {
     percent_encoding::utf8_percent_encode(value, PATH_SEGMENT).to_string()
 }
 
+fn is_utf8_name(charset: &str) -> bool {
+    charset.eq_ignore_ascii_case("utf-8") || charset.eq_ignore_ascii_case("utf8")
+}
+
+/// The `charset` parameter of a `Content-Type`, if it has one.
+fn declared_charset(content_type: Option<&str>) -> Option<String> {
+    content_type?.split(';').skip(1).find_map(|parameter| {
+        let (name, value) = parameter.split_once('=')?;
+        name.trim()
+            .eq_ignore_ascii_case("charset")
+            .then(|| value.trim().trim_matches(['"', '\'']).to_string())
+    })
+}
+
 fn validate_charset(content_type: Option<&str>, body: &[u8]) -> Result<(), ServerError> {
     if let Some(content_type) = content_type {
         for parameter in content_type.split(';').skip(1) {
@@ -1109,17 +1075,6 @@ fn base64_secret(bytes: &[u8]) -> Secret {
     secret.push_str(std::str::from_utf8(&out[..written]).expect("base64 is ASCII"));
     zeroize::Zeroize::zeroize(&mut out);
     secret
-}
-
-fn transport(
-    secrets: &[Secret],
-    agent: &ureq::Agent,
-    method: Method,
-    url: &str,
-    headers: &[(&str, &str)],
-    body: Option<&[u8]>,
-) -> Result<Response, ServerError> {
-    transport_with_timeout(secrets, agent, method, url, headers, body, None)
 }
 
 /// Counts what is written to it, to size a buffer before anything secret is put in one.
@@ -1749,6 +1704,15 @@ mod tests {
         status: &'static str,
         reply: &'static str,
     ) -> (String, std::thread::JoinHandle<Vec<u8>>) {
+        serve_raw(status, "text/plain; charset=utf-8", reply.as_bytes())
+    }
+
+    /// `serve_once` with the reply's `Content-Type` and bytes given, for a body that is not UTF-8.
+    fn serve_raw(
+        status: &'static str,
+        content_type: &'static str,
+        reply: &'static [u8],
+    ) -> (String, std::thread::JoinHandle<Vec<u8>>) {
         use std::io::{Read, Write};
         use std::net::TcpListener;
 
@@ -1779,10 +1743,11 @@ mod tests {
             }
             write!(
                 stream,
-                "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 reply.len()
             )
             .unwrap();
+            stream.write_all(reply).unwrap();
             request
         });
         (format!("http://{address}/Thingworx/"), handle)
@@ -2209,6 +2174,17 @@ mod tests {
     }
 
     #[test]
+    fn check_script_redacts_a_secret_the_message_echoes() {
+        let reply = r#"{"rows":[{"status":false,"lineNumber":1,"columnNumber":1,"message":"bad token near hunter2-secret"}]}"#;
+        let (url, server) = serve_once("200 OK", reply);
+        let mut client = client_for(url);
+        client.secrets = vec!["hunter2-secret".into()];
+        let checked = client.check_script("var x = ;\n").unwrap();
+        server.join().unwrap();
+        assert_eq!(checked.message, "bad token near <redacted>");
+    }
+
+    #[test]
     fn check_script_posts_the_typed_request_and_reads_the_one_row_response() {
         let reply =
             r#"{"rows":[{"status":false,"lineNumber":7,"columnNumber":11,"message":"bad token"}]}"#;
@@ -2400,5 +2376,213 @@ Content-Type: text/xml\r\n\
         let text = String::from_utf8(body).unwrap();
         assert!(text.contains("filename=\"evil___X: y.xml\""));
         assert_eq!(text.matches("\r\n").count(), 6);
+    }
+
+    /// A proxy or an old servlet answers an error in Latin-1. The status still decides: a 404
+    /// stays a 404, so "does it exist" and the Importer's 406 handling keep working.
+    #[test]
+    fn an_error_status_with_a_non_utf8_body_is_still_http() {
+        let key = EntityKey::new("Things", "Acme.Gone").unwrap();
+        let (url, server) = serve_raw(
+            "404 Not Found",
+            "text/plain; charset=ISO-8859-1",
+            b"Entit\xe9 introuvable",
+        );
+        let error = client_for(url).fetch_entity_json(&key).unwrap_err();
+        server.join().unwrap();
+        assert!(error.is_not_found(), "{error}");
+        assert!(error.to_string().contains("HTTP 404"), "{error}");
+
+        let (url, server) = serve_raw("401 Unauthorized", "text/plain", b"refus\xe9");
+        let error = client_for(url).fetch_entity_json(&key).unwrap_err();
+        server.join().unwrap();
+        assert!(
+            matches!(error, ServerError::Http { status: 401, .. }),
+            "{error}"
+        );
+    }
+
+    /// The message names the method the client sent, so a failed read does not read as a failed
+    /// write.
+    #[test]
+    fn an_invalid_response_names_the_method_that_was_sent() {
+        let (url, server) = serve_once("200 OK", "not json");
+        let error = client_for(url).list_entity_rows("Things").unwrap_err();
+        server.join().unwrap();
+        assert!(
+            error.to_string().starts_with("GET http://127.0.0.1:"),
+            "{error}"
+        );
+        assert!(error.to_string().contains("invalid response"), "{error}");
+
+        let (url, server) = serve_once("200 OK", "not json");
+        let error = client_for(url).check_script("var a;").unwrap_err();
+        server.join().unwrap();
+        assert!(error.to_string().starts_with("POST "), "{error}");
+
+        let (url, server) = serve_once("200 OK", "Import failed: nothing imported");
+        let error = client_for(url)
+            .import_entity("T.xml", b"<Entities/>")
+            .unwrap_err();
+        server.join().unwrap();
+        assert!(error.to_string().starts_with("POST "), "{error}");
+    }
+
+    /// Every call carries the sign-in, XSRF and XMLHttpRequest headers. A call leaves out one
+    /// header only where it is wrong: a file download sends no `Accept`.
+    #[test]
+    fn every_request_carries_the_standard_headers() {
+        let header_names = |request: &[u8]| -> Vec<String> {
+            String::from_utf8_lossy(request)
+                .lines()
+                .skip(1)
+                .take_while(|line| !line.is_empty())
+                .filter_map(|line| line.split_once(':'))
+                .map(|(name, value)| format!("{}:{}", name.to_ascii_lowercase(), value.trim()))
+                .collect()
+        };
+        let standard = [
+            "authorization",
+            "content-type",
+            "x-xsrf-token",
+            "x-requested-with",
+        ];
+        let key = EntityKey::new("Things", "Acme.T").unwrap();
+
+        let (url, server) = serve_once("200 OK", r#"{"rows":[]}"#);
+        client_for(url).list_entity_rows("Things").unwrap();
+        let names = header_names(&server.join().unwrap());
+        for name in standard.iter().chain(&["accept"]) {
+            assert!(
+                names.iter().any(|n| n.split(':').next() == Some(name)),
+                "GET lacks {name}: {names:?}"
+            );
+        }
+
+        let (url, server) = serve_once("200 OK", "");
+        client_for(url).delete_entity_rest(&key).unwrap();
+        let names = header_names(&server.join().unwrap());
+        for name in standard.iter().chain(&["accept"]) {
+            assert!(
+                names.iter().any(|n| n.split(':').next() == Some(name)),
+                "DELETE lacks {name}: {names:?}"
+            );
+        }
+
+        let (url, server) = serve_once("200 OK", "bytes");
+        client_for(url)
+            .download_file("Acme.Repo", "a/b.png")
+            .unwrap();
+        let names = header_names(&server.join().unwrap());
+        for name in standard {
+            assert!(
+                names.iter().any(|n| n.split(':').next() == Some(name)),
+                "download lacks {name}: {names:?}"
+            );
+        }
+        // The HTTP client adds `*/*` itself; the point is that twaco names no media type.
+        assert!(
+            !names.iter().any(|n| n.starts_with("accept:application")),
+            "{names:?}"
+        );
+    }
+
+    /// A UTF-16 error body holds the password with NUL bytes between its letters, so the scrub
+    /// cannot see it. The body stays out of the error.
+    #[test]
+    fn an_error_body_in_another_charset_is_left_out_of_the_error() {
+        // "pass" as UTF-16LE, which is the client_for password.
+        let (url, server) = serve_raw(
+            "401 Unauthorized",
+            "text/plain; charset=utf-16le",
+            b"p\0a\0s\0s\0 \0b\0a\0d\0",
+        );
+        let error = client_for(url)
+            .fetch_entity_json(&EntityKey::new("Things", "Acme.T").unwrap())
+            .unwrap_err();
+        server.join().unwrap();
+        assert!(
+            matches!(error, ServerError::Http { status: 401, .. }),
+            "{error}"
+        );
+        let text = format!("{error} {error:?}");
+        assert!(!text.contains('\0') && !text.contains("p\0a"), "{text:?}");
+        assert!(
+            text.contains("utf-16le") && text.contains("16 bytes"),
+            "{text}"
+        );
+    }
+
+    /// An unlabelled UTF-16 error body holds the password with NUL bytes between its letters. The
+    /// scrub cannot see it, so the body stays out of the error.
+    #[test]
+    fn an_unlabelled_utf16_error_body_never_shows_the_password() {
+        let body = b"b\0a\0d\0 \0p\0a\0s\0s\0";
+        let (url, server) = serve_raw("401 Unauthorized", "text/plain", body);
+        let error = client_for(url)
+            .fetch_entity_json(&EntityKey::new("Things", "Acme.T").unwrap())
+            .unwrap_err();
+        server.join().unwrap();
+        let text = format!("{error} {error:?}");
+        assert!(!text.contains('\0') && !text.contains("p\0a"), "{text:?}");
+        // `client_for` registers "pass" as the profile password: no form of it may appear.
+        assert!(!text.contains("pass"), "{text:?}");
+        assert!(
+            text.contains("body not shown") && text.contains("16 bytes"),
+            "{text}"
+        );
+    }
+
+    /// A download calls `checked_bytes` directly, so it needs the same guard.
+    #[test]
+    fn a_download_error_body_in_utf16_never_shows_the_password() {
+        let body = b"p\0a\0s\0s\0";
+        let (url, server) = serve_raw("500 Error", "text/plain", body);
+        let error = client_for(url)
+            .download_file("Acme.Repo", "a/b.png")
+            .unwrap_err();
+        server.join().unwrap();
+        let text = format!("{error} {error:?}");
+        assert!(!text.contains('\0') && !text.contains("p\0a"), "{text:?}");
+        assert!(text.contains("body not shown"), "{text}");
+    }
+
+    /// A repository listing with no `rows` is an error. No body at all is an empty listing.
+    #[test]
+    fn a_repository_listing_without_rows_is_an_error_and_an_empty_reply_is_empty() {
+        use crate::core::repo::Remote;
+        let (url, server) = serve_once("200 OK", "{}");
+        let error = client_for(url).repositories().unwrap_err();
+        server.join().unwrap();
+        assert!(
+            matches!(error, ServerError::InvalidResponse { .. })
+                && error.to_string().contains("no rows"),
+            "{error}"
+        );
+        let (url, server) = serve_once("200 OK", "");
+        assert_eq!(
+            client_for(url).repositories().unwrap(),
+            Vec::<String>::new()
+        );
+        server.join().unwrap();
+        let (url, server) = serve_once("200 OK", r#"{"rows":[{"name":"B"},{"name":"A"}]}"#);
+        assert_eq!(client_for(url).repositories().unwrap(), ["A", "B"]);
+        server.join().unwrap();
+    }
+
+    /// An unlabelled Latin-1 error body is not UTF-8, so it is left out with its byte count.
+    #[test]
+    fn an_unlabelled_latin1_error_body_is_left_out_with_its_byte_count() {
+        let (url, server) = serve_raw("500 Error", "text/plain", b"caf\xE9 failed");
+        let error = client_for(url)
+            .fetch_entity_json(&EntityKey::new("Things", "Acme.T").unwrap())
+            .unwrap_err();
+        server.join().unwrap();
+        let text = error.to_string();
+        assert!(
+            text.contains("body not shown: not UTF-8 text, 11 bytes"),
+            "{text}"
+        );
+        assert!(!text.contains("caf"), "{text}");
     }
 }

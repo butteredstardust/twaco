@@ -85,6 +85,7 @@ impl imports::Remote for Server {
             .push(format!("import {}", file.table));
         if self.fails.as_deref() == Some(file.table.as_str()) {
             return Err(ServerError::Rejected {
+                method: crate::core::server::Method::Post,
                 url: "http://example.invalid/Thingworx/Importer".to_string(),
                 body: "refused".to_string(),
             });
@@ -103,6 +104,7 @@ impl imports::Remote for Server {
         }
         if existed {
             Err(ServerError::Rejected {
+                method: crate::core::server::Method::Post,
                 url: "http://example.invalid/Thingworx/Importer".to_string(),
                 body: "partial-success".to_string(),
             })

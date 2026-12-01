@@ -442,7 +442,6 @@ pub(crate) fn call(solution: &Solution, args: &Call) -> u8 {
         },
         profile: args.profile.name().to_string(),
         with_logs: args.with_logs,
-        profile_before_target: true,
         as_user: args.user.clone(),
         lang: args.lang.clone(),
         run_if_read_only: true,
@@ -1259,7 +1258,7 @@ pub(crate) fn db_cmd(solution: &Solution, args: &DbLine) -> u8 {
     if args.json {
         let mut value = serde_json::to_value(&report).expect("db report serialises");
         if mode == db::Mode::Query {
-            summarise_db_json(&mut value, args.detail);
+            commands::db::summarise(&mut value, args.detail);
         }
         println!(
             "{}",
@@ -1295,44 +1294,6 @@ pub(crate) fn db_cmd(solution: &Solution, args: &DbLine) -> u8 {
         ),
     }
     OK
-}
-
-fn summarise_db_json(value: &mut serde_json::Value, detail: bool) {
-    let Some(result) = value
-        .get_mut("result")
-        .and_then(serde_json::Value::as_object_mut)
-    else {
-        return;
-    };
-    let total = result
-        .get("rows")
-        .and_then(serde_json::Value::as_array)
-        .map(Vec::len)
-        .unwrap_or(0);
-    let columns: Vec<String> = result
-        .get("dataShape")
-        .and_then(|shape| shape.get("fieldDefinitions"))
-        .and_then(serde_json::Value::as_object)
-        .map(|fields| fields.keys().cloned().collect())
-        .or_else(|| {
-            result
-                .get("rows")
-                .and_then(serde_json::Value::as_array)
-                .and_then(|rows| rows.first())
-                .and_then(serde_json::Value::as_object)
-                .map(|row| row.keys().cloned().collect())
-        })
-        .unwrap_or_default();
-    if !detail {
-        if let Some(rows) = result
-            .get_mut("rows")
-            .and_then(serde_json::Value::as_array_mut)
-        {
-            rows.truncate(20);
-        }
-    }
-    result.insert("total_rows".to_string(), serde_json::json!(total));
-    result.insert("columns".to_string(), serde_json::json!(columns));
 }
 
 fn print_db_rows(value: &serde_json::Value, detail: bool) {

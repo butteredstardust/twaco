@@ -263,6 +263,8 @@ where
             change,
             mode,
         } => {
+            // The paths are checked first: the mirror steps below use them too.
+            let change = &repo::checked(change).map_err(RepoCommandError::Repo)?;
             let local = repo::local_root(
                 &solution.root,
                 solution.repositories.root.as_deref(),
@@ -861,14 +863,14 @@ password = \"p\"
     }
 
     #[test]
-    fn a_remove_keeps_a_file_that_leaves_the_mirror_by_dot_dot() {
+    fn a_remove_that_climbs_out_of_the_repository_is_refused_and_keeps_every_file() {
         let root_guard = tempfile::tempdir().unwrap();
         let root = root_guard.path().to_path_buf();
         let solution = change_solution(&root);
         std::fs::create_dir_all(root.join("filerepository/R")).unwrap();
         std::fs::write(root.join("filerepository/keep.txt"), b"k").unwrap();
         let server = repo::tests::Live::with(&[("/../keep.txt", b"k")], &["/"]);
-        let RepoOutcome::Changed { planned, .. } = execute(
+        let error = execute(
             &solution,
             &change_request(
                 repo::Change::Remove {
@@ -880,10 +882,12 @@ password = \"p\"
             |_| Lent(&server),
             &mut Notices::default(),
         )
-        .unwrap() else {
-            panic!("a change")
-        };
-        assert!(planned.local.unwrap().contains("was kept"));
+        .map(|_| ())
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("leaves the repository"),
+            "{error}"
+        );
         assert!(root.join("filerepository/keep.txt").is_file());
     }
 

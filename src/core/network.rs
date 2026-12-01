@@ -58,19 +58,22 @@ impl Remote for Client {
             SERVER_TIMEOUT,
         )?;
         let url = format!("Networks/{network}/Services/{service}");
-        let rows = reply
-            .and_then(|value| value.get("rows").and_then(Value::as_array).cloned())
-            .ok_or_else(|| ServerError::InvalidResponse {
-                url: url.clone(),
-                why: "returned no rows".into(),
+        let rows =
+            crate::core::server::info_table_rows(reply.as_ref(), service).map_err(|why| {
+                ServerError::InvalidResponse {
+                    method: crate::core::server::Method::Post,
+                    url: url.clone(),
+                    why,
+                }
             })?;
-        rows.into_iter()
+        rows.iter()
             .map(|row| {
                 let text = |field: &str| {
                     row.get(field)
                         .and_then(Value::as_str)
                         .map(str::to_string)
                         .ok_or_else(|| ServerError::InvalidResponse {
+                            method: crate::core::server::Method::Post,
                             url: url.clone(),
                             why: format!("a row has no {field}"),
                         })

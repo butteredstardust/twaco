@@ -380,7 +380,10 @@ pub(crate) struct PushResult {
     force: Option<bool>,
     would: Option<String>,
     refusal: Option<String>,
+    /// The error code system's name for a refusal.
     code: Option<String>,
+    /// The refusal word, such as `server-changed` or `no-baseline`.
+    reason: Option<String>,
     pushed: Option<bool>,
     created: Option<bool>,
     note: Option<String>,
@@ -403,6 +406,12 @@ pub(crate) struct DeployResult {
     stage: Option<String>,
     dry_run: Option<bool>,
     note: Option<String>,
+    /// The failure message, on every failed result.
+    error: Option<String>,
+    /// With stage `gates`: how many findings the gates made.
+    findings: Option<u64>,
+    /// With stage `gates`: how many gates could not run.
+    broken: Option<u64>,
     blocking_gates: Option<Vec<Value>>,
     /// Structure findings reported during a deploy, even when the gate is advisory.
     structure_findings: Option<Vec<String>>,
@@ -1700,6 +1709,9 @@ pub(crate) struct AdoptReportResult {
 pub(crate) struct AdoptApplyResult {
     /// What was written, one line each.
     applied: Vec<String>,
+    /// The steps that wrote nothing: each has an `outcome` (conflict, kept or skipped) and the
+    /// `line` that says why.
+    not_applied: Vec<Value>,
     reverts_not_applied: u64,
     /// Literal arguments and defaults of retyped service parameters that the new base type does
     /// not take: left as written, for a person to change.
@@ -1728,6 +1740,8 @@ pub(crate) struct HandoffResult {
 
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct RenameResult {
+    /// False when the rename is applied but its verification found a problem.
+    ok: bool,
     spec: Value,
     /// Pass it back with dry_run false to apply exactly this plan.
     plan_digest: String,

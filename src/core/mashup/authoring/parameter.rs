@@ -9,6 +9,8 @@ use crate::core::mashup::edit::MashupDocument;
 use crate::core::transaction::Transaction;
 use crate::core::{mashup, scan, splice, workspace};
 use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 /// One edit to a mashup parameter definition.
 #[derive(Clone, Debug)]
@@ -52,14 +54,56 @@ pub struct ParameterPlan {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct ParameterDefinition {
-    pub(super) name: String,
-    pub(super) base_type: String,
-    pub(super) direction: String,
-    pub(super) description: String,
-    pub(super) default: Option<Value>,
-    pub(super) data_shape: Option<String>,
-    pub(super) visible: bool,
+pub(crate) struct ParameterDefinition {
+    pub(crate) name: String,
+    pub(crate) base_type: String,
+    pub(crate) direction: String,
+    pub(crate) description: String,
+    pub(crate) default: Option<Value>,
+    pub(crate) data_shape: Option<String>,
+    pub(crate) visible: bool,
+}
+
+/// Whether a parameter belongs to the configuration form, which Composer never offers or binds.
+pub(crate) fn config_form_parameter(name: &str) -> bool {
+    name.starts_with("ConfigForm_")
+}
+
+/// Whether Composer offers a parameter for binding: not a configuration form parameter, and not
+/// marked `isVisible: false` in its definition `entry`.
+pub(crate) fn parameter_visible(name: &str, entry: Option<&Value>) -> bool {
+    !config_form_parameter(name) && entry.is_none_or(|entry| entry["Aspects"]["isVisible"] != false)
+}
+
+impl ParameterDefinition {
+    /// Read one `_currentParameterDefs` entry. `properties` are the root properties, which hold
+    /// the parameter's default. Returns `None` for an entry without a name.
+    fn from_entry(properties: Option<&Map<String, Value>>, entry: &Value) -> Option<Self> {
+        let name = entry["ParameterName"].as_str()?;
+        Some(Self {
+            name: name.into(),
+            base_type: entry["BaseType"].as_str().unwrap_or_default().into(),
+            direction: entry["Aspects"]["bindingDirection"]
+                .as_str()
+                .unwrap_or("BOTH")
+                .into(),
+            description: entry["Description"].as_str().unwrap_or_default().into(),
+            default: properties.and_then(|properties| root_default(properties, entry, name)),
+            data_shape: entry["Aspects"]["dataShape"].as_str().map(str::to_string),
+            visible: parameter_visible(name, Some(entry)),
+        })
+    }
+}
+
+/// Every parameter a mashup's content defines in `_currentParameterDefs`.
+pub(crate) fn content_parameters(content: &Value) -> Vec<ParameterDefinition> {
+    let properties = content["UI"]["Properties"].as_object();
+    content["UI"]["Properties"]["_currentParameterDefs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| ParameterDefinition::from_entry(properties, entry))
+        .collect()
 }
 
 /// `name:TYPE[:DIRECTION]`, or `name:INFOTABLE:DataShape[:DIRECTION]`.
@@ -87,6 +131,7 @@ pub(super) fn parse_new_parameter(text: &str) -> Result<ParameterDefinition, Aut
         return Err(shape());
     }
     validate_parameter(name, base_type, direction, data_shape)?;
+    refuse_property_name(name)?;
     Ok(ParameterDefinition {
         name: name.into(),
         base_type: base_type.into(),
@@ -94,7 +139,7 @@ pub(super) fn parse_new_parameter(text: &str) -> Result<ParameterDefinition, Aut
         description: String::new(),
         default: None,
         data_shape: data_shape.map(Into::into),
-        visible: !name.starts_with("ConfigForm_"),
+        visible: !config_form_parameter(name),
     })
 }
 
@@ -138,6 +183,83 @@ fn known_base_type(name: &str) -> bool {
                 | "VARIANT"
                 | "XML"
         )
+}
+
+/// The property names of the widgets that hold a mashup parameter's value. A parameter named like
+/// one of them overwrites or removes that property, so its name is refused.
+///
+/// Sources: the root widget keys of the embedded mashup templates, and the catalogue's
+/// properties for the widgets that show another mashup.
+type Collisions = (BTreeSet<String>, BTreeMap<String, BTreeSet<String>>);
+
+fn colliding_properties() -> &'static Collisions {
+    static NAMES: OnceLock<Collisions> = OnceLock::new();
+    NAMES.get_or_init(|| {
+        let keys = |value: &Value| -> Vec<String> {
+            value["UI"]["Properties"]
+                .as_object()
+                .or_else(|| value.as_object())
+                .map(|properties| properties.keys().cloned().collect())
+                .unwrap_or_default()
+        };
+        let mut root = BTreeSet::new();
+        for text in [
+            include_str!("../templates/gadget.content.json"),
+            mashup::templates::BLANK,
+        ] {
+            let value: Value = serde_json::from_str(text).expect("embedded template is JSON");
+            root.extend(keys(&value));
+        }
+        root.extend(keys(&mashup::templates::master_root()));
+        let catalog = crate::core::widgets::catalog();
+        root.extend(catalog.base_properties.keys().cloned());
+        let mut container: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for widget in catalog.all().filter(|widget| {
+            matches!(
+                widget.type_id.as_str(),
+                "mashupcontainer" | "pagemashupcontainer" | "navigationfunction"
+            )
+        }) {
+            let names = container.entry(widget.type_id.clone()).or_default();
+            names.extend(widget.defaults.keys().cloned());
+            names.extend(widget.properties.iter().flat_map(|p| p.keys().cloned()));
+        }
+        (root, container)
+    })
+}
+
+/// Whether a widget of type `kind` (`mashupcontainer`, `pagemashupcontainer` or
+/// `navigationfunction`) keeps a property of this name itself. An unknown type counts every
+/// type, so a parameter never overwrites a property of any of them.
+pub(crate) fn container_property(kind: &str, name: &str) -> bool {
+    let containers = &colliding_properties().1;
+    match containers.get(kind) {
+        Some(names) => names.contains(name),
+        None => containers.values().any(|names| names.contains(name)),
+    }
+}
+
+/// Whether the root widget keeps a property of this name itself, or Composer owns the name.
+fn root_property(name: &str) -> bool {
+    colliding_properties().0.contains(name) || name.starts_with('_')
+}
+
+/// Refuse a new parameter whose name is a root widget property or starts with `_`.
+///
+/// Only an addition is checked, so a parameter that already exists can still be set or removed.
+/// A parameter may share a container property name (a collection cell takes a parameter per row
+/// field, such as `Name`); `refresh_containers` leaves those properties alone.
+pub(super) fn refuse_property_name(name: &str) -> Result<(), AuthoringError> {
+    let kind = if colliding_properties().0.contains(name) {
+        "a root widget property"
+    } else if name.starts_with('_') {
+        "reserved: Composer keeps names starting with _ for its own properties"
+    } else {
+        return Ok(());
+    };
+    Err(AuthoringError::Invalid(format!(
+        "parameter name {name} is {kind}; choose another name"
+    )))
 }
 
 pub(super) fn validate_parameter(
@@ -211,6 +333,20 @@ pub(super) fn default_value(base_type: &str, value: &str) -> Result<Value, Autho
     }
 }
 
+/// A page spec's typed default, held to the check `mashup param --default` applies. A string is
+/// converted as that command converts it; a YAML bool or number is kept as written. A YAML null
+/// means no default.
+pub(super) fn checked_default(
+    base_type: &str,
+    default: &Value,
+) -> Result<Option<Value>, AuthoringError> {
+    match default {
+        Value::Null => Ok(None),
+        Value::String(text) => default_value(base_type, text).map(Some),
+        other => default_value(base_type, &other.to_string()).map(|_| Some(other.clone())),
+    }
+}
+
 fn definition_from_request(
     request: &ParameterRequest,
     existing: Option<&ParameterDefinition>,
@@ -237,6 +373,16 @@ fn definition_from_request(
         .clone()
         .or_else(|| existing.and_then(|p| p.data_shape.clone()));
     validate_parameter(&request.name, &base_type, &direction, data_shape.as_deref())?;
+    if existing.is_none() {
+        refuse_property_name(&request.name)?;
+    } else if request.default != ParameterDefault::Unchanged && root_property(&request.name) {
+        return Err(AuthoringError::Invalid(format!(
+            "parameter {} shares its name with a property of the root widget; twaco does not \
+             change its default, because that would overwrite or remove the root property {}. \
+             The parameter keeps its current default",
+            request.name, request.name
+        )));
+    }
     let default = match &request.default {
         ParameterDefault::Set(value) => Some(default_value(&base_type, value)?),
         ParameterDefault::Clear => None,
@@ -249,58 +395,55 @@ fn definition_from_request(
         description,
         default,
         data_shape,
-        visible: !request.name.starts_with("ConfigForm_"),
+        visible: existing.map_or(!config_form_parameter(&request.name), |p| p.visible),
     })
 }
 
 fn content_parameter(document: &MashupDocument, name: &str) -> Option<ParameterDefinition> {
-    let properties = document.value()["UI"]["Properties"].as_object()?;
-    properties
-        .get("_currentParameterDefs")?
-        .as_array()?
-        .iter()
-        .find_map(|entry| {
-            (entry["ParameterName"] == name).then(|| ParameterDefinition {
-                name: name.into(),
-                base_type: entry["BaseType"].as_str().unwrap_or_default().into(),
-                direction: entry["Aspects"]["bindingDirection"]
-                    .as_str()
-                    .unwrap_or("BOTH")
-                    .into(),
-                description: entry["Description"].as_str().unwrap_or_default().into(),
-                default: root_default(properties, entry, name),
-                data_shape: entry["Aspects"]["dataShape"].as_str().map(str::to_string),
-                visible: entry["Aspects"]["isVisible"] != false && !name.starts_with("ConfigForm_"),
-            })
-        })
+    document_parameters(document)
+        .into_iter()
+        .find(|parameter| parameter.name == name)
 }
 
 /// A root parameter's default: the root property of its name, as Composer writes it, or the
 /// `DefaultValue` an earlier twaco wrote into its definition.
-pub(crate) fn root_default(
-    properties: &Map<String, Value>,
-    entry: &Value,
-    name: &str,
-) -> Option<Value> {
+fn root_default(properties: &Map<String, Value>, entry: &Value, name: &str) -> Option<Value> {
     properties
         .get(name)
         .cloned()
         .or_else(|| entry.get("DefaultValue").cloned())
 }
 
-fn parameter_entry(def: &ParameterDefinition) -> Value {
-    let mut aspects = Map::new();
+/// A definition entry for `def`. A `previous` entry keeps every field the definition does not
+/// own, such as `isVisible` and `isMandatory`.
+fn parameter_entry(def: &ParameterDefinition, previous: Option<&Value>) -> Value {
+    let mut item = previous
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut aspects = item
+        .get("Aspects")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
     aspects.insert("bindingDirection".into(), json!(def.direction));
-    if let Some(shape) = &def.data_shape {
-        aspects.insert("dataShape".into(), json!(shape));
+    match &def.data_shape {
+        Some(shape) => {
+            aspects.insert("dataShape".into(), json!(shape));
+        }
+        None => {
+            aspects.remove("dataShape");
+        }
     }
-    aspects.insert("isMandatory".into(), json!(false));
-    let mut item = Map::new();
+    if previous.is_none() {
+        aspects.insert("isMandatory".into(), json!(false));
+    }
     item.insert("Aspects".into(), Value::Object(aspects));
     item.insert("BaseType".into(), json!(def.base_type));
     // Composer keeps a mashup's own parameter default as the root property of its name, never
     // as a `DefaultValue` here (0 of 52 root definitions in real repositories, and a JSON value
     // Composer saved on 10.2, 2026-10-30); `set_content_parameter` writes that property.
+    item.remove("DefaultValue");
     item.insert("Description".into(), json!(def.description));
     item.insert("ParameterName".into(), json!(def.name));
     Value::Object(item)
@@ -327,16 +470,30 @@ pub(super) fn set_content_parameter(
         .expect("parameter definitions must be an array");
     if remove {
         defs.retain(|entry| entry["ParameterName"] != def.name);
-        properties.shift_remove(&def.name);
+        // A name shared with a root property leaves that property in place.
+        if !root_property(&def.name) {
+            properties.shift_remove(&def.name);
+        }
         return;
     }
+    // A name shared with a root property keeps its default where it is: the root property, or the
+    // `DefaultValue` of the definition. Writing the property here would replace the root widget's.
+    let shared = root_property(&def.name);
     if let Some(entry) = defs
         .iter_mut()
         .find(|entry| entry["ParameterName"] == def.name)
     {
-        *entry = parameter_entry(def);
+        let kept = entry.get("DefaultValue").cloned().filter(|_| shared);
+        let mut rewritten = parameter_entry(def, Some(&*entry));
+        if let (Some(kept), Some(item)) = (kept, rewritten.as_object_mut()) {
+            item.insert("DefaultValue".into(), kept);
+        }
+        *entry = rewritten;
     } else {
-        defs.push(parameter_entry(def));
+        defs.push(parameter_entry(def, None));
+    }
+    if shared {
+        return;
     }
     match &def.default {
         Some(value) => {
@@ -348,7 +505,7 @@ pub(super) fn set_content_parameter(
     }
 }
 
-fn field_xml(def: &ParameterDefinition) -> Result<String, scan::IllegalXmlChar> {
+fn field_xml(def: &ParameterDefinition, mandatory: &str) -> Result<String, scan::IllegalXmlChar> {
     let mut attributes = format!(
         "aspect.bindingDirection=\"{}\"",
         scan::escape_attribute(&def.direction)?
@@ -359,7 +516,13 @@ fn field_xml(def: &ParameterDefinition) -> Result<String, scan::IllegalXmlChar> 
             scan::escape_attribute(shape)?
         ));
     }
-    attributes.push_str(&format!(" aspect.isMandatory=\"false\" baseType=\"{}\" description=\"{}\" name=\"{}\" ordinal=\"0\"", scan::escape_attribute(&def.base_type)?, scan::escape_attribute(&def.description)?, scan::escape_attribute(&def.name)?));
+    attributes.push_str(&format!(
+        " aspect.isMandatory=\"{}\" baseType=\"{}\" description=\"{}\" name=\"{}\" ordinal=\"0\"",
+        scan::escape_attribute(mandatory)?,
+        scan::escape_attribute(&def.base_type)?,
+        scan::escape_attribute(&def.description)?,
+        scan::escape_attribute(&def.name)?
+    ));
     Ok(format!("<FieldDefinition {attributes}/>"))
 }
 
@@ -404,7 +567,14 @@ pub(super) fn splice_parameter_definition(
     }
     // New lines end as the document's lines do, so a CRLF file stays CRLF.
     let nl = crate::core::sync::newline_of(&String::from_utf8_lossy(src));
-    let written = field_xml(def)
+    // A changed parameter keeps the `isMandatory` flag it had.
+    let mandatory = match found {
+        Some(field) => scan::attribute(src, &tokens[field], "aspect.isMandatory")
+            .map_err(|e| AuthoringError::Invalid(e.to_string()))?
+            .map(|span| scan::decode_entities(&String::from_utf8_lossy(span.of(src)))),
+        None => None,
+    };
+    let written = field_xml(def, mandatory.as_deref().unwrap_or("false"))
         .map_err(|e| AuthoringError::Invalid(e.to_string()))?
         .replace('\n', nl);
     if let Some(field) = found {
@@ -537,7 +707,11 @@ fn refresh_containers(
         let shows = widget
             .get("Properties")
             .is_some_and(|properties| shows_mashup(properties, child));
-        let navigation = widget["Properties"]["Type"] == "navigationfunction";
+        let kind = widget["Properties"]["Type"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let navigation = kind == "navigationfunction";
         let properties = widget.get_mut("Properties").and_then(Value::as_object_mut);
         if let Some(properties) = properties {
             if shows {
@@ -553,6 +727,22 @@ fn refresh_containers(
                     .unwrap_or_default();
                 let mut rebuilt = Vec::new();
                 for def in definitions {
+                    // A parameter named like a container property never reads or writes it.
+                    if container_property(&kind, &def.name) {
+                        let old = previous
+                            .iter()
+                            .find(|entry| entry["ParameterName"] == def.name);
+                        let same_type = old
+                            .and_then(|entry| entry["BaseType"].as_str())
+                            .is_some_and(|old| old == def.base_type);
+                        let kept = old
+                            .filter(|_| same_type)
+                            .and_then(|entry| entry.get("DefaultValue"))
+                            .cloned()
+                            .or_else(|| def.default.clone());
+                        rebuilt.push(cache_entry(def, kept));
+                        continue;
+                    }
                     let old = previous
                         .iter()
                         .find(|entry| entry["ParameterName"] == def.name);
@@ -573,7 +763,9 @@ fn refresh_containers(
                 }
                 for old in previous {
                     if let Some(name) = old["ParameterName"].as_str() {
-                        if !definitions.iter().any(|d| d.name == name) {
+                        if !definitions.iter().any(|d| d.name == name)
+                            && !container_property(&kind, name)
+                        {
                             properties.shift_remove(name);
                         }
                     }
@@ -691,30 +883,7 @@ fn change_parameter_bindings(
 }
 
 fn document_parameters(document: &MashupDocument) -> Vec<ParameterDefinition> {
-    let properties = document.value()["UI"]["Properties"].as_object();
-    document.value()["UI"]["Properties"]["_currentParameterDefs"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| {
-            entry["ParameterName"]
-                .as_str()
-                .map(|name| ParameterDefinition {
-                    name: name.into(),
-                    base_type: entry["BaseType"].as_str().unwrap_or_default().into(),
-                    direction: entry["Aspects"]["bindingDirection"]
-                        .as_str()
-                        .unwrap_or("BOTH")
-                        .into(),
-                    description: entry["Description"].as_str().unwrap_or_default().into(),
-                    default: properties
-                        .and_then(|properties| root_default(properties, entry, name)),
-                    data_shape: entry["Aspects"]["dataShape"].as_str().map(str::to_string),
-                    visible: entry["Aspects"]["isVisible"] != false
-                        && !name.starts_with("ConfigForm_"),
-                })
-        })
-        .collect()
+    content_parameters(document.value())
 }
 
 /// Plan a parameter addition, definition change or deletion, including every container that
@@ -742,7 +911,7 @@ pub(crate) fn plan_parameter(
             description: String::new(),
             default: None,
             data_shape: None,
-            visible: !parameter.name.starts_with("ConfigForm_"),
+            visible: !config_form_parameter(&parameter.name),
         })
     });
     if request.action == ParameterAction::Add && existing.is_some() {
@@ -946,7 +1115,7 @@ pub(super) fn contained_parameters(
             .map_err(AuthoringError::Invalid)?
             .into_iter()
             .map(|parameter| ParameterDefinition {
-                visible: !parameter.name.starts_with("ConfigForm_"),
+                visible: !config_form_parameter(&parameter.name),
                 name: parameter.name,
                 base_type: parameter.base_type,
                 direction: if parameter.direction.is_empty() {
@@ -1016,13 +1185,13 @@ mod tests {
 
     #[test]
     fn a_new_infotable_parameter_names_its_data_shape() {
-        let rows = parse_new_parameter("Rows:INFOTABLE:Acme.Row_DS:IN").unwrap();
-        assert_eq!(rows.data_shape.as_deref(), Some("Acme.Row_DS"));
-        assert_eq!(rows.direction, "IN");
-        let both = parse_new_parameter("Rows:INFOTABLE:Acme.Row_DS").unwrap();
+        let orders = parse_new_parameter("Orders:INFOTABLE:Acme.Row_DS:IN").unwrap();
+        assert_eq!(orders.data_shape.as_deref(), Some("Acme.Row_DS"));
+        assert_eq!(orders.direction, "IN");
+        let both = parse_new_parameter("Orders:INFOTABLE:Acme.Row_DS").unwrap();
         assert_eq!(both.direction, "BOTH");
-        assert!(parse_new_parameter("Rows:INFOTABLE").is_err());
-        assert!(parse_new_parameter("Rows:INFOTABLE:").is_err());
+        assert!(parse_new_parameter("Orders:INFOTABLE").is_err());
+        assert!(parse_new_parameter("Orders:INFOTABLE:").is_err());
         let plain = parse_new_parameter("Count:INTEGER:OUT").unwrap();
         assert_eq!(plain.data_shape, None);
         assert!(parse_new_parameter("Pos:VEC3").is_ok());
@@ -1038,6 +1207,11 @@ mod tests {
         );
         assert!(default_value("JSON", "{nope").is_err());
         assert!(default_value("INFOTABLE", "x").is_err());
+        assert!(parse_new_parameter("Name:STRING").is_ok());
+        for name in ["Width", "Id", "_currentParameterDefs"] {
+            let error = parse_new_parameter(&format!("{name}:NUMBER")).unwrap_err();
+            assert!(error.to_string().contains(name), "{error}");
+        }
         for name in ["na.me", "a b", ""] {
             assert!(
                 parse_new_parameter(&format!("{name}:STRING")).is_err(),

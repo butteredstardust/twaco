@@ -311,6 +311,7 @@ impl Remote for Fake {
         }
         if self.fail_service.as_deref() == Some(service) {
             return Err(ServerError::Rejected {
+                method: crate::core::server::Method::Post,
                 url: format!("http://server/{target}/Services/{service}"),
                 body: format!("service said no for {parameters}"),
             });

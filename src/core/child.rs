@@ -451,10 +451,7 @@ pub(crate) fn credential_values() -> Vec<Secret> {
             let mut text: String = url.into();
             zeroize::Zeroize::zeroize(&mut text);
         }
-        if ["PASSWORD", "KEY", "SECRET", "TOKEN"]
-            .iter()
-            .any(|word| key.contains(word))
-        {
+        if super::redact::is_secret_key(&key) {
             values.push(value);
         }
     }
@@ -487,40 +484,7 @@ pub(crate) const SHORT_SECRET: usize = 4;
 /// A short secret replaced everywhere would mangle unrelated words, so it is replaced only where
 /// no letter, digit or underscore touches the match.
 pub(crate) fn redact(text: &str, secrets: &[Secret]) -> String {
-    let mut out = text.to_string();
-    for secret in secrets {
-        let value = secret.expose();
-        if value.is_empty() {
-            continue;
-        }
-        out = if value.len() < SHORT_SECRET {
-            replace_whole_token(&out, value)
-        } else {
-            out.replace(value, "<redacted>")
-        };
-    }
-    out
-}
-
-fn replace_whole_token(text: &str, value: &str) -> String {
-    let is_word = |c: char| c.is_alphanumeric() || c == '_';
-    let mut out = String::with_capacity(text.len());
-    let mut last = 0;
-    for (start, _) in text.match_indices(value) {
-        if start < last {
-            continue;
-        }
-        let end = start + value.len();
-        let before = text[..start].chars().next_back().is_some_and(is_word);
-        let after = text[end..].chars().next().is_some_and(is_word);
-        if !before && !after {
-            out.push_str(&text[last..start]);
-            out.push_str("<redacted>");
-            last = end;
-        }
-    }
-    out.push_str(&text[last..]);
-    out
+    super::redact::redact(text, secrets, SHORT_SECRET)
 }
 
 #[cfg(test)]

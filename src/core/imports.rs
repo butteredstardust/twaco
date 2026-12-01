@@ -36,6 +36,7 @@ pub trait Remote: Sync {
     /// Import-compatible Exporter XML for preserving server-owned parts.
     fn export_owned(&self, key: &EntityKey) -> Result<Option<Vec<u8>>, ServerError> {
         Err(ServerError::InvalidResponse {
+            method: crate::core::server::Method::Get,
             url: "Exporter".into(),
             why: format!("{key}: server-owned parts require the Exporter"),
         })
@@ -96,6 +97,7 @@ impl Remote for Client {
             )),
             Err(super::extensions::ExtensionError::Remote(error)) => Err(error),
             Err(other) => Err(ServerError::InvalidResponse {
+                method: crate::core::server::Method::Post,
                 url: "GetExtensionPackageList".into(),
                 why: other.to_string(),
             }),
@@ -803,6 +805,7 @@ mod tests {
             *self.exported.lock().unwrap() += 1;
             if self.export_failure {
                 return Err(ServerError::InvalidResponse {
+                    method: crate::core::server::Method::Get,
                     url: "Exporter".to_string(),
                     why: "unavailable".to_string(),
                 });
@@ -1186,6 +1189,7 @@ mod tests {
 
         fn import_file(&self, _: &str, _: &[u8], _: bool, _: bool) -> Result<(), ServerError> {
             Err(ServerError::Rejected {
+                method: crate::core::server::Method::Post,
                 url: "http://example.invalid".to_string(),
                 body: " Partial-Success\n".to_string(),
             })

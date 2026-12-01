@@ -26,6 +26,7 @@ pub trait Remote: push::Remote + Sync {
     /// The names of every entity of `collection` on the server.
     fn list_entity_names(&self, collection: &str) -> Result<Vec<String>, ServerError> {
         Err(ServerError::InvalidResponse {
+            method: crate::core::server::Method::Get,
             url: collection.to_string(),
             why: "this server connection cannot list a collection".to_string(),
         })

@@ -6,6 +6,39 @@ All notable changes to twaco are recorded here. The format follows
 
 ## [Unreleased]
 
+- Mashup parameter add refuses a name that matches a root or container property of its widget
+  type. Remove keeps the root property, and a type change drops the old default value.
+- Entity delete guards FileRepositories derived from a template. A transaction or rename that
+  cannot write its journal reports what it installed. An unreadable journal is refused, not read
+  as empty. An empty dependency reply is refused, not read as "no dependents".
+- Sync keeps a script for a service whose code is empty. `repo` treats hidden files the same way
+  in every command, and refuses a path that leaves the repository or names its root.
+- The server client checks the HTTP status before the charset. It leaves out an error body that
+  declares another charset, is not valid UTF-8 or holds a NUL byte, also on file downloads.
+  DELETE sends the XSRF header, and every JSON GET sends `Content-Type` and `X-Requested-With`.
+  Errors name their HTTP method. A forced push runs the project check, and a push read-back that
+  cannot be read reports that.
+- A reply without rows is refused, not read as empty, in access `explain`, the building-block
+  check and the repository listing. An empty repository listing reply still means none.
+- MCP `adopt_apply` lists only the steps that wrote something under `applied`, and the others
+  under `not_applied`.
+- `adopt --apply --json` prints one JSON value. The CLI and MCP list applied, conflict, kept and
+  skipped steps the same way. MCP `adopt`, `adopt_apply`, `handoff` and `widgets` refuse paths
+  outside the solution.
+- An entity delete or carry plan with a refusal or a failed entity exits 2 and reports
+  `ok: false`. A rename whose verification fails reports `ok: false`. MCP `deploy` names the
+  backup folder on every result.
+- `call` plans without a profile, and names a bad target before a missing profile.
+- `deploy --json` gives the same result as MCP `deploy`: failed scripts, not-kept entities, data
+  loss and post-import calls. Plan decisions are kebab-case words, and the network key is
+  `network`.
+- Push and deploy refusals give one `reason` word, such as `server-changed`, in the CLI and in
+  MCP. CLI JSON no longer holds Rust debug text.
+- MCP `check` with `live: false` no longer skips a live gate that `[gates] live = true` sets.
+- MCP `deploy` failures carry `error`, and a dry run lists `imported`, `kept` and
+  `changed_by_deploy_step`.
+- Parse-failure messages from the server pass through credential redaction.
+
 ## [0.1.82] - 2026-12-01
 
 - Redact credentials shorter than 4 characters as whole tokens. Refuse an HTTP success body over

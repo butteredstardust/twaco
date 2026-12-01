@@ -133,6 +133,7 @@ impl Remote for Client {
             Duration::from_secs(60),
         )?
         .ok_or_else(|| ServerError::InvalidResponse {
+            method: crate::core::server::Method::Post,
             url: format!("{target}/Services/{}", kind.get_service()),
             why: "the service returned nothing".to_string(),
         })
@@ -335,6 +336,17 @@ pub struct Report {
     pub ledger_changed: bool,
 }
 
+impl Report {
+    /// The one rule for success, in a plan and in an apply, shared by the CLI exit code and the
+    /// MCP result: no entity failed.
+    pub fn ok(&self) -> bool {
+        !self
+            .entities
+            .iter()
+            .any(|entity| entity.status == Status::Failed)
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Request {
     pub(crate) pairs: Vec<Pair>,
@@ -504,6 +516,7 @@ fn carry_one(
         let after = remote.get(pair.collection(), pair.new_name(), *kind)?;
         if canonical(&after) != canonical(wanted) {
             return Err(ServerError::InvalidResponse {
+                method: crate::core::server::Method::Post,
                 url: format!("{}/{}", pair.collection(), pair.new_name()),
                 why: format!(
                     "the {} permissions did not read back equal after the write",

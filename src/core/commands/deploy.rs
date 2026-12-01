@@ -574,10 +574,474 @@ fn carries_localization(solution: &Solution, request: &DeployRequest) -> bool {
         })
 }
 
+/// How a deploy result ends, for the adapter that prints it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeployJsonKind {
+    /// The deploy finished.
+    Done,
+    /// The deploy stopped and the value says why.
+    Failed,
+    /// Conflicts with the server stopped the deploy before any import.
+    Drift,
+    /// The deploy failed with a coded error that has no richer value.
+    Error,
+}
+
+/// The override that lets a stopped deploy go on. Each adapter words it in its own flags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeployOverride {
+    /// Skip the gates that blocked the deploy.
+    SkipChecks,
+    /// Overwrite the entities the conflict check refused.
+    Force,
+}
+
+/// One deploy result as JSON, and how it ended.
+#[derive(Clone, Debug)]
+pub struct DeployJson {
+    pub value: serde_json::Value,
+    pub kind: DeployJsonKind,
+    /// The structure gate's findings, also under `structure_findings` in `value`.
+    pub structure_findings: Vec<String>,
+}
+
+impl DeployJson {
+    /// The override that applies to the stage this result stopped at, if any.
+    pub fn override_needed(&self) -> Option<DeployOverride> {
+        match self.value["stage"].as_str() {
+            Some("gates") => Some(DeployOverride::SkipChecks),
+            Some("conflict check") => Some(DeployOverride::Force),
+            _ => None,
+        }
+    }
+
+    /// Append the adapter's wording of the override to the note of a result that stopped at an
+    /// overridable stage. Any other result stays as it is.
+    pub fn add_override_hint(&mut self, word: impl FnOnce(DeployOverride) -> &'static str) {
+        let Some(needed) = self.override_needed() else {
+            return;
+        };
+        if let Some(note) = self.value["note"].as_str() {
+            self.value["note"] = serde_json::json!(format!("{note}{}", word(needed)));
+        }
+    }
+}
+
+/// Project one deploy result into JSON. The CLI and the MCP server both print this value.
+///
+/// `detail` lists every plan and every blocking gate. Notices stay with the adapter.
+pub fn deploy_json(
+    outcome: &Result<DeployOutcome, DeployCommandError>,
+    dry_run: bool,
+    detail: bool,
+) -> DeployJson {
+    use serde_json::json;
+    let gates = match outcome {
+        Ok(DeployOutcome::Complete { gates, .. }) => gates.as_ref(),
+        Ok(DeployOutcome::GatesBlocked { report, .. }) => Some(report),
+        Err(error) => error.gates(),
+    };
+    let findings = gates.map_or_else(Vec::new, |gates| gates.structure_findings());
+    let mut kind = DeployJsonKind::Failed;
+    let mut value = match outcome {
+        Ok(DeployOutcome::GatesBlocked { report, .. }) => json!({
+            "ok": false,
+            "stage": "gates",
+            "deployed": false,
+            "findings": report.findings(),
+            "broken": report.broken(),
+            "blocking_gates": report.blocking(if detail { usize::MAX } else { 8 }),
+            "note": "nothing was sent; fix these findings",
+        }),
+        Ok(DeployOutcome::Complete {
+            report,
+            notes,
+            localization,
+            backup,
+            ..
+        }) => {
+            kind = DeployJsonKind::Done;
+            let mut value =
+                deploy_success_json(report, notes, localization.as_ref(), dry_run, detail);
+            if let Some(dir) = backup {
+                value["backup"] = json!(dir);
+            }
+            value
+        }
+        Err(error @ DeployCommandError::Localization { deployed, .. }) => json!({
+            "ok": false,
+            "stage": "localization",
+            "entities_deployed": deployed,
+            "note": error.to_string(),
+        }),
+        Err(DeployCommandError::Deploy {
+            why,
+            network_changes,
+            ..
+        }) => {
+            let (mut value, rich) = deploy_failure_json(why, network_changes, detail);
+            if value.get("warnings").is_none() {
+                value["warnings"] = json!(why.warnings());
+            }
+            if matches!(why.as_ref(), deploy::DeployError::Conflicts(_)) {
+                kind = DeployJsonKind::Drift;
+            } else if !rich {
+                kind = DeployJsonKind::Error;
+            }
+            value
+        }
+        Err(_) => {
+            kind = DeployJsonKind::Error;
+            json!({"ok": false})
+        }
+    };
+    if let Err(error) = outcome {
+        value["error"] = json!(error.to_string());
+        if kind == DeployJsonKind::Error {
+            value["code"] = json!(error.code().as_str());
+        }
+        if let Some(dir) = error.backup() {
+            value["backup"] = json!(dir);
+        }
+    }
+    if !findings.is_empty() {
+        value["structure_findings"] = json!(findings);
+    }
+    DeployJson {
+        value,
+        kind,
+        structure_findings: findings,
+    }
+}
+
+fn deploy_success_json(
+    report: &deploy::Report,
+    notes: &[String],
+    localization: Option<&localization::Pushed>,
+    dry_run: bool,
+    detail: bool,
+) -> serde_json::Value {
+    use serde_json::json;
+    let mut counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for plan in &report.plans {
+        let key = match &plan.decision {
+            push::Decision::AlreadyThere => "unchanged",
+            push::Decision::Create => "create",
+            push::Decision::Update => "update",
+            push::Decision::Refuse(_) => "refuse",
+        };
+        *counts.entry(key).or_default() += 1;
+    }
+    let entity = |p: &deploy::EntityPlan| format!("{}/{}", p.collection, p.name);
+    let mut value = json!({
+        "ok": true,
+        "dry_run": dry_run,
+        "projects": notes,
+        "scripts_parsed": report.scripts_checked,
+        "entities": counts,
+        "warnings": report.plans.iter().flat_map(|p| p.warnings.clone()).collect::<Vec<_>>(),
+        "unchanged_projects": report.unchanged,
+        "calls": report.calls.iter().map(|c| json!({ "project": c.project, "call": c.call.to_string(), "post_import": c.post_import, "skipped": c.skipped })).collect::<Vec<_>>(),
+        "network_connections": network_changes_json(&report.network_changes),
+        "agents_narrowed_first": report.agents_narrowed.iter().map(agent_narrowing_json).collect::<Vec<_>>(),
+        "building_blocks": report.blocks.iter().map(block_step_json).collect::<Vec<_>>(),
+        "server_owned": report.plans.iter().filter(|p| !p.server_owned.is_empty() || !p.cleared.is_empty() || !p.repository_values.is_empty()).map(|p| json!({"entity": entity(p), "parts": p.server_owned, "clears": p.cleared, "repository_values": p.repository_values})).collect::<Vec<_>>(),
+    });
+    for (key, values) in crate::core::bundle::notes_by_kind(notes) {
+        if !values.is_empty() {
+            value[key] = json!(values);
+        }
+    }
+    if let Some(pushed) = localization {
+        value["localization"] = json!(pushed
+            .tables
+            .iter()
+            .map(|table| json!({
+                "table": table.table,
+                "create": table.create,
+                "set": table.set.len(),
+                "imported": pushed.applied,
+            }))
+            .collect::<Vec<_>>());
+    }
+    // A dry run imports nothing: the lists are empty rather than absent, so a script can read them.
+    value["imported"] = json!(report.imported);
+    value["kept"] = json!(report.kept.len());
+    value["changed_by_deploy_step"] = json!(report
+        .changed_by_deploy
+        .iter()
+        .map(|(c, n)| format!("{c}/{n}"))
+        .collect::<Vec<_>>());
+    if detail || report.plans.iter().any(|p| !p.removed_members.is_empty()) {
+        value["plans"] = json!(report
+            .plans
+            .iter()
+            .map(|p| {
+                let mut plan = json!({ "entity": entity(p), "warnings": p.warnings, "removed_members": p.removed_members, "server_owned": p.server_owned, "cleared": p.cleared, "repository_values": p.repository_values });
+                plan.as_object_mut()
+                    .expect("plan is an object")
+                    .extend(p.decision.json_fields());
+                plan
+            })
+            .collect::<Vec<_>>());
+    }
+    value
+}
+
+/// The value for a deploy the import or the checks stopped, and whether it is a rich value
+/// rather than a bare error.
+fn deploy_failure_json(
+    why: &deploy::DeployError,
+    networks: &[deploy::NetworkChange],
+    detail: bool,
+) -> (serde_json::Value, bool) {
+    use serde_json::json;
+    match why {
+        deploy::DeployError::ParseFailed(failures) => (
+            json!({
+                "ok": false,
+                "stage": "server script parse",
+                "failures": failures
+                    .iter()
+                    .map(|f| json!({ "entity": f.entity, "service": f.service, "line": f.line, "column": f.column, "message": f.message }))
+                    .collect::<Vec<_>>(),
+                "note": "nothing was imported",
+            }),
+            true,
+        ),
+        deploy::DeployError::Conflicts(conflicts) => (
+            json!({
+                "ok": false,
+                "stage": "conflict check",
+                "network_connections": network_changes_json(networks),
+                "warnings": conflicts.iter().flat_map(|p| p.warnings.clone()).collect::<Vec<_>>(),
+                // A short reason per entity; the full sentence, with hashes, is detail.
+                "refused": deploy::refused(conflicts)
+                    .map(|c| {
+                        let entity = format!("{}/{}", c.collection, c.name);
+                        let mut entry = json!({ "entity": entity, "warnings": c.warnings, "server_owned": c.server_owned, "cleared": c.cleared, "repository_values": c.repository_values });
+                        let full = match &c.decision {
+                            push::Decision::Refuse(reason) => {
+                                entry
+                                    .as_object_mut()
+                                    .expect("entry is an object")
+                                    .extend(reason.json_fields());
+                                reason.for_entity(&entity)
+                            }
+                            _ => "unexpected".to_string(),
+                        };
+                        entry["hint"] = json!(match &c.hint {
+                            Some(hint) => format!("{hint}; {full}"),
+                            None => full.clone(),
+                        });
+                        if detail {
+                            entry["explanation"] = json!(full);
+                        }
+                        entry
+                    })
+                    .collect::<Vec<_>>(),
+                "note": "nothing was imported. server-changed: the server moved since the last sync. \
+                         no-baseline: the sides differ and nothing records which changed (see status). \
+                         deleted-on-server: it was removed there.",
+            }),
+            true,
+        ),
+        deploy::DeployError::NotKept(report) => (
+            json!({
+                "ok": false,
+                "warnings": report.plans.iter().flat_map(|p| &p.warnings).collect::<Vec<_>>(),
+                "stage": "read-back",
+                "imported": report.imported,
+                "not_kept": report
+                    .not_kept
+                    .iter()
+                    .map(|n| json!({ "entity": format!("{}/{}", n.collection, n.name), "sent": n.sent, "read_back": n.read_back, "error": n.error, "only_permissions": n.only_permissions, "added_dependencies": n.added_dependencies, "differences": n.differences }))
+                    .collect::<Vec<_>>(),
+            }),
+            true,
+        ),
+        deploy::DeployError::Import { imported, .. } => (
+            json!({"ok": false, "stage": "import", "note": why.to_string(), "imported": imported, "warnings": why.warnings()}),
+            true,
+        ),
+        _ if !why.warnings().is_empty() => (
+            json!({"ok": false, "note": why.to_string(), "warnings": why.warnings()}),
+            true,
+        ),
+        _ => (json!({"ok": false}), false),
+    }
+}
+
+fn network_changes_json(changes: &[deploy::NetworkChange]) -> Vec<serde_json::Value> {
+    changes
+        .iter()
+        .map(|change| serde_json::json!({"network": change.name, "adds": change.adds, "moves": change.moves, "removes": change.removes, "data_loss": change.removes != 0}))
+        .collect()
+}
+
+/// An agent imported before the bundles without what the deploy's namespaces drop.
+fn agent_narrowing_json(narrowing: &deploy::AgentNarrowing) -> serde_json::Value {
+    serde_json::json!({
+        "agent": format!("AIAgents/{}", narrowing.name),
+        "project": narrowing.project,
+        "dropped": narrowing.dropped.iter().map(|d| serde_json::json!({"namespace": d.namespace, "tools": d.tools, "resources": d.resources, "prompts": d.prompts})).collect::<Vec<_>>(),
+    })
+}
+
+/// Each building block's deploy step, as JSON.
+fn block_step_json(step: &deploy::BlockStep) -> serde_json::Value {
+    serde_json::json!({
+        "project": step.project, "entry_point": step.entry_point, "state": step.state,
+        "runs": step.runs, "configured": step.done,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::core::lock;
+
+    fn failed(
+        why: deploy::DeployError,
+        network_changes: Vec<deploy::NetworkChange>,
+    ) -> DeployCommandError {
+        DeployCommandError::Deploy {
+            why: Box::new(why),
+            backup: Some(".twaco/backups/x".to_string()),
+            gates: None,
+            network_changes,
+        }
+    }
+
+    #[test]
+    fn a_parse_failure_names_the_script_that_failed() {
+        let error = failed(
+            deploy::DeployError::ParseFailed(vec![deploy::ParseFailure {
+                entity: "Things/Acme.T".into(),
+                service: "Run".into(),
+                line: 3,
+                column: 7,
+                message: "unexpected token".into(),
+            }]),
+            Vec::new(),
+        );
+        let projection = deploy_json(&Err(error), false, false);
+        assert_eq!(projection.kind, DeployJsonKind::Failed);
+        let value = projection.value;
+        assert_eq!(value["ok"], false);
+        assert_eq!(value["failures"][0]["entity"], "Things/Acme.T");
+        assert_eq!(value["failures"][0]["service"], "Run");
+        assert_eq!(value["failures"][0]["line"], 3);
+        assert_eq!(value["failures"][0]["column"], 7);
+        assert!(value["error"].as_str().is_some(), "{value}");
+        assert_eq!(value["backup"], ".twaco/backups/x");
+    }
+
+    #[test]
+    fn a_not_kept_entity_is_listed_with_its_differences() {
+        let report = deploy::Report {
+            not_kept: vec![deploy::NotKept {
+                collection: "Things".into(),
+                name: "Acme.T".into(),
+                sent: "aa".into(),
+                read_back: Some("bb".into()),
+                error: None,
+                only_permissions: false,
+                added_dependencies: Vec::new(),
+                differences: vec!["description differs".into()],
+            }],
+            ..Default::default()
+        };
+        let value = deploy_json(
+            &Err(failed(
+                deploy::DeployError::NotKept(Box::new(report)),
+                Vec::new(),
+            )),
+            false,
+            false,
+        )
+        .value;
+        assert_eq!(value["stage"], "read-back");
+        assert_eq!(value["not_kept"][0]["entity"], "Things/Acme.T");
+        assert_eq!(
+            value["not_kept"][0]["differences"][0],
+            "description differs"
+        );
+    }
+
+    #[test]
+    fn a_network_change_is_named_network_and_flags_data_loss() {
+        let changes = vec![deploy::NetworkChange {
+            name: "Acme.Plant".into(),
+            adds: 1,
+            moves: 0,
+            removes: 2,
+        }];
+        let report = deploy::Report {
+            network_changes: changes,
+            ..Default::default()
+        };
+        let outcome = DeployOutcome::Complete {
+            report: Box::new(report),
+            gates: None,
+            notes: Vec::new(),
+            backup: None,
+            localization: None,
+            effects: Effects::new(Access::Read, Access::Read),
+        };
+        let projection = deploy_json(&Ok(outcome), true, false);
+        assert_eq!(projection.kind, DeployJsonKind::Done);
+        let change = &projection.value["network_connections"][0];
+        assert_eq!(change["network"], "Acme.Plant");
+        assert_eq!(change["data_loss"], true);
+        assert!(change.get("name").is_none(), "{change}");
+    }
+
+    #[test]
+    fn a_conflict_is_drift_and_names_its_reason_and_hashes() {
+        let plan = deploy::EntityPlan {
+            warnings: Vec::new(),
+            removed_members: Vec::new(),
+            hint: None,
+            server_owned: Vec::new(),
+            cleared: Vec::new(),
+            repository_values: Vec::new(),
+            project: "Acme".into(),
+            collection: "Things".into(),
+            name: "Acme.T".into(),
+            decision: push::Decision::Refuse(push::Refusal::Conflict {
+                server: "s1".into(),
+                baseline: "b1".into(),
+            }),
+        };
+        let projection = deploy_json(
+            &Err(failed(
+                deploy::DeployError::Conflicts(vec![plan]),
+                Vec::new(),
+            )),
+            false,
+            false,
+        );
+        assert_eq!(projection.kind, DeployJsonKind::Drift);
+        let refused = &projection.value["refused"][0];
+        assert_eq!(refused["reason"], "server-changed");
+        assert_eq!(refused["server"], "s1");
+        assert_eq!(refused["baseline"], "b1");
+        assert!(!projection.value.to_string().contains("Refuse("));
+    }
+
+    #[test]
+    fn a_bare_coded_error_is_an_error_kind_with_its_code() {
+        let error = DeployCommandError::Plan {
+            why: "no projects".into(),
+            gates: None,
+        };
+        let projection = deploy_json(&Err(error), false, false);
+        assert_eq!(projection.kind, DeployJsonKind::Error);
+        assert_eq!(projection.value["ok"], false);
+        assert_eq!(projection.value["error"], "no projects");
+        assert!(projection.value["code"].is_string());
+    }
 
     struct NetworkFake(Vec<network::ServerConnection>);
 
@@ -1508,5 +1972,142 @@ minimum = \"1.0.0\"
         );
         assert_eq!(recorder.advanced(), 2);
         assert_eq!(recorder.events().last(), Some(&Event::Finish));
+    }
+
+    fn run_keeping(
+        request: &DeployRequest,
+        forgets: bool,
+    ) -> Result<DeployOutcome, DeployCommandError> {
+        let (_root, solution) = with_table(DEFAULT);
+        let server = Keeping::new(&solution, forgets);
+        execute(
+            &solution,
+            request,
+            |_| server.clone(),
+            &mut Notices::default(),
+            &crate::core::progress::NONE,
+        )
+    }
+
+    #[test]
+    fn a_dry_run_reports_empty_import_lists_and_an_applied_deploy_reports_what_it_imported() {
+        let dry = deploy_json(&run_keeping(&whole(Mode::Plan), false), true, false);
+        assert_eq!(dry.kind, DeployJsonKind::Done);
+        assert_eq!(dry.value["ok"], true);
+        assert_eq!(dry.value["dry_run"], true);
+        assert!(dry.value["entities"].is_object(), "{}", dry.value);
+        assert!(dry.value["calls"].is_array());
+        assert_eq!(dry.value["imported"], serde_json::json!([]));
+        assert_eq!(dry.value["kept"], 0);
+        assert!(dry.value.get("backup").is_none(), "{}", dry.value);
+        assert!(dry.value["localization"][0]["table"].is_string());
+
+        let applied = deploy_json(&run_keeping(&whole(Mode::Apply), false), false, false);
+        assert_eq!(applied.kind, DeployJsonKind::Done);
+        assert_eq!(applied.value["dry_run"], false);
+        assert!(!applied.value["imported"].as_array().unwrap().is_empty());
+        assert_eq!(applied.value["localization"][0]["imported"], true);
+    }
+
+    #[test]
+    fn a_failure_after_the_import_is_localization_and_says_the_entities_deployed() {
+        let projection = deploy_json(&run_keeping(&whole(Mode::Apply), true), false, false);
+        assert_eq!(projection.kind, DeployJsonKind::Failed);
+        assert_eq!(projection.value["stage"], "localization");
+        assert_eq!(projection.value["entities_deployed"], true);
+        assert!(projection.value["note"]
+            .as_str()
+            .unwrap()
+            .contains("the entities were deployed"));
+        assert!(projection.value["error"].is_string());
+    }
+
+    #[test]
+    fn blocked_gates_keep_their_counts_and_name_no_adapter_flag() {
+        let (_root, solution) = with_table(DEFAULT);
+        std::fs::write(
+            solution.root.join("requirements.toml"),
+            "[[extension]]\nname = \"Acme.Ext\"\nminimum = \"1.0.0\"\n",
+        )
+        .unwrap();
+        let server = Keeping::new(&solution, false);
+        let request = DeployRequest {
+            skip_checks: false,
+            ..whole(Mode::Apply)
+        };
+        let outcome = execute(
+            &solution,
+            &request,
+            |_| server.clone(),
+            &mut Notices::default(),
+            &crate::core::progress::NONE,
+        );
+        let projection = deploy_json(&outcome, false, false);
+        assert_eq!(projection.kind, DeployJsonKind::Failed);
+        let value = projection.value;
+        assert_eq!(value["ok"], false);
+        assert_eq!(value["stage"], "gates");
+        assert_eq!(value["deployed"], false);
+        assert!(value["findings"].as_u64().unwrap() >= 1, "{value}");
+        assert!(value["broken"].is_number());
+        assert!(!value["blocking_gates"].as_array().unwrap().is_empty());
+        let note = value["note"].as_str().unwrap();
+        assert!(
+            !note.contains("skip_checks") && !note.contains("--skip-checks"),
+            "{note}"
+        );
+    }
+
+    #[test]
+    fn a_result_names_the_override_for_the_stage_it_stopped_at() {
+        let result = |stage: &str| DeployJson {
+            value: serde_json::json!({"stage": stage, "note": "stopped"}),
+            kind: DeployJsonKind::Failed,
+            structure_findings: Vec::new(),
+        };
+        let word = |needed| match needed {
+            DeployOverride::SkipChecks => "; skip",
+            DeployOverride::Force => "; force",
+        };
+        let mut gates = result("gates");
+        assert_eq!(gates.override_needed(), Some(DeployOverride::SkipChecks));
+        gates.add_override_hint(word);
+        assert_eq!(gates.value["note"], "stopped; skip");
+        let mut conflict = result("conflict check");
+        assert_eq!(conflict.override_needed(), Some(DeployOverride::Force));
+        conflict.add_override_hint(word);
+        assert_eq!(conflict.value["note"], "stopped; force");
+        let mut other = result("import");
+        assert_eq!(other.override_needed(), None);
+        other.add_override_hint(word);
+        assert_eq!(other.value["note"], "stopped");
+    }
+
+    #[test]
+    fn an_import_failure_names_the_stage_and_the_projects_already_in() {
+        let error = failed(
+            deploy::DeployError::Import {
+                project: "Acme".into(),
+                source: Box::new(crate::core::server::ServerError::InvalidUrl("x".into())),
+                imported: vec!["Base".into()],
+                notes: Box::new([]),
+                plans: Vec::new(),
+            },
+            Vec::new(),
+        );
+        let projection = deploy_json(&Err(error), false, false);
+        assert_eq!(projection.kind, DeployJsonKind::Failed);
+        assert_eq!(projection.value["stage"], "import");
+        assert_eq!(projection.value["imported"][0], "Base");
+        assert!(projection.value["warnings"].is_array());
+        assert!(projection.value["error"].is_string());
+    }
+
+    #[test]
+    fn a_conflict_note_names_no_adapter_flag() {
+        let error = failed(deploy::DeployError::Conflicts(Vec::new()), Vec::new());
+        let value = deploy_json(&Err(error), false, false).value;
+        let note = value["note"].as_str().unwrap();
+        assert!(!note.contains("force"), "{note}");
     }
 }

@@ -78,11 +78,14 @@ use on::on_in;
 pub use on::OnRequest;
 pub(crate) use on::{plan_on, OnPlan};
 pub(crate) use parameter::validate_expression_type;
-pub(crate) use parameter::{apply_parameter, plan_parameter, root_default, ParameterPlan};
+pub(crate) use parameter::{
+    apply_parameter, config_form_parameter, container_property, content_parameters, plan_parameter,
+    ParameterPlan,
+};
 use parameter::{
-    cache_entry, contained_parameters, default_value, ensure_cached, navigation_definition,
-    parse_new_parameter, set_content_parameter, splice_parameter_definition, validate_parameter,
-    ParameterDefinition,
+    cache_entry, checked_default, contained_parameters, default_value, ensure_cached,
+    navigation_definition, parse_new_parameter, set_content_parameter, splice_parameter_definition,
+    validate_parameter, ParameterDefinition,
 };
 pub use parameter::{parameter_plan_json, ParameterAction, ParameterDefault, ParameterRequest};
 #[cfg(test)]

@@ -32,7 +32,7 @@ fn default_types_action() -> TypesAction {
 #[derive(Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CheckRequest {
-    /// Default: the solution's [gates] live.
+    /// true parses every script on the server; [gates] live = true runs it whatever this says.
     #[serde(default, skip_serializing_if = "Absent::is_absent")]
     pub(crate) live: Absent<bool>,
     /// Server profile name.

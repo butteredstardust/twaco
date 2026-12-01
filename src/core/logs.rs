@@ -430,11 +430,7 @@ pub struct ChangeReport {
 }
 
 fn rows<'a>(reply: &'a Option<Value>, what: &str) -> Result<&'a Vec<Value>, LogsError> {
-    reply
-        .as_ref()
-        .and_then(|value| value.get("rows"))
-        .and_then(Value::as_array)
-        .ok_or_else(|| LogsError::Shape(format!("{what} returned no rows")))
+    super::server::info_table_rows(reply.as_ref(), what).map_err(LogsError::Shape)
 }
 
 pub(crate) fn levels(remote: &dyn Remote, log: &str) -> Result<Levels, LogsError> {
