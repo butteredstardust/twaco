@@ -13,9 +13,15 @@ All notable changes to twaco are recorded here. The format follows
   as empty. An empty dependency reply is refused, not read as "no dependents".
 - Sync keeps a script for a service whose code is empty. `repo` treats hidden files the same way
   in every command, and refuses a path that leaves the repository or names its root.
-- The server client checks the HTTP status before the charset, and leaves out an error body in a
-  charset other than UTF-8. DELETE sends the XSRF header. Errors name their HTTP method. A forced
-  push runs the project check.
+- The server client checks the HTTP status before the charset. It leaves out an error body that
+  declares another charset, is not valid UTF-8 or holds a NUL byte, also on file downloads.
+  DELETE sends the XSRF header, and every JSON GET sends `Content-Type` and `X-Requested-With`.
+  Errors name their HTTP method. A forced push runs the project check, and a push read-back that
+  cannot be read reports that.
+- A reply without rows is refused, not read as empty, in access `explain`, the building-block
+  check and the repository listing. An empty repository listing reply still means none.
+- MCP `adopt_apply` lists only the steps that wrote something under `applied`, and the others
+  under `not_applied`.
 - `adopt --apply --json` prints one JSON value. The CLI and MCP list applied, conflict, kept and
   skipped steps the same way. MCP `adopt`, `adopt_apply`, `handoff` and `widgets` refuse paths
   outside the solution.
@@ -29,6 +35,8 @@ All notable changes to twaco are recorded here. The format follows
 - Push and deploy refusals give one `reason` word, such as `server-changed`, in the CLI and in
   MCP. CLI JSON no longer holds Rust debug text.
 - MCP `check` with `live: false` no longer skips a live gate that `[gates] live = true` sets.
+- MCP `deploy` failures carry `error`, and a dry run lists `imported`, `kept` and
+  `changed_by_deploy_step`.
 - Parse-failure messages from the server pass through credential redaction.
 
 ## [0.1.82] - 2026-12-01
