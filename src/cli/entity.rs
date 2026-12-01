@@ -389,8 +389,6 @@ pub(crate) fn entity_status(solution: &Solution, args: &EntityStatus) -> u8 {
         record: args.record,
         profile: args.profile.name().to_string(),
         lock_label: "entity status",
-        refuse_unreadable: true,
-        refuse_record_failures: false,
         ancestor: args.ancestor.clone(),
     };
     let mut notices = commands::Notices::default();
@@ -691,7 +689,7 @@ pub(crate) fn entity_push(solution: &Solution, args: &EntityPush) -> u8 {
                     println!(
                         "{label}: {}: {}",
                         style::warn("would refuse"),
-                        refusal.for_entity(&label)
+                        refusal_text(&refusal, &label)
                     );
                     if request.force {
                         println!("  --force would push anyway");
@@ -728,7 +726,7 @@ pub(crate) fn entity_push(solution: &Solution, args: &EntityPush) -> u8 {
                     eprintln!(
                         "{} {label}: refused: {}",
                         style::prefix(),
-                        refusal.for_entity(&label)
+                        refusal_text(&refusal, &label)
                     );
                     eprintln!(
                         "{} nothing was sent; --force pushes anyway",
@@ -804,6 +802,52 @@ impl PushGates {
         } else if self.count > 0 {
             println!("{} gate(s) passed", self.count);
         }
+    }
+}
+
+/// Word a push refusal for the CLI: the reason from core, then the commands and flags that settle it.
+pub(crate) fn refusal_text(refusal: &push::Refusal, entity: &str) -> String {
+    let advice = refusal_advice(&refusal.next_steps(), entity);
+    if advice.is_empty() {
+        refusal.reason_text()
+    } else {
+        format!("{}; {advice}", refusal.reason_text())
+    }
+}
+
+/// Word the next steps of a push refusal with CLI commands and flags.
+pub(crate) fn refusal_advice(steps: &[push::PushStep], entity: &str) -> String {
+    use push::PushStep::*;
+    let advice = match steps {
+        [RecordBaseline, InspectServerCopy, PullServerCopy, ForceOverwrite] => {
+            "if the repository and the server agree, `twaco entity status <entity> --record` records \
+             a baseline under the current policy; otherwise look at the server's copy with \
+             `twaco entity diff <entity>`, then `twaco entity pull <entity> --apply` or overwrite it with --force --apply"
+        }
+        [InspectServerCopy, PullServerCopy, ForceOverwrite, RecordBaseline] => {
+            "inspect `twaco entity diff <entity>` (or `twaco entity get <entity>`), \
+             then `twaco entity pull <entity> --apply` or overwrite it with --force --apply; \
+             once both sides agree, `twaco entity status <entity> --record` records the \
+             baseline"
+        }
+        [InspectServerCopy, PullServerCopy, ForceOverwrite] => {
+            "inspect `twaco entity diff <entity>`, \
+             then `twaco entity pull <entity> --apply` or overwrite it with --force --apply"
+        }
+        [DeploySetsEncryptedValue, ForceOverwrite] => {
+            "`twaco deploy` sets it again through its deploy hook, or pass \
+             --force and set it again yourself"
+        }
+        _ => "",
+    };
+    advice.replace("<entity>", entity)
+}
+
+/// The reason beside an already-selected `--force`. A refusal with no short form keeps its full text.
+pub(crate) fn forced_reason(refusal: &push::Refusal, entity: &str) -> String {
+    match refusal {
+        push::Refusal::EncryptedServerOwned { .. } => refusal_text(refusal, entity),
+        _ => refusal.short_reason(),
     }
 }
 

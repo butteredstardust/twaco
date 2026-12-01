@@ -766,6 +766,7 @@ pub(crate) fn deploy_cmd(solution: &Solution, args: &Deploy) -> u8 {
         print_notices(&notices);
         let mut projection = commands::deploy::deploy_json(&result, !apply, true);
         projection.add_override_hint(override_hint);
+        projection.add_refusal_advice(super::entity::refusal_advice);
         println!(
             "{}",
             serde_json::to_string_pretty(&projection.value).expect("deploy result is JSON")
@@ -852,7 +853,10 @@ pub(crate) fn deploy_cmd(solution: &Solution, args: &Deploy) -> u8 {
                                 eprintln!(
                                     "{} {collection}/{name}: refused: {}",
                                     style::prefix(),
-                                    reason.for_entity(&format!("{collection}/{name}"))
+                                    super::entity::refusal_text(
+                                        reason,
+                                        &format!("{collection}/{name}")
+                                    )
                                 );
                             }
                             if let Some(hint) = &conflict.hint {
@@ -1117,14 +1121,14 @@ fn print_deploy_report(report: &deploy::Report, apply: bool, force: bool) {
             push::Decision::Refuse(reason) if force => {
                 println!(
                     "  {label}: {would}overwrite with --force ({})",
-                    reason.short_reason()
+                    super::entity::forced_reason(reason, &label)
                 )
             }
             push::Decision::Refuse(reason) => {
                 println!(
                     "  {label}: {} ({})",
                     style::warn("would refuse"),
-                    reason.for_entity(&label)
+                    super::entity::refusal_text(reason, &label)
                 )
             }
         }

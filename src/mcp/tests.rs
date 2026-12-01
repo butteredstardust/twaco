@@ -1432,17 +1432,16 @@ fn refused_push_result_has_a_server_conflict_code() {
         },
     );
     assert_eq!(result["code"], "server_conflict");
-    // The refusal names the entity in its recovery commands.
+    // The refusal names the MCP tools that settle it.
     let text = result["refusal"].as_str().unwrap();
     assert!(
         text.starts_with("the server changed since the last sync"),
         "{text}"
     );
-    assert!(text.contains("twaco entity diff Things/P.T"), "{text}");
-    assert!(
-        text.contains("twaco entity pull Things/P.T --apply"),
-        "{text}"
-    );
+    assert!(text.contains("entity_diff tool"), "{text}");
+    assert!(text.contains("entity_pull tool"), "{text}");
+    assert!(text.contains("force: true"), "{text}");
+    assert!(!text.contains("twaco "), "{text}");
 }
 
 #[test]
@@ -2598,6 +2597,22 @@ fn a_status_with_an_unreadable_entity_file_records_nothing() {
     assert_eq!(result["isError"], true, "{text}");
     assert!(text.contains("could not be read"), "{text}");
     assert!(!root.join(".twaco/baselines/default.json").exists());
+}
+
+#[test]
+fn a_read_only_status_with_an_unreadable_entity_file_is_refused() {
+    let (_dir, root) = solution_dir();
+    std::fs::write(root.join("Things/Broken.xml"), "<Entities><Things><Thing").unwrap();
+    let responses = converse(
+        &root,
+        &[
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"status","arguments":{"all":true}}}),
+        ],
+    );
+    let result = &responses[0]["result"];
+    let text = result["content"][0]["text"].as_str().unwrap_or_default();
+    assert_eq!(result["isError"], true, "{text}");
+    assert!(text.contains("Broken.xml"), "{text}");
 }
 
 #[test]
@@ -6127,4 +6142,110 @@ fn a_check_with_live_false_still_runs_a_configured_live_gate() {
     assert!(live.is_some(), "{body}");
     assert!(live.unwrap().get("broken").is_some(), "{body}");
     assert_eq!(body["ok"], false, "{body}");
+}
+
+/// Every refusal an MCP result words, one per variant.
+fn every_push_refusal() -> Vec<push::Refusal> {
+    vec![
+        push::Refusal::DeletedOnServer,
+        push::Refusal::UnknownAncestor {
+            server: "s".into(),
+            policy_changed: false,
+        },
+        push::Refusal::UnknownAncestor {
+            server: "s".into(),
+            policy_changed: true,
+        },
+        push::Refusal::Conflict {
+            server: "s".into(),
+            baseline: "b".into(),
+        },
+        push::Refusal::EncryptedServerOwned {
+            parts: vec!["p".into()],
+        },
+    ]
+}
+
+/// A result tells the agent which tool to call, never a CLI command or a flag.
+fn assert_no_cli_words(text: &str) {
+    assert!(!text.contains("twaco "), "{text}");
+    assert!(!text.contains("--"), "{text}");
+    assert!(!text.contains("<entity>"), "{text}");
+}
+
+#[test]
+fn a_refused_push_names_mcp_tools_and_no_cli_command() {
+    for refusal in every_push_refusal() {
+        for applied in [false, true] {
+            let outcome = if applied {
+                commands::push::PushOutcome::Applied {
+                    server_owned: Vec::new(),
+                    entity: crate::core::entity::key::EntityKey::new("Things", "P.T").unwrap(),
+                    result: push::Outcome::Refused(refusal.clone()),
+                    backup: None,
+                    effects: commands::Effects::new(commands::Access::Read, commands::Access::Read),
+                }
+            } else {
+                commands::push::PushOutcome::Plan {
+                    server_owned: Vec::new(),
+                    entity: crate::core::entity::key::EntityKey::new("Things", "P.T").unwrap(),
+                    decision: push::Decision::Refuse(refusal.clone()),
+                    effects: commands::Effects::new(commands::Access::Read, commands::Access::Read),
+                }
+            };
+            let result = push_outcome_json("Things/P.T", !applied, false, outcome);
+            let text = result["refusal"].as_str().unwrap();
+            assert_no_cli_words(text);
+            assert_eq!(result["reason"], refusal.reason());
+            assert!(text.starts_with(&refusal.reason_text()), "{text}");
+            if refusal
+                .next_steps()
+                .contains(&push::PushStep::ForceOverwrite)
+            {
+                assert!(text.contains("force: true"), "{text}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_refused_deploy_names_mcp_tools_and_no_cli_command() {
+    for refusal in every_push_refusal() {
+        let plan = crate::core::deploy::EntityPlan {
+            warnings: Vec::new(),
+            removed_members: Vec::new(),
+            hint: Some("a hint".into()),
+            server_owned: Vec::new(),
+            cleared: Vec::new(),
+            repository_values: Vec::new(),
+            project: "Acme".into(),
+            collection: "Things".into(),
+            name: "Acme.T".into(),
+            decision: push::Decision::Refuse(refusal.clone()),
+        };
+        let error = commands::deploy::DeployCommandError::Deploy {
+            why: Box::new(crate::core::deploy::DeployError::Conflicts(vec![plan])),
+            backup: None,
+            gates: None,
+            network_changes: Vec::new(),
+        };
+        let value =
+            super::source::deploy_result(Err(error), &commands::Notices::default(), false, true)
+                .unwrap();
+        let refused = &value["refused"][0];
+        for key in ["hint", "explanation"] {
+            let text = refused[key].as_str().unwrap();
+            assert_no_cli_words(text);
+            assert!(text.contains(&refusal.reason_text()), "{text}");
+        }
+        assert_eq!(refused["reason"], refusal.reason());
+        let explanation = refused["explanation"].as_str().unwrap();
+        if refusal
+            .next_steps()
+            .contains(&push::PushStep::ForceOverwrite)
+        {
+            assert!(explanation.contains("force: true"), "{explanation}");
+        }
+        assert_no_cli_words(&value.to_string());
+    }
 }

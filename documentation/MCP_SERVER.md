@@ -291,8 +291,6 @@ These differ on purpose:
   asked for more, as the command line does.
 - **SQL can be given inline** to `db_run`, so an agent needs no temporary file; the command line
   reads a file.
-- **`status` returns what it could read** with `ok: false` and the unreadable files listed,
-  where the command line stops; recording still refuses unless every file was read.
 - **No exit codes, `--json` or update notice.** Every result is JSON with `ok`, and an error has
   a stable `code`; stdout carries only the protocol.
 

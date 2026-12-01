@@ -30,12 +30,6 @@ pub struct StatusRequest {
     pub record: bool,
     pub profile: String,
     pub lock_label: &'static str,
-    /// The CLI refuses unreadable workspace files for every status request. MCP preserves its
-    /// read-only partial result, but refuses it when it would record a baseline.
-    pub refuse_unreadable: bool,
-    /// MCP turns failed reads during a record into one tool error; the CLI keeps its per-read
-    /// diagnostics and exit status.
-    pub refuse_record_failures: bool,
     /// Use the entities of this export document as the ancestor instead of the recorded baseline.
     /// Read-only: it cannot be combined with `record`.
     pub ancestor: Option<std::path::PathBuf>,
@@ -44,8 +38,10 @@ pub struct StatusRequest {
 #[derive(Debug)]
 pub struct StatusOutcome {
     pub statuses: Vec<status::EntityStatus>,
+    /// The reads that failed. With `record`, any failure means nothing was recorded.
     pub failures: Vec<String>,
-    pub(crate) unreadable: Vec<String>,
+    /// The workspace files that could not be read. Always empty: a request with any refuses.
+    pub unreadable: Vec<String>,
     pub recorded: Option<usize>,
     /// `Collection/Name` of the baseline entries a full `--record` removed: entities in neither
     /// the repository nor on the server.
@@ -134,7 +130,6 @@ pub enum StatusCommandError {
     Unreadable(Vec<String>),
     Profile(profile::ProfileError),
     Baseline(baseline::BaselineError),
-    RecordFailures(Vec<String>),
     AncestorWithRecord,
     Ancestor {
         path: std::path::PathBuf,
@@ -152,12 +147,6 @@ impl fmt::Display for StatusCommandError {
             Self::Unreadable(items) => write!(f, "{}", items.join("\n")),
             Self::Profile(error) => error.fmt(f),
             Self::Baseline(error) => error.fmt(f),
-            Self::RecordFailures(failures) => write!(
-                f,
-                "nothing was recorded: {} entity read(s) failed: {}",
-                failures.len(),
-                failures.join("; ")
-            ),
             Self::AncestorWithRecord => write!(
                 f,
                 "--ancestor compares with an export and records nothing; drop --record"
@@ -179,7 +168,6 @@ impl Coded for StatusCommandError {
             Self::Unreadable(_) => ErrorCode::InvalidData,
             Self::Profile(error) => error.code(),
             Self::Baseline(error) => error.code(),
-            Self::RecordFailures(_) => ErrorCode::Unclassified,
             Self::AncestorWithRecord => ErrorCode::InvalidArguments,
             Self::Ancestor { .. } => ErrorCode::InvalidData,
         }
@@ -296,7 +284,7 @@ where
         return Err(StatusCommandError::AncestorWithRecord);
     }
     let found = workspace::discover(solution);
-    if request.refuse_unreadable && !found.unreadable.is_empty() {
+    if !found.unreadable.is_empty() {
         return Err(StatusCommandError::Unreadable(
             crate::core::workspace::UnreadableFile::texts(&found.unreadable),
         ));
@@ -375,9 +363,6 @@ where
         (Vec::new(), Vec::new())
     };
     if request.record && !failures.is_empty() {
-        if request.refuse_record_failures {
-            return Err(StatusCommandError::RecordFailures(failures));
-        }
         return Ok(StatusOutcome {
             statuses,
             failures,
@@ -679,8 +664,6 @@ mod tests {
                 record,
                 profile: "default".to_string(),
                 lock_label: "status",
-                refuse_unreadable: true,
-                refuse_record_failures: false,
                 ancestor: Some(path),
             },
             |_| Fake(server.as_bytes().to_vec()),
@@ -778,8 +761,6 @@ mod tests {
                 record: false,
                 profile: "default".into(),
                 lock_label: "status",
-                refuse_unreadable: true,
-                refuse_record_failures: false,
                 ancestor: None,
             },
             |_| InventoryFake {
@@ -846,8 +827,6 @@ mod tests {
                 record: false,
                 profile: "default".into(),
                 lock_label: "status",
-                refuse_unreadable: true,
-                refuse_record_failures: false,
                 ancestor: None,
             },
             |_| InventoryFake {
@@ -917,8 +896,6 @@ mod tests {
                 record: false,
                 profile: "default".into(),
                 lock_label: "status",
-                refuse_unreadable: true,
-                refuse_record_failures: false,
                 ancestor: None,
             },
             |_| InventoryFake {
@@ -984,8 +961,6 @@ mod tests {
                 record: false,
                 profile: "default".into(),
                 lock_label: "status",
-                refuse_unreadable: true,
-                refuse_record_failures: false,
                 ancestor: None,
             },
             |_| remote,
@@ -1036,8 +1011,6 @@ mod tests {
                 record: false,
                 profile: "default".into(),
                 lock_label: "status",
-                refuse_unreadable: true,
-                refuse_record_failures: false,
                 ancestor: None,
             },
             |_| remote,
@@ -1069,8 +1042,6 @@ mod tests {
             record,
             profile: "default".to_string(),
             lock_label: "status",
-            refuse_unreadable: true,
-            refuse_record_failures: false,
             ancestor: None,
         }
     }
@@ -1305,8 +1276,6 @@ password = \"p\"
             record,
             profile: profile.to_string(),
             lock_label: "status",
-            refuse_unreadable: true,
-            refuse_record_failures: false,
             ancestor: None,
         };
         let server = thing("current");
@@ -1366,8 +1335,6 @@ value = "P.Qa"
             record: false,
             profile: profile.into(),
             lock_label: "status",
-            refuse_unreadable: true,
-            refuse_record_failures: false,
             ancestor: None,
         };
         let qa = execute(
@@ -1393,6 +1360,88 @@ value = "P.Qa"
         );
     }
 
+    /// A remote whose every read fails.
+    struct FailingFake;
+
+    impl push::Remote for FailingFake {
+        fn fetch(&self, _: &EntityKey) -> Result<Option<Vec<u8>>, ServerError> {
+            Err(ServerError::InvalidUrl("read unavailable".into()))
+        }
+        fn import(&self, _: &str, _: &[u8]) -> Result<(), ServerError> {
+            unreachable!("status never imports")
+        }
+    }
+
+    fn all_entities(record: bool) -> StatusRequest {
+        StatusRequest {
+            target: StatusTarget::All,
+            project: None,
+            record,
+            profile: "default".to_string(),
+            lock_label: "status",
+            ancestor: None,
+        }
+    }
+
+    /// Add a file that discovery cannot read as an entity.
+    fn add_unreadable_file(solution: &Solution) {
+        std::fs::write(
+            solution.root.join("Things/P.Empty.xml"),
+            "<Entities><Things></Things><Users><User name=\"P.U\"/></Users></Entities>",
+        )
+        .unwrap();
+        assert!(
+            !workspace::discover(solution).unreadable.is_empty(),
+            "the fixture file must be unreadable"
+        );
+    }
+
+    #[test]
+    fn a_status_refuses_unreadable_files_with_or_without_record() {
+        let (_dir, solution) = without_baseline(&thing("current"));
+        add_unreadable_file(&solution);
+        let server = thing("current");
+        for record in [true, false] {
+            let result = execute(
+                &solution,
+                &all_entities(record),
+                |_| Fake(server.as_bytes().to_vec()),
+                &mut Notices::default(),
+                &crate::core::progress::NONE,
+            );
+            let Err(StatusCommandError::Unreadable(items)) = result else {
+                panic!("record {record}: an unreadable file must be refused");
+            };
+            assert!(
+                items.iter().any(|item| item.contains("P.Empty.xml")),
+                "{items:?}"
+            );
+        }
+        assert!(!Baseline::path(&solution.root, "default").exists());
+    }
+
+    #[test]
+    fn a_record_with_failed_reads_records_nothing_and_a_read_only_status_lists_them() {
+        let (_dir, solution) = without_baseline(&thing("current"));
+        let run = |record| {
+            execute(
+                &solution,
+                &all_entities(record),
+                |_| FailingFake,
+                &mut Notices::default(),
+                &crate::core::progress::NONE,
+            )
+            .unwrap()
+        };
+        let recording = run(true);
+        assert!(!recording.failures.is_empty());
+        assert_eq!(recording.recorded, None);
+        assert!(!Baseline::path(&solution.root, "default").exists());
+        let reading = run(false);
+        assert_eq!(reading.failures, recording.failures);
+        assert_eq!(reading.recorded, None);
+    }
+
     #[test]
     fn a_read_only_status_needs_no_lock_but_recording_takes_one_before_discovery() {
         let root_guard = tempfile::Builder::new()
@@ -1410,8 +1459,6 @@ value = "P.Qa"
             record: false,
             profile: "default".to_string(),
             lock_label: "status",
-            refuse_unreadable: false,
-            refuse_record_failures: false,
             ancestor: None,
         };
         assert!(matches!(

@@ -1626,3 +1626,36 @@ fn root_help_makes_new_thing_discoverable_alongside_thing_group() {
     assert!(help.contains("  new thing <name>"));
     assert!(help.contains("  new thing-group <name>"));
 }
+
+#[test]
+fn a_push_refusal_keeps_its_cli_wording() {
+    use twaco::core::push::Refusal;
+    let cases = [
+        (
+            Refusal::DeletedOnServer,
+            "the entity was deleted on the server since the last sync; pushing would recreate it",
+        ),
+        (
+            Refusal::UnknownAncestor { server: "s".into(), policy_changed: true },
+            "the server has a different version (s) and the baseline was recorded under a different server-owned policy, so it cannot say which side changed; if the repository and the server agree, `twaco entity status Things/A.T --record` records a baseline under the current policy; otherwise look at the server's copy with `twaco entity diff Things/A.T`, then `twaco entity pull Things/A.T --apply` or overwrite it with --force --apply",
+        ),
+        (
+            Refusal::UnknownAncestor { server: "s".into(), policy_changed: false },
+            "the server has a different version (s) and there is no baseline to say which side changed; inspect `twaco entity diff Things/A.T` (or `twaco entity get Things/A.T`), then `twaco entity pull Things/A.T --apply` or overwrite it with --force --apply; once both sides agree, `twaco entity status Things/A.T --record` records the baseline",
+        ),
+        (
+            Refusal::Conflict { server: "s".into(), baseline: "b".into() },
+            "the server changed since the last sync (server baseline b, server now s); pushing would overwrite that change; inspect `twaco entity diff Things/A.T`, then `twaco entity pull Things/A.T --apply` or overwrite it with --force --apply",
+        ),
+        (
+            Refusal::EncryptedServerOwned { parts: vec!["p".into(), "q".into()] },
+            "the server's p, q holds an encrypted value, which an import cannot carry, so pushing would clear it; `twaco deploy` sets it again through its deploy hook, or pass --force and set it again yourself",
+        ),
+    ];
+    for (refusal, expected) in cases {
+        assert_eq!(
+            super::entity::refusal_text(&refusal, "Things/A.T"),
+            expected
+        );
+    }
+}

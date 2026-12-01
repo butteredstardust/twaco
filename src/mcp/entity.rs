@@ -65,8 +65,6 @@ pub(crate) fn status_tool(
         record,
         profile: request.profile.as_deref().unwrap_or("default").to_string(),
         lock_label: "mcp status --record",
-        refuse_unreadable: record,
-        refuse_record_failures: record,
         ancestor,
     };
     let mut notices = commands::Notices::default();
@@ -90,6 +88,17 @@ pub(crate) fn status_tool(
         }
         Err(error) => return Err(ToolError::coded(error)),
     };
+    // Core records nothing from a partial read; MCP reports that as one error.
+    if record && !outcome.failures.is_empty() {
+        return Err(ToolError::with(
+            ErrorCode::Unclassified,
+            format!(
+                "nothing was recorded: {} entity read(s) failed: {}",
+                outcome.failures.len(),
+                outcome.failures.join("; ")
+            ),
+        ));
+    }
     let mut result = outcome.json(request.detail);
     if let (Some(file), Some(entities)) = (request.ancestor.as_deref(), outcome.ancestor) {
         result["ancestor"] = json!({ "file": file, "entities": entities });
@@ -196,6 +205,43 @@ pub(crate) fn push_tool(
     Ok(result)
 }
 
+/// Word a push refusal for MCP: the reason from core, then the tools and arguments that settle it.
+pub(crate) fn refusal_text(refusal: &push::Refusal, entity: &str) -> String {
+    let advice = refusal_advice(&refusal.next_steps(), entity);
+    if advice.is_empty() {
+        refusal.reason_text()
+    } else {
+        format!("{}; {advice}", refusal.reason_text())
+    }
+}
+
+/// Word the next steps of a push refusal with MCP tool names and arguments.
+pub(crate) fn refusal_advice(steps: &[push::PushStep], entity: &str) -> String {
+    use push::PushStep::*;
+    match steps {
+        [RecordBaseline, InspectServerCopy, PullServerCopy, ForceOverwrite] => format!(
+            "if the repository and the server agree, the status tool with entity: \"{entity}\" and \
+             record: true records a baseline under the current policy; otherwise look at the \
+             server's copy with the entity_diff tool, then use the entity_pull tool with \
+             entities: [\"{entity}\"] and dry_run: false, or overwrite it with the push tool and \
+             force: true"
+        ),
+        [InspectServerCopy, PullServerCopy, ForceOverwrite, RecordBaseline] => format!(
+            "inspect the entity_diff tool (or the entity_get tool) for \"{entity}\", then use the \
+             entity_pull tool with entities: [\"{entity}\"] and dry_run: false, or overwrite it \
+             with the push tool and force: true; once both sides agree, the status tool with \
+             entity: \"{entity}\" and record: true records the baseline"
+        ),
+        [InspectServerCopy, PullServerCopy, ForceOverwrite] => format!(
+            "inspect the entity_diff tool for \"{entity}\", then use the entity_pull tool with \
+             entities: [\"{entity}\"] and dry_run: false, or overwrite it with the push tool and \
+             force: true"
+        ),
+        [DeploySetsEncryptedValue, ForceOverwrite] => "the deploy tool sets it again through its deploy hook, or pass force: true and set it again yourself".to_string(),
+        _ => String::new(),
+    }
+}
+
 /// What taking the workspace lock did (files swept, interrupted operations recovered), when it
 /// did anything.
 pub(crate) fn push_outcome_json(
@@ -231,7 +277,7 @@ pub(crate) fn push_outcome_json(
                 push::Decision::Refuse(refusal) => (
                     "refuse",
                     Some((
-                        refusal.for_entity(label),
+                        refusal_text(refusal, label),
                         refusal.code().as_str(),
                         refusal.reason(),
                     )),
@@ -262,7 +308,7 @@ pub(crate) fn push_outcome_json(
             result: push::Outcome::Refused(refusal),
             ..
         } => {
-            json!({ "entity": label, "dry_run": dry_run, "pushed": false, "refusal": refusal.for_entity(label), "code": refusal.code().as_str(), "reason": refusal.reason(), "note": "nothing was sent; force: true pushes anyway" })
+            json!({ "entity": label, "dry_run": dry_run, "pushed": false, "refusal": refusal_text(&refusal, label), "code": refusal.code().as_str(), "reason": refusal.reason(), "note": "nothing was sent; force: true pushes anyway" })
         }
         commands::push::PushOutcome::Applied {
             result: push::Outcome::WouldDo(_),

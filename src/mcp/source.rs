@@ -440,6 +440,7 @@ pub(crate) fn deploy_result(
         });
     }
     projection.add_override_hint(override_hint);
+    projection.add_refusal_advice(super::entity::refusal_advice);
     let mut value = projection.value;
     add_notices(&mut value, notices);
     Ok(value)

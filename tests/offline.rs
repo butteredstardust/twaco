@@ -2873,6 +2873,36 @@ fn legacy_gadget_files_are_reported_by_check_and_status_offline() {
 }
 
 #[test]
+fn entity_status_refuses_an_unreadable_file_with_exit_code_two_with_or_without_record() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("twaco.toml"), "[[project]]\nname='Acme'\n").unwrap();
+    std::fs::create_dir(dir.path().join("MashupGadgets")).unwrap();
+    std::fs::write(
+        dir.path().join("MashupGadgets/Acme.Gadget.xml"),
+        include_bytes!("fixtures/gadget.xml"),
+    )
+    .unwrap();
+    for args in [
+        vec!["entity", "status", "--all"],
+        vec!["entity", "status", "--all", "--record"],
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_twaco"))
+            .current_dir(dir.path())
+            .env_clear()
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(2), "{args:?}");
+        assert!(result.stdout.is_empty(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            stderr.contains("move the file under Mashups with a <Mashups> wrapper"),
+            "{args:?}: {stderr}"
+        );
+    }
+}
+
+#[test]
 fn a_checkout_under_a_folder_named_mashupgadgets_is_not_legacy() {
     let outer = tempfile::tempdir().unwrap();
     let root = outer.path().join("MashupGadgets").join("repo");

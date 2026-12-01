@@ -603,9 +603,31 @@ pub struct DeployJson {
     pub kind: DeployJsonKind,
     /// The structure gate's findings, also under `structure_findings` in `value`.
     pub structure_findings: Vec<String>,
+    /// The refusal behind each entry of `refused`, in the same order.
+    pub refusals: Vec<push::Refusal>,
 }
 
 impl DeployJson {
+    /// Append the adapter's wording of the next steps to the `hint` and `explanation` of every
+    /// refused entity. Core states the reason only, so a refusal never names an adapter's flags.
+    pub fn add_refusal_advice(&mut self, word: impl Fn(&[push::PushStep], &str) -> String) {
+        let Some(entries) = self.value["refused"].as_array_mut() else {
+            return;
+        };
+        for (entry, refusal) in entries.iter_mut().zip(&self.refusals) {
+            let entity = entry["entity"].as_str().unwrap_or_default().to_string();
+            let advice = word(&refusal.next_steps(), &entity);
+            if advice.is_empty() {
+                continue;
+            }
+            for key in ["hint", "explanation"] {
+                if let Some(text) = entry[key].as_str() {
+                    entry[key] = serde_json::json!(format!("{text}; {advice}"));
+                }
+            }
+        }
+    }
+
     /// The override that applies to the stage this result stopped at, if any.
     pub fn override_needed(&self) -> Option<DeployOverride> {
         match self.value["stage"].as_str() {
@@ -707,10 +729,23 @@ pub fn deploy_json(
     if !findings.is_empty() {
         value["structure_findings"] = json!(findings);
     }
+    let refusals = match outcome {
+        Err(DeployCommandError::Deploy { why, .. }) => match why.as_ref() {
+            deploy::DeployError::Conflicts(plans) => deploy::refused(plans)
+                .filter_map(|plan| match &plan.decision {
+                    push::Decision::Refuse(reason) => Some(reason.clone()),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    };
     DeployJson {
         value,
         kind,
         structure_findings: findings,
+        refusals,
     }
 }
 
@@ -826,7 +861,7 @@ fn deploy_failure_json(
                                     .as_object_mut()
                                     .expect("entry is an object")
                                     .extend(reason.json_fields());
-                                reason.for_entity(&entity)
+                                reason.reason_text()
                             }
                             _ => "unexpected".to_string(),
                         };
@@ -2064,6 +2099,7 @@ minimum = \"1.0.0\"
             value: serde_json::json!({"stage": stage, "note": "stopped"}),
             kind: DeployJsonKind::Failed,
             structure_findings: Vec::new(),
+            refusals: Vec::new(),
         };
         let word = |needed| match needed {
             DeployOverride::SkipChecks => "; skip",

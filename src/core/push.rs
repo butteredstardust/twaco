@@ -16,7 +16,6 @@ use super::entity::key::{EntityKey, ServiceTarget};
 use super::normalise::{self, NormaliseError};
 use super::server::{Client, ServerError};
 use serde_json::{json, Value};
-use std::fmt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -51,45 +50,74 @@ pub enum Refusal {
     EncryptedServerOwned { parts: Vec<String> },
 }
 
-impl fmt::Display for Refusal {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+/// One step that can settle a refusal. Each adapter words the steps with its own commands or
+/// tool names, so core never names a CLI flag or an MCP argument.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PushStep {
+    /// Look at the server's copy of the entity.
+    InspectServerCopy,
+    /// Take the server's copy into the repository.
+    PullServerCopy,
+    /// Push anyway and overwrite the server's copy.
+    ForceOverwrite,
+    /// Record a baseline for the entity. Valid only when both sides agree.
+    RecordBaseline,
+    /// A deploy sets the encrypted value again through its deploy hook.
+    DeploySetsEncryptedValue,
+}
+
+impl Refusal {
+    /// State why the push is refused, without advice. Every adapter words its own next steps.
+    pub fn reason_text(&self) -> String {
         match self {
-            Refusal::DeletedOnServer => write!(
-                f,
-                "the entity was deleted on the server since the last sync; pushing would recreate it"
-            ),
+            Refusal::DeletedOnServer => "the entity was deleted on the server since the last sync; pushing would recreate it".to_string(),
             Refusal::UnknownAncestor {
                 server,
                 policy_changed: true,
-            } => write!(
-                f,
+            } => format!(
                 "the server has a different version ({server}) and the baseline was recorded under \
-                 a different server-owned policy, so it cannot say which side changed; if the \
-                 repository and the server agree, `twaco entity status <entity> --record` records \
-                 a baseline under the current policy; otherwise look at the server's copy with \
-                 `twaco entity diff <entity>`, then `twaco entity pull <entity> --apply` or overwrite it with --force --apply"
+                 a different server-owned policy, so it cannot say which side changed"
             ),
-            Refusal::UnknownAncestor { server, .. } => write!(
-                f,
+            Refusal::UnknownAncestor { server, .. } => format!(
                 "the server has a different version ({server}) and there is no baseline to say \
-                 which side changed; inspect `twaco entity diff <entity>` (or `twaco entity get <entity>`), \
-                 then `twaco entity pull <entity> --apply` or overwrite it with --force --apply; \
-                 once both sides agree, `twaco entity status <entity> --record` records the \
-                 baseline"
+                 which side changed"
             ),
-            Refusal::Conflict { server, baseline } => write!(
-                f,
+            Refusal::Conflict { server, baseline } => format!(
                 "the server changed since the last sync (server baseline {baseline}, server now {server}); \
-                 pushing would overwrite that change; inspect `twaco entity diff <entity>`, \
-                 then `twaco entity pull <entity> --apply` or overwrite it with --force --apply"
+                 pushing would overwrite that change"
             ),
-            Refusal::EncryptedServerOwned { parts } => write!(
-                f,
+            Refusal::EncryptedServerOwned { parts } => format!(
                 "the server's {} holds an encrypted value, which an import cannot carry, so pushing \
-                 would clear it; `twaco deploy` sets it again through its deploy hook, or pass \
-                 --force and set it again yourself",
+                 would clear it",
                 parts.join(", ")
             ),
+        }
+    }
+
+    /// The steps that settle this refusal, in the order to take them.
+    pub fn next_steps(&self) -> Vec<PushStep> {
+        use PushStep::*;
+        match self {
+            Refusal::DeletedOnServer => Vec::new(),
+            Refusal::UnknownAncestor {
+                policy_changed: true,
+                ..
+            } => vec![
+                RecordBaseline,
+                InspectServerCopy,
+                PullServerCopy,
+                ForceOverwrite,
+            ],
+            Refusal::UnknownAncestor { .. } => {
+                vec![
+                    InspectServerCopy,
+                    PullServerCopy,
+                    ForceOverwrite,
+                    RecordBaseline,
+                ]
+            }
+            Refusal::Conflict { .. } => vec![InspectServerCopy, PullServerCopy, ForceOverwrite],
+            Refusal::EncryptedServerOwned { .. } => vec![DeploySetsEncryptedValue, ForceOverwrite],
         }
     }
 }
@@ -176,11 +204,6 @@ impl Refusal {
         fields
     }
 
-    /// Contextual advice shared by CLI and MCP for both push and deploy.
-    pub fn for_entity(&self, entity: &str) -> String {
-        self.to_string().replace("<entity>", entity)
-    }
-
     /// The reason shown beside an already-selected `--force`, without repeating its advice.
     pub fn short_reason(&self) -> String {
         match self {
@@ -196,7 +219,7 @@ impl Refusal {
             Self::Conflict {server, baseline} => format!(
                 "the server changed since the last sync (server baseline {baseline}, server now {server})"
             ),
-            _ => self.to_string(),
+            _ => self.reason_text(),
         }
     }
 }
@@ -821,39 +844,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_push_with_no_baseline_says_how_to_settle_it() {
-        let text = Refusal::UnknownAncestor {
-            server: "s".into(),
-            policy_changed: false,
-        }
-        .to_string();
-        for step in [
-            "entity get <entity>",
-            "--force --apply",
-            "status <entity> --record",
-        ] {
-            assert!(text.contains(step), "{step}: {text}");
-        }
-    }
-
-    #[test]
-    fn brief83_conflicts_say_to_diff_then_pull_or_force() {
-        let refusal = Refusal::Conflict {
-            server: "s".into(),
-            baseline: "b".into(),
-        };
-        let text = refusal.to_string();
-        for step in [
-            "twaco entity diff <entity>",
-            "twaco entity pull <entity>",
-            "--force --apply",
-        ] {
-            assert!(text.contains(step), "{step}: {text}");
-        }
-        let entity = "Things/Acme.Values";
-        for refusal in [
-            refusal,
+    fn every_refusal_variant() -> Vec<Refusal> {
+        vec![
+            Refusal::DeletedOnServer,
             Refusal::UnknownAncestor {
                 server: "s".into(),
                 policy_changed: false,
@@ -862,29 +855,6 @@ mod tests {
                 server: "s".into(),
                 policy_changed: true,
             },
-        ] {
-            let text = refusal.for_entity(entity);
-            assert!(
-                text.contains("twaco entity diff Things/Acme.Values"),
-                "{text}"
-            );
-            assert!(
-                text.contains("twaco entity pull Things/Acme.Values --apply"),
-                "{text}"
-            );
-            assert!(text.contains("--force --apply"), "{text}");
-            assert!(!text.contains("<entity>"), "{text}");
-        }
-    }
-
-    #[test]
-    fn refusal_text_never_has_two_spaces() {
-        for refusal in [
-            Refusal::DeletedOnServer,
-            Refusal::UnknownAncestor {
-                server: "s".into(),
-                policy_changed: false,
-            },
             Refusal::Conflict {
                 server: "s".into(),
                 baseline: "b".into(),
@@ -892,9 +862,47 @@ mod tests {
             Refusal::EncryptedServerOwned {
                 parts: vec!["p".into()],
             },
-        ] {
-            assert!(!refusal.to_string().contains("  "), "{refusal}");
+        ]
+    }
+
+    #[test]
+    fn a_refusal_states_its_reason_without_naming_any_adapter() {
+        for refusal in every_refusal_variant() {
+            let text = refusal.reason_text();
+            for adapter_word in ["twaco ", "--", "<entity>", "force", "tool"] {
+                assert!(!text.contains(adapter_word), "{adapter_word}: {text}");
+            }
+            assert!(!text.contains("  "), "{text}");
         }
+    }
+
+    #[test]
+    fn a_refusal_lists_the_steps_that_settle_it() {
+        use PushStep::*;
+        let steps: Vec<Vec<PushStep>> = every_refusal_variant()
+            .iter()
+            .map(Refusal::next_steps)
+            .collect();
+        assert_eq!(
+            steps,
+            vec![
+                vec![],
+                vec![
+                    InspectServerCopy,
+                    PullServerCopy,
+                    ForceOverwrite,
+                    RecordBaseline
+                ],
+                vec![
+                    RecordBaseline,
+                    InspectServerCopy,
+                    PullServerCopy,
+                    ForceOverwrite
+                ],
+                vec![InspectServerCopy, PullServerCopy, ForceOverwrite],
+                vec![DeploySetsEncryptedValue, ForceOverwrite],
+            ]
+        );
     }
 
     #[test]
@@ -1316,11 +1324,10 @@ mod tests {
                 ..
             }
         ));
-        let text = refusal.to_string();
-        assert!(text.contains("entity status <entity> --record"), "{text}");
-        assert!(text.contains("entity diff <entity>"), "{text}");
-        assert!(text.contains("entity pull <entity> --apply"), "{text}");
-        assert!(text.contains("--force --apply"), "{text}");
+        assert_eq!(
+            refusal.next_steps().first(),
+            Some(&PushStep::RecordBaseline)
+        );
         assert_eq!(*fake.imports.borrow(), 0);
     }
 
