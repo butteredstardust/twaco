@@ -44,6 +44,10 @@ TWACO_CORPUS=<repo>[:<repo>] cargo nextest run --test corpus   # after touching 
 
 On Windows, build with the MSVC toolchain (`rustup default stable-msvc`).
 
+Start every branch from a fresh `origin/main` (`git fetch origin` first). `scripts/hooks/pre-push`
+refuses a push that is behind `origin/main`; enable it once per clone with
+`git config core.hooksPath scripts/hooks`.
+
 ## Style
 
 - Match the surrounding code: naming, error types per module, comment density.

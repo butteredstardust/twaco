@@ -1,0 +1,31 @@
+#!/bin/sh
+# Refuse to push a branch that is behind origin/main.
+#
+# WARNING: This hook fetches origin before it checks. Work based on an old main is reviewed and
+# tested against code that no longer exists, so a stale branch is refused, not warned about.
+#
+# Enable it once per clone:   git config core.hooksPath scripts/hooks
+# Skip it for one push:       git push --no-verify
+
+remote="$1"
+
+# Pushes to other remotes, and pushes of main itself, are not checked.
+[ "$remote" = "origin" ] || exit 0
+
+if ! git fetch --quiet origin main; then
+    echo "pre-push: cannot fetch origin main; push refused. Use --no-verify to skip." >&2
+    exit 1
+fi
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+    # A deletion has nothing to check.
+    [ "$local_sha" = "0000000000000000000000000000000000000000" ] && continue
+    [ "$remote_ref" = "refs/heads/main" ] && continue
+    behind=$(git rev-list --count "$local_sha..origin/main")
+    if [ "$behind" -ne 0 ]; then
+        echo "pre-push: $local_ref is $behind commit(s) behind origin/main." >&2
+        echo "pre-push: rebase or merge origin/main, test again, then push." >&2
+        exit 1
+    fi
+done
+exit 0

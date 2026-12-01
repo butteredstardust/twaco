@@ -6,6 +6,29 @@ All notable changes to twaco are recorded here. The format follows
 
 ## [Unreleased]
 
+- Redact credentials shorter than 4 characters as whole tokens. Refuse an HTTP success body over
+  1 GiB and any other body over 1 MiB.
+- Run hooks, the type compiler and extension builds in their own process group (a job object on
+  Windows) with a deadline. A timeout or a failed wait stops the whole group. Add
+  `package.build_timeout_seconds`, default 1800.
+- Strip `TWACO_` and `TWX_` variables from the extension build environment. Build errors redact
+  known credential values, also when the output limit cuts a value.
+- Outputs are create-only unless `--force` is given: `export xml --out`, `repo get --out`,
+  `entity get --out`, `docs --out`, `mashup spec --out`, `bundle --out`, `init --write`,
+  `intellij install`, package output and extension scaffolds. The MCP `bundle` tool gets an
+  `overwrite` field.
+- Replace existing agent-file blocks and MCP configs with a whole-file atomic replace. An agent
+  file that changed since planning is refused. MCP config backups are created with the config's
+  permissions and never overwrite an earlier backup.
+- `repo move` moves without replacing the target. `repo move` and `repo remove` take the
+  workspace lock and refuse a mirror path that leaves the mirror or passes through a link.
+- `ext new`, `ext add` and `ext deploy` share the workspace lock. A failed run keeps what it wrote
+  and names the files, and never rolls back over other edits.
+- `network list` reports unreadable, empty and nameless files in the Networks collection, in the
+  CLI and in a new MCP `failures` array. Graph and template-chain walks visit each node once.
+- Discovery keeps file paths that hold `: ` intact in unreadable-file reports.
+- Add `scripts/hooks/pre-push`, which refuses a push that is behind `origin/main`.
+
 ## [0.1.81] - 2026-11-27
 
 - Add multi-event subscriptions with stateful and distributed settings. Impact, trace, inspection
