@@ -747,8 +747,9 @@ pub(crate) fn entity_push(solution: &Solution, args: &EntityPush) -> u8 {
                 }
             } else if matches!(error, commands::push::PushCommandError::Backup { .. }) {
                 errln!(
-                    "{} {error} (--no-backup pushes without one)",
-                    style::prefix()
+                    "{} {} (--no-backup pushes without one)",
+                    style::prefix(),
+                    error.describe(Some(&recovery_step_text))
                 );
             } else {
                 if let (Some(label), Some(dir)) = (error.label(), error.backup()) {
@@ -756,7 +757,11 @@ pub(crate) fn entity_push(solution: &Solution, args: &EntityPush) -> u8 {
                         "{label}: the server's copy was saved to {dir} before it is overwritten"
                     );
                 }
-                errln!("{} {error}", style::prefix());
+                errln!(
+                    "{} {}",
+                    style::prefix(),
+                    error.describe(Some(&recovery_step_text))
+                );
             }
             FAILED
         }
@@ -816,32 +821,75 @@ pub(crate) fn refusal_text(refusal: &push::Refusal, entity: &str) -> String {
     }
 }
 
-/// Word the next steps of a push refusal with CLI commands and flags.
+/// Word the next steps of a push refusal with CLI commands and flags. Each step has its own
+/// wording; a step no sequence uses yet still appears in the text.
 pub(crate) fn refusal_advice(steps: &[push::PushStep], entity: &str) -> String {
+    let mut text = String::new();
+    for (at, step) in steps.iter().enumerate() {
+        let (glue, words) = refusal_step_text(step, &steps[..at], &steps[at + 1..]);
+        if at > 0 {
+            text.push_str(glue);
+        }
+        text.push_str(words);
+    }
+    text.replace("<entity>", entity)
+}
+
+/// Word one step of a push refusal. `before` and `after` are the steps around it, which fix the
+/// connecting words. Returns the glue that joins the step to the one before it, and the words.
+fn refusal_step_text(
+    step: &push::PushStep,
+    before: &[push::PushStep],
+    after: &[push::PushStep],
+) -> (&'static str, &'static str) {
     use push::PushStep::*;
-    let advice = match steps {
-        [RecordBaseline, InspectServerCopy, PullServerCopy, ForceOverwrite] => {
+    match step {
+        InspectServerCopy if before.contains(&RecordBaseline) => (
+            " ",
+            "look at the server's copy with `twaco entity diff <entity>`,",
+        ),
+        InspectServerCopy if after.contains(&RecordBaseline) => (
+            " ",
+            "inspect `twaco entity diff <entity>` (or `twaco entity get <entity>`),",
+        ),
+        InspectServerCopy => (" ", "inspect `twaco entity diff <entity>`,"),
+        PullServerCopy => (" ", "then `twaco entity pull <entity> --apply`"),
+        ForceOverwrite if before.contains(&DeploySetsEncryptedValue) => {
+            (", ", "or pass --force and set it again yourself")
+        }
+        ForceOverwrite => (" ", "or overwrite it with --force --apply"),
+        RecordBaseline if before.is_empty() => (
+            " ",
             "if the repository and the server agree, `twaco entity status <entity> --record` records \
-             a baseline under the current policy; otherwise look at the server's copy with \
-             `twaco entity diff <entity>`, then `twaco entity pull <entity> --apply` or overwrite it with --force --apply"
+             a baseline under the current policy; otherwise",
+        ),
+        RecordBaseline => (
+            "; ",
+            "once both sides agree, `twaco entity status <entity> --record` records the baseline",
+        ),
+        DeploySetsEncryptedValue => (
+            " ",
+            "`twaco deploy` sets it again through its deploy hook",
+        ),
+    }
+}
+
+/// Word one recovery step of a failed push with CLI commands and flags.
+pub(crate) fn recovery_step_text(step: &push::RecoveryStep) -> String {
+    use push::RecoveryStep::*;
+    match step {
+        PushEntity { entity } => format!("`twaco entity push {entity} --apply`"),
+        Deploy => "`twaco deploy --apply`".to_string(),
+        CheckStatus { entity } => format!("`twaco entity status {entity}`"),
+        CheckStatusAndDiff { entity } => {
+            format!("`twaco entity status {entity}` and `twaco entity diff {entity}`")
         }
-        [InspectServerCopy, PullServerCopy, ForceOverwrite, RecordBaseline] => {
-            "inspect `twaco entity diff <entity>` (or `twaco entity get <entity>`), \
-             then `twaco entity pull <entity> --apply` or overwrite it with --force --apply; \
-             once both sides agree, `twaco entity status <entity> --record` records the \
-             baseline"
+        ShowKeptCopy { entity } | InspectDiff { entity } => {
+            format!("`twaco entity diff {entity}`")
         }
-        [InspectServerCopy, PullServerCopy, ForceOverwrite] => {
-            "inspect `twaco entity diff <entity>`, \
-             then `twaco entity pull <entity> --apply` or overwrite it with --force --apply"
-        }
-        [DeploySetsEncryptedValue, ForceOverwrite] => {
-            "`twaco deploy` sets it again through its deploy hook, or pass \
-             --force and set it again yourself"
-        }
-        _ => "",
-    };
-    advice.replace("<entity>", entity)
+        AdoptServerExport => "`twaco adopt <export.xml> --apply`".to_string(),
+        ForcePush { entity } => format!("`twaco entity push {entity} --force --apply`"),
+    }
 }
 
 /// The reason beside an already-selected `--force`. A refusal with no short form keeps its full text.
@@ -906,7 +954,7 @@ fn push_json(
             (value, code)
         }
         Err(error) => (
-            json!({"ok":false,"error":error.to_string(),"backup":error.backup()}),
+            json!({"ok":false,"error":error.describe(Some(&recovery_step_text)),"backup":error.backup()}),
             FAILED,
         ),
     }

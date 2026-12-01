@@ -8,6 +8,8 @@ wherever they share a feature.
 Colour belongs to the command line only. All styling lives in `src/cli/style.rs`. Core and MCP code
 never style text.
 
+`src/cli/output.rs` holds the stdout and stderr macros and the `--json` failure envelope.
+
 ```mermaid
 flowchart TB
     cli["Command line<br/>src/main.rs, src/cli/ (clap derive)"]

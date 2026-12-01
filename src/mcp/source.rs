@@ -407,6 +407,15 @@ pub(crate) fn deploy_tool(
     deploy_result(outcome, &notices, dry_run, detail)
 }
 
+/// Word one step of a failed deploy with MCP tool arguments.
+fn deploy_step_text(step: &crate::core::deploy::DeployStep) -> String {
+    match step {
+        crate::core::deploy::DeployStep::LeaveOut { entity } => format!(
+            "the server refused {entity}: the deploy tool with exclude: [\"{entity}\"] and with_dependents: true leaves it and what references it out of the import"
+        ),
+    }
+}
+
 /// Name the MCP parameter that overrides the stage a deploy result stopped at.
 fn override_hint(needed: commands::deploy::DeployOverride) -> &'static str {
     match needed {
@@ -428,9 +437,10 @@ pub(crate) fn deploy_result(
     let mut projection = commands::deploy::deploy_json(&outcome, dry_run, detail);
     if let (commands::deploy::DeployJsonKind::Error, Err(error)) = (projection.kind, &outcome) {
         let code = error.code();
+        let text = error.describe(Some(&deploy_step_text));
         let message = match error.backup() {
-            Some(dir) => format!("{error}; the server's copy was saved to {dir} before the deploy"),
-            None => error.to_string(),
+            Some(dir) => format!("{text}; the server's copy was saved to {dir} before the deploy"),
+            None => text,
         };
         let findings = &projection.structure_findings;
         return Err(if findings.is_empty() {
@@ -441,6 +451,7 @@ pub(crate) fn deploy_result(
     }
     projection.add_override_hint(override_hint);
     projection.add_refusal_advice(super::entity::refusal_advice);
+    projection.add_step_advice(outcome.as_ref().err(), deploy_step_text);
     let mut value = projection.value;
     add_notices(&mut value, notices);
     Ok(value)

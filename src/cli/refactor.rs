@@ -36,8 +36,8 @@ pub(crate) struct Adopt {
 
 /// Compare a designer's export with the solution: what it would revert, and what it would change.
 ///
-/// Read-only. Summary by default; `--detail` lists every differing node, and
-/// `--json` gives the same report as the MCP `adopt_report` tool; `--detail` adds each differing node.
+/// Read-only. The summary is the default. `--detail` lists every differing node. `--json` prints
+/// the same report as the MCP `adopt_report` tool.
 pub(crate) fn adopt_cmd(solution: &Solution, args: &Adopt) -> u8 {
     if args.operands.len() != 1 {
         errln!(

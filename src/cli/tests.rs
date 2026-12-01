@@ -1659,3 +1659,138 @@ fn a_push_refusal_keeps_its_cli_wording() {
         );
     }
 }
+
+#[test]
+fn a_push_failure_keeps_its_cli_wording() {
+    use twaco::core::push::{PushError, RecoveryStep};
+    use twaco::core::server::{Method, ServerError};
+    let push = |why| twaco::core::commands::push::PushCommandError::Push {
+        label: "Things/A.T".into(),
+        why,
+        backup: None,
+    };
+    let word = |error: twaco::core::commands::push::PushCommandError| {
+        error.describe(Some(&super::entity::recovery_step_text))
+    };
+    assert_eq!(
+        word(push(PushError::MissingProject("P".into()))),
+        "Things/A.T: project P is not on the server; push it first (`twaco entity push Projects/P --apply`)"
+    );
+    for (step, text) in [
+        (
+            RecoveryStep::ShowKeptCopy {
+                entity: "Things/A.T".into(),
+            },
+            "`twaco entity diff Things/A.T`",
+        ),
+        (
+            RecoveryStep::InspectDiff {
+                entity: "Things/A.T".into(),
+            },
+            "`twaco entity diff Things/A.T`",
+        ),
+        (
+            RecoveryStep::AdoptServerExport,
+            "`twaco adopt <export.xml> --apply`",
+        ),
+        (
+            RecoveryStep::ForcePush {
+                entity: "Things/A.T".into(),
+            },
+            "`twaco entity push Things/A.T --force --apply`",
+        ),
+        (
+            RecoveryStep::CheckStatus {
+                entity: "Things/A.T".into(),
+            },
+            "`twaco entity status Things/A.T`",
+        ),
+        (
+            RecoveryStep::CheckStatusAndDiff {
+                entity: "Things/A.T".into(),
+            },
+            "`twaco entity status Things/A.T` and `twaco entity diff Things/A.T`",
+        ),
+    ] {
+        assert_eq!(super::entity::recovery_step_text(&step), text);
+    }
+    assert_eq!(
+        word(push(PushError::Remote(ServerError::Rejected {
+            method: Method::Post,
+            url: "http://localhost/x".into(),
+            body: "DataShape [Acme.External] does not exist".into(),
+        }))),
+        format!(
+            "Things/A.T: {}; run `twaco entity push DataShapes/Acme.External --apply` first, or `twaco deploy --apply`",
+            ServerError::Rejected {
+                method: Method::Post,
+                url: "http://localhost/x".into(),
+                body: "DataShape [Acme.External] does not exist".into(),
+            }
+        )
+    );
+    assert_eq!(
+        word(twaco::core::commands::push::PushCommandError::DependencyAbsent {
+            label: "Things/A.T".into(),
+            dependency: "DataShapes/Acme.Rows".into(),
+        }),
+        "Things/A.T: referenced DataShapes/Acme.Rows is absent from the server; run `twaco entity push DataShapes/Acme.Rows --apply` first, or `twaco deploy --apply`"
+    );
+}
+
+#[test]
+fn refusal_advice_words_every_step_it_is_given() {
+    use twaco::core::push::PushStep::*;
+    // A sequence core does not produce today still gets every step worded.
+    let text = super::entity::refusal_advice(&[ForceOverwrite, InspectServerCopy], "Things/A.T");
+    assert!(text.contains("--force --apply"), "{text}");
+    assert!(text.contains("`twaco entity diff Things/A.T`"), "{text}");
+}
+
+#[test]
+fn a_failed_import_keeps_its_cli_wording() {
+    assert_eq!(
+        super::source::deploy_step_text(&twaco::core::deploy::DeployStep::LeaveOut {
+            entity: "Things/A.Q".into()
+        }),
+        "the server refused Things/A.Q: `--exclude Things/A.Q --with-dependents` leaves it and what references it out of the import"
+    );
+}
+
+#[test]
+fn a_failed_import_puts_the_leave_out_advice_where_it_always_stood() {
+    use twaco::core::deploy::{DeployError, DeployStep};
+    use twaco::core::server::ServerError;
+    let import = || DeployError::Import {
+        project: "Acme".into(),
+        source: Box::new(ServerError::InvalidUrl("x".into())),
+        imported: vec!["Base".into()],
+        notes: Box::new([
+            "the Importer said no".to_string(),
+            "AIAgents/A put back".to_string(),
+        ]),
+        steps: Box::new([(
+            1,
+            DeployStep::LeaveOut {
+                entity: "Things/A.Q".into(),
+            },
+        )]),
+        plans: Vec::new(),
+    };
+    let hint = "the server refused Things/A.Q: `--exclude Things/A.Q --with-dependents` leaves it and what references it out of the import";
+    let inner = format!(
+        "project Acme import failed: invalid server URL: x; already imported and recorded: Base; the Importer said no; {hint}; AIAgents/A put back"
+    );
+    let word = super::source::deploy_step_text;
+    // (a) The advice follows the Importer's reason and precedes the put-back notes.
+    assert_eq!(import().describe(Some(&word)), inner);
+    // (b) The wrappers add their text after the advice.
+    let after = DeployError::AfterImport {
+        imported: vec!["Base".into()],
+        source: Box::new(import()),
+    };
+    assert_eq!(
+        after.describe(Some(&word)),
+        format!("{inner}; already imported and recorded: Base")
+    );
+}

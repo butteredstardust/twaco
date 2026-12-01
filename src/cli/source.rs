@@ -777,6 +777,7 @@ pub(crate) fn deploy_cmd(solution: &Solution, args: &Deploy) -> u8 {
         let mut projection = commands::deploy::deploy_json(&result, !apply, true);
         projection.add_override_hint(override_hint);
         projection.add_refusal_advice(super::entity::refusal_advice);
+        projection.add_step_advice(result.as_ref().err(), deploy_step_text);
         outln!(
             "{}",
             serde_json::to_string_pretty(&projection.value).expect("deploy result is JSON")
@@ -927,7 +928,11 @@ pub(crate) fn deploy_cmd(solution: &Solution, args: &Deploy) -> u8 {
                         FAILED
                     }
                     why => {
-                        errln!("{} {why}", style::prefix());
+                        errln!(
+                            "{} {}",
+                            style::prefix(),
+                            why.describe(Some(&deploy_step_text))
+                        );
                         FAILED
                     }
                 },
@@ -980,6 +985,15 @@ pub(crate) fn deploy_cmd(solution: &Solution, args: &Deploy) -> u8 {
             }
             OK
         }
+    }
+}
+
+/// Word one step of a failed deploy with CLI flags.
+pub(crate) fn deploy_step_text(step: &deploy::DeployStep) -> String {
+    match step {
+        deploy::DeployStep::LeaveOut { entity } => format!(
+            "the server refused {entity}: `--exclude {entity} --with-dependents` leaves it and what references it out of the import"
+        ),
     }
 }
 

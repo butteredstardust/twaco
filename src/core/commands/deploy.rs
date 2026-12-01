@@ -129,6 +129,14 @@ fn localization_failure(why: &localization::LocalizationError, deployed: bool) -
 }
 
 impl DeployCommandError {
+    /// Write the message. With `word`, each failure step stands where it belongs in the text.
+    pub fn describe(&self, word: Option<deploy::WordDeployStep<'_>>) -> String {
+        match self {
+            Self::Deploy { why, .. } => why.describe(word),
+            _ => self.to_string(),
+        }
+    }
+
     pub fn backup(&self) -> Option<&str> {
         match self {
             Self::Deploy { backup, .. } | Self::Localization { backup, .. } => backup.as_deref(),
@@ -624,6 +632,23 @@ impl DeployJson {
                 if let Some(text) = entry[key].as_str() {
                     entry[key] = serde_json::json!(format!("{text}; {advice}"));
                 }
+            }
+        }
+    }
+
+    /// Rewrite the `note` and `error` of a failed deploy with the adapter's wording of each step.
+    /// Core words the failure alone, so a failure never names an adapter's flags.
+    pub fn add_step_advice(
+        &mut self,
+        failure: Option<&DeployCommandError>,
+        word: impl Fn(&deploy::DeployStep) -> String,
+    ) {
+        let Some(failure) = failure else { return };
+        let neutral = failure.to_string();
+        let worded = failure.describe(Some(&word));
+        for key in ["note", "error"] {
+            if self.value[key].as_str() == Some(neutral.as_str()) {
+                self.value[key] = serde_json::json!(worded);
             }
         }
     }
@@ -2127,6 +2152,7 @@ minimum = \"1.0.0\"
                 source: Box::new(crate::core::server::ServerError::InvalidUrl("x".into())),
                 imported: vec!["Base".into()],
                 notes: Box::new([]),
+                steps: Box::new([]),
                 plans: Vec::new(),
             },
             Vec::new(),

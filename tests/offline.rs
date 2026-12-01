@@ -3776,6 +3776,7 @@ fn a_failure_without_json_leaves_stdout_empty() {
 
 #[test]
 fn a_failed_server_call_in_json_mode_never_shows_the_password() {
+    use base64::Engine;
     use std::io::{Read, Write};
     let password = "hunter2-unique-pw";
     let dir = envelope_solution(password);
@@ -3808,8 +3809,22 @@ fn a_failed_server_call_in_json_mode_never_shows_the_password() {
         &["entity", "pull", "Acme.Thing", "--apply", "--json"],
     );
     assert_envelope(&output);
-    assert!(!String::from_utf8_lossy(&output.stdout).contains(password));
-    assert!(!String::from_utf8_lossy(&output.stderr).contains(password));
+    // Positive control: the echoed body reaches the output, so the absence checks prove something.
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(combined.contains("denied"), "{combined}");
+    // The Authorization header carries `user:password` in base64; the echo must not show it either.
+    let basic = base64::engine::general_purpose::STANDARD.encode(format!("u:{password}"));
+    for (name, text) in [
+        ("stdout", String::from_utf8_lossy(&output.stdout)),
+        ("stderr", String::from_utf8_lossy(&output.stderr)),
+    ] {
+        assert!(!text.contains(password), "{name}: {text}");
+        assert!(!text.contains(&basic), "{name}: {text}");
+    }
 }
 
 #[test]
