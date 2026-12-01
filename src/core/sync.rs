@@ -207,7 +207,22 @@ fn sync_with_overrides(
             // The whole CDATA region is rebuilt rather than its payload patched, so a script
             // containing `]]>` is split across sections instead of closing the first one early,
             // and a `<code>` holding text or nothing at all can still receive a script.
-            if let Some((region, existing)) = script_region(&tokens, src, implementation) {
+            if let Some(open) = empty_code_span(&tokens, src, implementation) {
+                // Write nothing for an empty sidecar: the empty element already means that.
+                if !sidecar.script().is_empty() {
+                    let payload = render_payload(
+                        "",
+                        sidecar.script(),
+                        newline_of(&String::from_utf8_lossy(src)),
+                        indent_cdata_payload,
+                    );
+                    let mut replacement = b">".to_vec();
+                    replacement.extend_from_slice(&scan::render_cdata(payload.as_bytes()));
+                    replacement.extend_from_slice(b"</code>");
+                    edits.push(Edit::new(open, replacement));
+                    touched = true;
+                }
+            } else if let Some((region, existing)) = script_region(&tokens, src, implementation) {
                 let in_cdata = region.of(src).starts_with(b"<![CDATA[");
                 if !scan::only_cdata_and_text(&tokens, src, region, in_cdata) {
                     return Err(SidecarError::MarkupInScript { name: name.clone() });
@@ -673,6 +688,15 @@ fn composed_implementation(
     (bytes, payload)
 }
 
+/// The closing `/>` of a self-closing `<code/>`, which a script write replaces with
+/// `>` + CDATA + `</code>`. Only those two bytes change, so the rest of the file is untouched.
+fn empty_code_span(tokens: &[Token], src: &[u8], implementation: usize) -> Option<scan::Span> {
+    let code = sidecar::code_element_of(tokens, src, implementation)?;
+    let span = tokens[code].span;
+    (tokens[code].kind == Kind::Empty && span.of(src).ends_with(b"/>"))
+        .then(|| scan::Span::new(span.end - 2, span.end))
+}
+
 /// The byte range a service's script occupies, and the text currently in it.
 ///
 /// For a `<code>` holding CDATA this is the region spanning every CDATA node, so the whitespace
@@ -686,9 +710,8 @@ fn script_region(
 ) -> Option<(scan::Span, String)> {
     let code = sidecar::code_element_of(tokens, src, implementation)?;
     if tokens[code].kind == Kind::Empty {
-        // `<code/>` has no inner range to write into; it would have to become `<code>...</code>`,
-        // which is a shape change this does not make. Extraction reads it as an empty script, so
-        // an unchanged sidecar round-trips; a changed one is reported by the caller's diff.
+        // `<code/>` has no inner range. `empty_code_span` handles it, so a caller that needs a
+        // CDATA region gets none here.
         return None;
     }
     let end = scan::element_end(tokens, code)?;
@@ -799,6 +822,55 @@ pub(crate) fn newline_of(text: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_script_written_for_an_empty_code_element_is_kept() {
+        let src = entity_with("<code/>");
+        for indent in [false, true] {
+            let sidecars = with_script(&src, "return 1;");
+            let (out, report) = sync(&src, &sidecars, true, indent, false).unwrap();
+            assert_eq!(report.changed, ["S"]);
+            assert_ne!(out, src);
+            assert_eq!(
+                sidecar::extract(&out).unwrap().services[0].script(),
+                "return 1;"
+            );
+            // Only the closing `/>` changes: the bytes before it stay as they are.
+            let at = src.windows(7).position(|w| w == b"<code/>").unwrap() + 5;
+            assert_eq!(out[..at], src[..at]);
+            assert_eq!(out[out.len() - src.len() + at + 2..], src[at + 2..]);
+            let (again, report) = sync(&out, &sidecars, true, indent, false).unwrap();
+            assert_eq!(again, out);
+            assert!(report.changed.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_script_with_a_cdata_end_marker_round_trips_through_an_empty_code_element() {
+        let src = entity_with("<code/>");
+        let script = "let a = \"]]>\";\nreturn a;";
+        for indent in [false, true] {
+            let sidecars = with_script(&src, script);
+            let (out, _) = sync(&src, &sidecars, true, indent, false).unwrap();
+            assert_eq!(sidecar::extract(&out).unwrap().services[0].script(), script);
+            let (again, report) = sync(&out, &sidecars, true, indent, false).unwrap();
+            assert_eq!(again, out);
+            assert!(report.changed.is_empty());
+        }
+    }
+
+    #[test]
+    fn an_unchanged_empty_sidecar_leaves_an_empty_code_element_alone() {
+        for code in ["<code/>", "<code />"] {
+            let src = entity_with(code);
+            let sidecars = sidecars_of(&src);
+            for (indent, relayout) in [(false, false), (true, false), (true, true)] {
+                let (out, report) = sync(&src, &sidecars, true, indent, relayout).unwrap();
+                assert_eq!(out, src);
+                assert!(report.changed.is_empty(), "{:?}", report.changed);
+            }
+        }
+    }
 
     #[test]
     fn one_kind_of_line_ending_throughout_is_not_mixed() {

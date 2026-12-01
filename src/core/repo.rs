@@ -85,9 +85,19 @@ pub enum RepoError {
 /// A repository path as the server takes it: `/`-rooted, slash-separated, with no empty, `.`
 /// or `..` segment. The server refuses a climbing path itself; refusing it here says so plainly.
 pub fn remote_path(text: &str) -> Result<String, RepoError> {
+    normalised_path(text, true)
+}
+
+/// A path the server listed, as the server takes it back. A server name may hold `\`, so only
+/// `/` separates segments. Listing, status and push accept such a name; only a pull refuses it.
+fn listed_path(text: &str) -> Result<String, RepoError> {
+    normalised_path(text, false)
+}
+
+fn normalised_path(text: &str, backslash_separates: bool) -> Result<String, RepoError> {
     refuse_windows_path(text)?;
     let segments: Vec<&str> = text
-        .split(['/', '\\'])
+        .split(|c| c == '/' || (backslash_separates && c == '\\'))
         .filter(|segment| !segment.is_empty())
         .collect();
     if segments
@@ -247,7 +257,7 @@ pub(crate) fn list_with_progress(
         // A path the server lists is where a pull writes, so it is checked like one typed in:
         // no climbing, and under the folder it was listed in.
         let inside = |path: String| -> Result<String, RepoError> {
-            let checked = remote_path(&path).map_err(|_| {
+            let checked = listed_path(&path).map_err(|_| {
                 RepoError::Shape(format!(
                     "the server listed {path:?} in {folder}, which leaves the repository"
                 ))
@@ -388,10 +398,93 @@ pub struct Planned {
     pub local: Option<String>,
 }
 
+/// Path rule, in one place. A path typed by a user goes through [`remote_path`], where `\` and
+/// `/` both separate segments (Windows users type `\`). A path the server lists goes through
+/// `listed_path`, where only `/` separates and `\` belongs to the name. [`checked`] applies the
+/// first rule. Push already holds listed-style paths, so it calls `carry_out` and skips `checked`.
+///
+/// A change with its paths normalised by [`remote_path`]. It refuses a path that leaves the
+/// repository and a removal of the repository root. Both adapters and [`change`] rely on it, so
+/// the guards live in one place.
+pub(crate) fn checked(change: &Change) -> Result<Change, RepoError> {
+    Ok(match change {
+        Change::Put {
+            path,
+            bytes,
+            overwrite,
+        } => Change::Put {
+            path: remote_path(path)?,
+            bytes: bytes.clone(),
+            overwrite: *overwrite,
+        },
+        Change::Mkdir { path } => Change::Mkdir {
+            path: remote_path(path)?,
+        },
+        Change::Remove { path, recursive } => {
+            let path = remote_path(path)?;
+            if path == "/" {
+                return Err(RepoError::Invalid(
+                    "the repository root cannot be deleted".to_string(),
+                ));
+            }
+            Change::Remove {
+                path,
+                recursive: *recursive,
+            }
+        }
+        Change::Move {
+            from,
+            to,
+            overwrite,
+        } => Change::Move {
+            from: remote_path(from)?,
+            to: remote_path(to)?,
+            overwrite: *overwrite,
+        },
+    })
+}
+
+/// The bytes of a local file that a put uploads, from anywhere the user names. The CLI uses it:
+/// its user chooses the file. An agent must not, so MCP calls [`read_solution_file`] instead.
+pub fn read_file(file: &Path) -> Result<Vec<u8>, RepoError> {
+    std::fs::read(file).map_err(|e| RepoError::Local {
+        path: file.to_path_buf(),
+        why: e.to_string(),
+    })
+}
+
+/// The bytes of a local file that a put uploads, from inside the solution only. A path that
+/// climbs out or follows a link out is refused.
+pub fn read_solution_file(solution_root: &Path, local: &str) -> Result<Vec<u8>, RepoError> {
+    let failed = |why: String| RepoError::Local {
+        path: PathBuf::from(local),
+        why,
+    };
+    let real =
+        std::fs::canonicalize(solution_root.join(local)).map_err(|e| failed(e.to_string()))?;
+    let root = std::fs::canonicalize(solution_root).map_err(|e| failed(e.to_string()))?;
+    if !real.starts_with(&root) {
+        return Err(RepoError::Invalid(format!(
+            "{local} is outside the solution"
+        )));
+    }
+    std::fs::read(&real).map_err(|e| failed(e.to_string()))
+}
+
 /// Check a change against the repository, and unless `apply`, stop at the plan. Applied, the
 /// result is read back: an upload must download as the same bytes, a removed path must be
 /// gone, a moved file must be at its target and not at its source.
 pub(crate) fn change(
+    remote: &dyn Remote,
+    repository: &str,
+    change: &Change,
+    apply: bool,
+) -> Result<Planned, RepoError> {
+    carry_out(remote, repository, &checked(change)?, apply)
+}
+
+/// [`change`] for paths already checked (see the path rule at [`checked`]).
+fn carry_out(
     remote: &dyn Remote,
     repository: &str,
     change: &Change,
@@ -573,8 +666,14 @@ pub struct Compared {
     pub remote_size: Option<u64>,
 }
 
+/// Whether a file or folder name is outside the repository tree: a leading `.` marks it hidden.
+/// The local walk and the server listing both use this rule, so a hidden file is never one-sided.
+fn is_hidden(name: &str) -> bool {
+    name.starts_with('.')
+}
+
 /// Every file under a local folder, by its `/`-rooted path relative to it. Hidden files and
-/// folders (a leading `.`) are not repository content.
+/// folders (see [`is_hidden`]) are not repository content.
 pub(crate) fn local_files(root: &Path) -> Result<BTreeMap<String, PathBuf>, RepoError> {
     let mut found = BTreeMap::new();
     let mut pending = vec![root.to_path_buf()];
@@ -585,7 +684,7 @@ pub(crate) fn local_files(root: &Path) -> Result<BTreeMap<String, PathBuf>, Repo
         })?;
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with('.') {
+            if is_hidden(&name) {
                 continue;
             }
             let path = entry.path();
@@ -596,7 +695,12 @@ pub(crate) fn local_files(root: &Path) -> Result<BTreeMap<String, PathBuf>, Repo
                 pending.push(path);
             } else if kind.is_file() {
                 let relative = path.strip_prefix(root).expect("walked from root");
-                let key = format!("/{}", relative.to_string_lossy().replace('\\', "/"));
+                // Join the components rather than replace `\`: on Unix a `\` belongs to the name.
+                let key = relative.components().fold(String::new(), |mut key, part| {
+                    key.push('/');
+                    key.push_str(&part.as_os_str().to_string_lossy());
+                    key
+                });
                 found.insert(key, path);
             }
         }
@@ -634,6 +738,7 @@ pub(crate) fn status_with_progress(
         list_with_progress(remote, repository, "/", true, progress)?
             .files
             .into_iter()
+            .filter(|file| !file.path.split('/').any(is_hidden))
             .map(|file| (file.path, file.size))
             .collect();
     let mut paths: Vec<&String> = local.keys().chain(remote_files.keys()).collect();
@@ -811,6 +916,16 @@ pub(crate) fn sync_with_progress(
             synced.left.push(item.path.clone());
         }
     }
+    // A pull writes through the workspace transaction, which stores `/` only. A `\` in a server
+    // name would land as a folder, so the pull refuses it in the plan and in the apply.
+    if direction == Direction::Pull {
+        if let Some(path) = synced.copied.iter().find(|path| path.contains('\\')) {
+            return Err(RepoError::Invalid(format!(
+                "{path} holds a backslash, which a pull cannot write as one file name; \
+                 rename it on the server; nothing was copied"
+            )));
+        }
+    }
     if !apply {
         return Ok(synced);
     }
@@ -829,12 +944,13 @@ pub(crate) fn sync_with_progress(
         synced.applied = true;
         return Ok(synced);
     }
+    let local = local_files(local_root)?;
     let mut done: Vec<String> = Vec::new();
     for path in &synced.copied {
         let result = push_one(
             remote,
             repository,
-            local_root,
+            &local[path],
             path,
             differs.contains_key(path),
         );
@@ -891,17 +1007,16 @@ fn case_clashes(compared: &[Compared]) -> Vec<String> {
 fn push_one(
     remote: &dyn Remote,
     repository: &str,
-    local_root: &Path,
+    local: &Path,
     path: &str,
     planned_differing: bool,
 ) -> Result<(), RepoError> {
-    let path = remote_path(path)?;
-    let local = local_file(local_root, &path);
-    let bytes = std::fs::read(&local).map_err(|e| RepoError::Local {
-        path: local.clone(),
+    let path = listed_path(path)?;
+    let bytes = std::fs::read(local).map_err(|e| RepoError::Local {
+        path: local.to_path_buf(),
         why: e.to_string(),
     })?;
-    change(
+    carry_out(
         remote,
         repository,
         &Change::Put {
@@ -933,7 +1048,7 @@ fn pull_all(
     let nothing = |why: String| RepoError::Invalid(format!("{why}; nothing was copied"));
     let mut before: BTreeMap<&str, Vec<u8>> = BTreeMap::new();
     for (listed, size) in differs {
-        let local = local_file(local_root, &remote_path(listed)?);
+        let local = local_file(local_root, &listed_path(listed)?);
         let bytes = std::fs::read(&local).map_err(|e| RepoError::Local {
             path: local.clone(),
             why: e.to_string(),
@@ -947,7 +1062,7 @@ fn pull_all(
     }
     let mut transaction = Transaction::new(lock.root(), "repo pull");
     for listed in copied {
-        let path = remote_path(listed)?;
+        let path = listed_path(listed)?;
         let local = local_file(local_root, &path);
         let bytes = remote
             .download(repository, &path)
@@ -1399,6 +1514,136 @@ pub(crate) mod tests {
         .unwrap();
         assert_eq!(std::fs::read(dir.join("B/deep/r.bin")).unwrap(), b"remote");
         assert!(dir.join("local-only.bin").exists(), "never deleted");
+    }
+
+    #[test]
+    fn a_hidden_server_file_is_not_repository_content_so_a_second_pull_succeeds() {
+        let (_dir, dir) = tree(&[]);
+        let live = Live::with(
+            &[
+                ("/.keep", b"k"),
+                ("/A/.x", b"x"),
+                ("/.git/f", b"g"),
+                ("/A/b", b"b"),
+            ],
+            &["/A", "/.git"],
+        );
+        for _ in 0..2 {
+            sync(
+                &live,
+                "R",
+                &dir,
+                Direction::Pull,
+                false,
+                true,
+                Some(&lock(&dir)),
+            )
+            .unwrap();
+        }
+        assert_eq!(std::fs::read(dir.join("A/b")).unwrap(), b"b");
+        assert!(!dir.join(".keep").exists());
+        let states: Vec<String> = status(&live, "R", &dir)
+            .unwrap()
+            .into_iter()
+            .map(|c| format!("{} {}", c.state.label(), c.path))
+            .collect();
+        assert_eq!(states, ["same /A/b"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_backslash_in_a_file_name_is_part_of_the_name_for_a_push() {
+        let (_dir, dir) = tree(&[("/a\\b.bin", b"local"), ("/A/c.bin", b"c")]);
+        let live = Live::with(&[], &["/A"]);
+        sync(&live, "R", &dir, Direction::Push, false, true, None).unwrap();
+        {
+            let files = live.files.lock().unwrap();
+            assert_eq!(files["/a\\b.bin"], b"local");
+            assert_eq!(files["/A/c.bin"], b"c");
+        }
+        let states = status(&live, "R", &dir).unwrap();
+        assert!(states.iter().all(|c| c.state == State::Same), "{states:?}");
+    }
+
+    #[test]
+    fn a_server_name_with_a_backslash_is_listed_and_compared_on_every_platform() {
+        let (_dir, dir) = tree(&[]);
+        let live = Live::with(&[("/s\\t.bin", b"remote"), ("/A/u\\v.bin", b"r")], &["/A"]);
+        let listing = list(&live, "R", "/", true).unwrap();
+        let names: Vec<&str> = listing.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(names, ["/A/u\\v.bin", "/s\\t.bin"]);
+        let states = status(&live, "R", &dir).unwrap();
+        assert!(
+            states.iter().all(|c| c.state == State::RemoteOnly),
+            "{states:?}"
+        );
+        let plan = sync(&live, "R", &dir, Direction::Push, false, false, None).unwrap();
+        assert_eq!(plan.left.len(), 2, "a push leaves them alone");
+    }
+
+    #[test]
+    fn a_pull_refuses_a_server_name_with_a_backslash_instead_of_nesting_it() {
+        let (_dir, dir) = tree(&[]);
+        let live = Live::with(&[("/s\\t.bin", b"remote"), ("/ok.bin", b"ok")], &[]);
+        for apply in [false, true] {
+            let error = sync(
+                &live,
+                "R",
+                &dir,
+                Direction::Pull,
+                false,
+                apply,
+                Some(&lock(&dir)),
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains("backslash"), "{error}");
+        }
+        assert!(!dir.join("s").exists());
+        assert!(!dir.join("ok.bin").exists(), "nothing was copied");
+    }
+
+    #[test]
+    fn a_change_guards_its_paths_for_every_caller() {
+        let live = Live::with(&[("/a.bin", b"a")], &["/F"]);
+        let removal = |path: &str| Change::Remove {
+            path: path.into(),
+            recursive: true,
+        };
+        for root in ["/", "", "\\", "//"] {
+            let error = change(&live, "R", &removal(root), true).unwrap_err();
+            assert!(error.to_string().contains("repository root"), "{root:?}");
+        }
+        assert!(live.files.lock().unwrap().contains_key("/a.bin"));
+        let climbing = change(&live, "R", &removal("/F/../.."), false).unwrap_err();
+        assert!(climbing.to_string().contains("leaves the repository"));
+        let planned = change(&live, "R", &removal("a.bin"), false).unwrap();
+        assert!(planned.plan.contains("/a.bin"), "{}", planned.plan);
+        let moved = Change::Move {
+            from: "\\a.bin".into(),
+            to: "F\\b.bin".into(),
+            overwrite: false,
+        };
+        change(&live, "R", &moved, true).unwrap();
+        assert!(live.files.lock().unwrap().contains_key("/F/b.bin"));
+    }
+
+    #[test]
+    fn an_upload_from_an_agent_must_be_inside_the_solution_but_a_users_may_not_be() {
+        let (_outer, outer) = tree(&[("/secret.txt", b"s")]);
+        let solution = outer.join("solution");
+        std::fs::create_dir_all(&solution).unwrap();
+        std::fs::write(solution.join("in.txt"), b"in").unwrap();
+        assert_eq!(read_solution_file(&solution, "in.txt").unwrap(), b"in");
+        for outside in [
+            "../secret.txt".to_string(),
+            outer.join("secret.txt").to_string_lossy().into_owned(),
+        ] {
+            let error = read_solution_file(&solution, &outside).unwrap_err();
+            assert!(
+                error.to_string().contains("outside the solution"),
+                "{outside}"
+            );
+        }
     }
 
     #[test]

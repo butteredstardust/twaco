@@ -3390,3 +3390,35 @@ fn network_list_warns_about_an_unreadable_network_and_still_lists_the_rest() {
         "{stderr}"
     );
 }
+
+/// A CLI upload may name a file outside the solution. With no profile the command stops later,
+/// so the error must be the missing profile and never a containment refusal.
+#[test]
+fn repo_put_accepts_a_file_outside_the_solution() {
+    let solution = tempfile::tempdir().unwrap();
+    std::fs::write(
+        solution.path().join("twaco.toml"),
+        "[[project]]\nname = \"Offline\"\n",
+    )
+    .unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let file = elsewhere.path().join("a.png");
+    std::fs::write(&file, b"png").unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_twaco"));
+    command
+        .current_dir(solution.path())
+        .args(["repo", "put", "Repo"])
+        .arg(&file)
+        .arg("/a.png")
+        .env_clear();
+    for key in ["PATH", "SystemRoot", "TEMP", "TMP"] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    let output = command.output().unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{error}");
+    assert!(!error.contains("outside the solution"), "{error}");
+    assert!(!error.contains("No such file"), "{error}");
+}
