@@ -57,9 +57,16 @@ dunce = "1"
 regex = "1"
 serde-saphyr = { version = "=2.1.1", default-features = false, features = ["deserialize"] }
 
+# Kills a timed-out hook's whole process group. Already in the tree through other crates.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 # Windows cannot rename over a running executable; this moves the old one aside first.
 [target.'cfg(windows)'.dependencies]
 self-replace = "1.5.0"
+# `MoveFileExW` moves a file without replacing the target. Job objects kill a timed-out child's
+# whole process tree. ToolHelp finds the suspended child's thread so it can resume.
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [features]
 # Lets a test make the process abort at a named point of a transaction. Not part of any build

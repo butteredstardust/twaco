@@ -116,7 +116,8 @@ pub(crate) fn set_version(root: &Path, version: &str) -> Result<(), String> {
     let span = top_level_string(&text, "version")
         .ok_or("package.json has no top-level \"version\" string")?;
     let edited = format!("{}{version}{}", &text[..span.0], &text[span.1..]);
-    super::ext_new::replace_whole(&path, edited.as_bytes())
+    super::workspace::atomic_replace(&path, edited.as_bytes())
+        .map_err(|error| format!("cannot write {}: {error}", path.display()))
 }
 
 /// The byte span of the text of `key`'s string value in `text`'s top-level object.

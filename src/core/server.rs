@@ -24,6 +24,36 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// failed status or deploy; a POST or DELETE is never repeated, since it may have arrived.
 const GET_RETRY_PAUSE: Duration = Duration::from_millis(250);
 
+/// Largest response body read from a 2xx answer, in bytes. An export or a repository download
+/// can be large, so this is a safety net against runaway memory use, not a quota.
+const MAX_BODY_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// Largest response body read from a non-2xx answer, in bytes. Only a short message is used
+/// from an error body, so a small cap bounds memory when a server or proxy sends a page.
+const MAX_ERROR_BODY_BYTES: u64 = 1024 * 1024;
+
+/// How many body bytes `send` reads for a success status and for any other status.
+#[derive(Clone, Copy)]
+struct BodyLimits {
+    success: u64,
+    error: u64,
+}
+
+impl BodyLimits {
+    const DEFAULT: Self = Self {
+        success: MAX_BODY_BYTES,
+        error: MAX_ERROR_BODY_BYTES,
+    };
+
+    fn for_status(self, status: u16) -> u64 {
+        if (200..300).contains(&status) {
+            self.success
+        } else {
+            self.error
+        }
+    }
+}
+
 /// The Importer's observed flags. Without
 /// `overwriteConfigurationTableValues` an edited configuration table imports and silently keeps
 /// its old rows.
@@ -699,6 +729,12 @@ pub enum ServerError {
         url: String,
         why: String,
     },
+    /// The response body is larger than the size limit, so reading stopped.
+    ResponseTooLarge {
+        method: Method,
+        url: String,
+        limit: u64,
+    },
 }
 
 impl ServerError {
@@ -731,6 +767,11 @@ impl ServerError {
             ServerError::InvalidResponse { url, why } => ServerError::InvalidResponse {
                 url: clean(url),
                 why: clean(why),
+            },
+            ServerError::ResponseTooLarge { method, url, limit } => ServerError::ResponseTooLarge {
+                method,
+                url: clean(url),
+                limit,
             },
             // The charset text comes from the server's Content-Type header.
             ServerError::UnsupportedCharset(charset) => {
@@ -792,6 +833,10 @@ impl ServerError {
             ServerError::InvalidResponse { url, why } => {
                 write!(f, "POST {url} returned an invalid response: {why}")
             }
+            ServerError::ResponseTooLarge { method, url, limit } => write!(
+                f,
+                "{method} {url} returned more than {limit} bytes, which twaco does not read; narrow the request (export fewer entities) or download the file another way"
+            ),
         }
     }
 }
@@ -1106,7 +1151,17 @@ fn transport_with_timeout(
 ) -> Result<Response, ServerError> {
     let started = std::time::Instant::now();
     let logged_url = || scrub(secrets, &super::profile::hide_url_credentials(url));
-    let attempt = || send(agent, method, url, headers, body, timeout);
+    let attempt = || {
+        send(
+            agent,
+            method,
+            url,
+            headers,
+            body,
+            timeout,
+            BodyLimits::DEFAULT,
+        )
+    };
     let mut result = attempt();
     if method == Method::Get && matches!(result, Err(Failure { retry: true, .. })) {
         tracing::debug!(url = %logged_url(), "server read failed; trying it once more");
@@ -1167,6 +1222,7 @@ fn send(
     headers: &[(&str, &str)],
     body: Option<&[u8]>,
     timeout: Option<Duration>,
+    limits: BodyLimits,
 ) -> Result<Response, Failure> {
     let unreachable = |error: ureq::Error| Failure {
         retry: worth_retrying(&error),
@@ -1219,16 +1275,24 @@ fn send(
         .get("content-type")
         .and_then(|value| value.to_str().ok())
         .map(str::to_string);
+    let limit = limits.for_status(status);
     let body = response
         .body_mut()
         .with_config()
-        .limit(u64::MAX)
+        .limit(limit)
         .read_to_vec()
         .map_err(|error| Failure {
-            error: ServerError::Transport {
-                method,
-                url: url.to_string(),
-                why: error.to_string(),
+            error: match error {
+                ureq::Error::BodyExceedsLimit(limit) => ServerError::ResponseTooLarge {
+                    method,
+                    url: url.to_string(),
+                    limit,
+                },
+                error => ServerError::Transport {
+                    method,
+                    url: url.to_string(),
+                    why: error.to_string(),
+                },
             },
             retry: false,
         })?;
@@ -1248,7 +1312,8 @@ impl Coded for ServerError {
             | Self::Rejected { .. }
             | Self::UnsupportedCharset(_)
             | Self::InvalidUtf8 { .. }
-            | Self::InvalidResponse { .. } => ErrorCode::ServerError,
+            | Self::InvalidResponse { .. }
+            | Self::ResponseTooLarge { .. } => ErrorCode::ServerError,
         }
     }
 }
@@ -1721,6 +1786,171 @@ mod tests {
             request
         });
         (format!("http://{address}/Thingworx/"), handle)
+    }
+
+    /// A response over the limit stops the read and names the method, the scrubbed URL and the
+    /// limit. A small error body under its own limit still reads. The limit is a parameter of
+    /// `send`, so the test needs no gigabyte body.
+    #[test]
+    fn a_response_over_the_size_limit_is_refused_with_its_own_error() {
+        let agent = Client::new(Profile {
+            url: "http://127.0.0.1/".into(),
+            username: "u".into(),
+            password: "pw-secret-1".into(),
+            app_key: None,
+            sdk: None,
+            extra: Default::default(),
+        })
+        .agent;
+        let limits = BodyLimits {
+            success: 16,
+            error: 8,
+        };
+        let get = |status: &'static str, reply: &'static str| {
+            let (url, server) = serve_once(status, reply);
+            let result = send(&agent, Method::Get, &url, &[], None, None, limits);
+            server.join().unwrap();
+            (url, result)
+        };
+
+        let (url, result) = get("200 OK", "0123456789abcdefXYZ");
+        let error = result.err().expect("a 19 byte body is over 16").error;
+        let ServerError::ResponseTooLarge {
+            method,
+            url: reported,
+            limit,
+        } = &error
+        else {
+            panic!("expected ResponseTooLarge, got {error:?}");
+        };
+        assert_eq!((*method, reported, *limit), (Method::Get, &url, 16));
+        let text = error.to_string();
+        assert!(
+            text.contains("16 bytes") && text.contains("narrow"),
+            "{text}"
+        );
+
+        // An error status uses the smaller limit.
+        let (_, result) = get("500 Internal Server Error", "0123456789");
+        assert!(matches!(
+            result.err().unwrap().error,
+            ServerError::ResponseTooLarge { limit: 8, .. }
+        ));
+
+        // A body under the limit reads in full.
+        let (_, result) = get("200 OK", "0123456789abcde");
+        assert_eq!(result.ok().unwrap().body, b"0123456789abcde");
+    }
+
+    /// The request URL can carry a secret (an entity name or a parameter), so an oversize error
+    /// shows the URL scrubbed.
+    #[test]
+    fn a_response_over_the_size_limit_scrubs_a_credential_in_the_url() {
+        let secret = "pw-secret-12345";
+        let agent = Client::new(Profile {
+            url: "http://127.0.0.1/".into(),
+            username: "u".into(),
+            password: secret.into(),
+            app_key: None,
+            sdk: None,
+            extra: Default::default(),
+        })
+        .agent;
+        let (base, server) = serve_once("200 OK", "0123456789abcdefXYZ");
+        let url = format!("{base}Things/{secret}/Services");
+        let limits = BodyLimits {
+            success: 16,
+            error: 8,
+        };
+        let failure = send(&agent, Method::Get, &url, &[], None, None, limits)
+            .err()
+            .expect("a 19 byte body is over 16");
+        server.join().unwrap();
+        // The raw error still holds the secret, so the scrub is what removes it.
+        assert!(format!("{:?}", failure.error).contains(secret));
+        let error = failure.error.scrubbed(&[Secret::from(secret)]);
+        let ServerError::ResponseTooLarge { url: reported, .. } = &error else {
+            panic!("expected ResponseTooLarge, got {error:?}");
+        };
+        assert!(reported.contains("<redacted>"), "{reported}");
+        assert!(!error.to_string().contains(secret), "{error}");
+    }
+
+    /// The public request path returns the error to callers, so the credential must be gone from
+    /// the error they receive, not only from the scrub helper.
+    #[test]
+    fn a_failed_request_returns_an_error_without_the_credential_in_its_url() {
+        let secret = "pw-secret-67890";
+        // A closed port makes the request fail before any response, with the URL in the error.
+        let closed = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            listener.local_addr().unwrap().port()
+        };
+        let client = Client::new(Profile {
+            url: format!("http://127.0.0.1:{closed}/Thingworx"),
+            username: "u".into(),
+            password: secret.into(),
+            app_key: None,
+            sdk: None,
+            extra: Default::default(),
+        });
+        let error = client
+            .fetch_web_file(&format!("Things/{secret}/Services"))
+            .unwrap_err();
+        assert!(
+            matches!(&error, ServerError::Transport { .. }),
+            "expected a transport failure, got {error:?}"
+        );
+        assert!(!format!("{error:?}").contains(secret), "{error:?}");
+        assert!(!error.to_string().contains(secret), "{error}");
+        assert!(error.to_string().contains("<redacted>"), "{error}");
+    }
+
+    /// The public request path returns an oversize error to callers. The URL can carry a secret,
+    /// so the error they receive must hold the URL scrubbed, not only the helper's result.
+    #[test]
+    fn an_oversize_error_body_returns_an_error_without_the_credential_in_its_url() {
+        use std::io::{Read, Write};
+        let secret = "pw-secret-24680";
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 8192];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                let read = stream.read(&mut buffer).unwrap();
+                assert!(read > 0, "connection closed before the headers ended");
+                request.extend_from_slice(&buffer[..read]);
+            }
+            let body = vec![b'e'; 1024 * 1024 + 4096];
+            let head = format!(
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            // The client stops reading at the limit, so the write may fail. That is expected.
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(&body);
+        });
+        let client = Client::new(Profile {
+            url: format!("http://{address}/Thingworx"),
+            username: "u".into(),
+            password: secret.into(),
+            app_key: None,
+            sdk: None,
+            extra: Default::default(),
+        });
+        let error = client
+            .fetch_web_file(&format!("Things/{secret}/Services"))
+            .unwrap_err();
+        server.join().unwrap();
+        let ServerError::ResponseTooLarge { url, limit, .. } = &error else {
+            panic!("expected ResponseTooLarge, got {error:?}");
+        };
+        assert_eq!(*limit, MAX_ERROR_BODY_BYTES);
+        assert!(url.contains("<redacted>"), "{url}");
+        assert!(!format!("{error:?}").contains(secret), "{error:?}");
+        assert!(!error.to_string().contains(secret), "{error}");
     }
 
     /// A refused install answers 406 with its report, which is read, and scrubbed like any error.

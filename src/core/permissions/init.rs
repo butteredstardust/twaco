@@ -110,7 +110,9 @@ pub(crate) fn draft(
     }
     let found = workspace::discover(solution);
     if !found.unreadable.is_empty() {
-        return Err(InitError::Unreadable(found.unreadable));
+        return Err(InitError::Unreadable(
+            crate::core::workspace::UnreadableFile::texts(&found.unreadable),
+        ));
     }
     let mut out = Vec::new();
     let mut have = Vec::new();

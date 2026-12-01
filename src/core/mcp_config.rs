@@ -225,9 +225,18 @@ pub fn plan(
     })
 }
 
-/// Write the planned file: the old one is copied to `<file>.twaco-backup-<stamp>` first, and the
-/// new one goes in by an atomic rename. Returns the backup's path, if there was a file to back up.
+/// Write the planned file: the old one is saved to `<file>.twaco-backup-<stamp>` first (a counter
+/// follows the stamp when that name is taken), and the new one goes in by an atomic rename. Returns the backup's path, if there was a file to back up.
 pub fn apply(plan: &Plan) -> Result<Option<PathBuf>, String> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or_default();
+    apply_at(plan, stamp)
+}
+
+/// `apply` with the backup's timestamp (seconds) given by the caller.
+fn apply_at(plan: &Plan, stamp: u64) -> Result<Option<PathBuf>, String> {
     let (Some(file), Some(after)) = (&plan.file, &plan.after) else {
         return Ok(None);
     };
@@ -248,26 +257,56 @@ pub fn apply(plan: &Plan) -> Result<Option<PathBuf>, String> {
         .ok_or_else(|| format!("{} has no folder", file.display()))?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let backup = if file.exists() {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or_default();
         let name = file
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let backup = dir.join(format!("{name}.twaco-backup-{stamp}"));
-        std::fs::copy(file, &backup).map_err(|e| format!("{}: {e}", backup.display()))?;
+        // The backup is created, never replaced: a taken name (a backup from the same second, a
+        // link) gets a counter suffix, and the next name is tried.
+        let old = now.as_deref().unwrap_or_default().as_bytes();
+        // The backup has the permissions of the config: it can hold credentials.
+        let permissions = std::fs::metadata(file).map(|m| m.permissions()).ok();
+        let mut attempt = 0u32;
+        let backup = loop {
+            let candidate = if attempt == 0 {
+                dir.join(format!("{name}.twaco-backup-{stamp}"))
+            } else {
+                dir.join(format!("{name}.twaco-backup-{stamp}-{attempt}"))
+            };
+            match super::workspace::atomic_create_with_permissions(
+                &candidate,
+                old,
+                permissions.clone(),
+            ) {
+                Ok(()) => break candidate,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 1000 => {
+                    attempt += 1;
+                }
+                Err(e) => return Err(format!("{}: {e}", candidate.display())),
+            }
+        };
         Some(backup)
     } else {
         None
     };
-    let staged = dir.join(format!(".twaco-configure-{}", std::process::id()));
-    std::fs::write(&staged, after).map_err(|e| format!("{}: {e}", staged.display()))?;
-    if let Err(error) = std::fs::rename(&staged, file) {
-        let _ = std::fs::remove_file(&staged);
-        return Err(format!("{}: {error}", file.display()));
+    if plan.before.is_none() {
+        // An absent config is created, never replaced: a file or dangling symlink that appears
+        // after the plan read is the user's.
+        super::workspace::atomic_create(file, after.as_bytes()).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                format!(
+                    "{} appeared after the plan read; it is kept, plan again",
+                    file.display()
+                )
+            } else {
+                format!("{}: {e}", file.display())
+            }
+        })?;
+        return Ok(backup);
     }
+    // The synced temporary has an unpredictable name and keeps the file's mode.
+    super::workspace::atomic_replace(file, after.as_bytes())
+        .map_err(|e| format!("{}: {e}", file.display()))?;
     Ok(backup)
 }
 
@@ -426,6 +465,153 @@ mod tests {
             args: vec!["mcp".into()],
             root: root.map(str::to_string),
         }
+    }
+
+    #[test]
+    fn apply_replaces_the_file_and_leaves_no_temporary() {
+        let dir = tempfile::tempdir().unwrap();
+        let (project, home) = (dir.path().join("p"), dir.path().join("h"));
+        let file = home.join(".codex/config.toml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "model = \"x\"\n").unwrap();
+        // A hard link keeps the old inode: an atomic rename leaves it unchanged.
+        #[cfg(unix)]
+        let old_inode = dir.path().join("old-inode");
+        #[cfg(unix)]
+        std::fs::hard_link(&file, &old_inode).unwrap();
+        let plan = super::plan(
+            Client::Codex,
+            Scope::User,
+            &entry(None),
+            &project,
+            &home,
+            false,
+        )
+        .unwrap();
+        apply(&plan).unwrap();
+        #[cfg(unix)]
+        assert_eq!(
+            std::fs::read_to_string(&old_inode).unwrap(),
+            "model = \"x\"\n"
+        );
+        assert!(std::fs::read_to_string(&file)
+            .unwrap()
+            .contains("[mcp_servers.twaco]"));
+        for entry in std::fs::read_dir(file.parent().unwrap()).unwrap() {
+            let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+            assert!(
+                !name.contains("twaco-configure") && !name.ends_with(".twaco-tmp"),
+                "{name}"
+            );
+        }
+    }
+
+    fn plan_codex(home: &Path, project: &Path) -> Plan {
+        super::plan(
+            Client::Codex,
+            Scope::User,
+            &entry(None),
+            project,
+            home,
+            false,
+        )
+        .unwrap()
+    }
+
+    /// The path reads as absent, so only the create-new publish refuses it.
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_symlink_at_the_config_path_is_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let (project, home) = (dir.path().join("p"), dir.path().join("h"));
+        let file = home.join(".codex/config.toml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let missing = dir.path().join("missing.toml");
+        std::os::unix::fs::symlink(&missing, &file).unwrap();
+        let plan = plan_codex(&home, &project);
+        assert!(plan.before.is_none());
+        let error = apply(&plan).unwrap_err();
+        assert!(error.contains("config.toml"), "{error}");
+        assert!(std::fs::symlink_metadata(&file)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(!missing.exists());
+    }
+
+    /// A fixed timestamp, so both backups collide on the same name.
+    const STAMP: u64 = 1_700_000_000;
+
+    /// Two changes in one second each keep the file they replaced.
+    #[test]
+    fn two_backups_in_the_same_second_both_survive() {
+        let dir = tempfile::tempdir().unwrap();
+        let (project, home) = (dir.path().join("p"), dir.path().join("h"));
+        let file = home.join(".codex/config.toml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let first = "model = \"one\"\n";
+        std::fs::write(&file, first).unwrap();
+        let first_backup = apply_at(&plan_codex(&home, &project), STAMP)
+            .unwrap()
+            .unwrap();
+        let second = std::fs::read_to_string(&file).unwrap();
+        // Another client edit, so the next plan changes the file again.
+        let edited = second.replace("[mcp_servers.twaco]", "[mcp_servers.other]");
+        std::fs::write(&file, &edited).unwrap();
+        let second_backup = apply_at(&plan_codex(&home, &project), STAMP)
+            .unwrap()
+            .unwrap();
+        assert_ne!(first_backup, second_backup);
+        assert_eq!(std::fs::read_to_string(&first_backup).unwrap(), first);
+        assert_eq!(std::fs::read_to_string(&second_backup).unwrap(), edited);
+    }
+
+    /// The backup of a config has the config's mode, not the umask default. The 0640 case fails
+    /// under any usual umask when the mode is not copied.
+    #[cfg(unix)]
+    #[test]
+    fn a_backup_has_the_permissions_of_its_config() {
+        use std::os::unix::fs::PermissionsExt;
+        for mode in [0o600, 0o640] {
+            let dir = tempfile::tempdir().unwrap();
+            let (project, home) = (dir.path().join("p"), dir.path().join("h"));
+            let file = home.join(".codex/config.toml");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(&file, "model = \"x\"\n").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+            let backup = apply(&plan_codex(&home, &project)).unwrap().unwrap();
+            let got = std::fs::metadata(&backup).unwrap().permissions().mode() & 0o777;
+            assert_eq!(got, mode, "backup mode of a {mode:o} config");
+        }
+    }
+
+    /// A link at the backup name is not followed.
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_at_the_backup_name_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (project, home) = (dir.path().join("p"), dir.path().join("h"));
+        let file = home.join(".codex/config.toml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let original = "model = \"x\"\n";
+        std::fs::write(&file, original).unwrap();
+        let target = dir.path().join("victim");
+        std::fs::write(&target, "keep").unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        for stamp in now - 2..=now + 5 {
+            let name = format!("config.toml.twaco-backup-{stamp}");
+            std::os::unix::fs::symlink(&target, file.with_file_name(name)).unwrap();
+        }
+        let backup = apply(&plan_codex(&home, &project)).unwrap().unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+        assert!(!std::fs::symlink_metadata(&backup)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), original);
     }
 
     #[test]

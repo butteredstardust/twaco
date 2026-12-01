@@ -1,4 +1,6 @@
-use super::super::child::{credential_values, redact, run_to_completion, strip_credentials};
+use super::super::child::{
+    credential_values, isolate, redact, run_to_completion, strip_credentials,
+};
 use super::super::config::Solution;
 use super::super::profile::Secret;
 use super::model::{load_model, script_declares, script_service_definitions, Model, Service};
@@ -55,6 +57,7 @@ impl CompilerRunner for ProcessCompiler {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         strip_credentials(&mut command);
+        isolate(&mut command);
         let child = command.spawn().inspect_err(|why| {
             tracing::debug!(program = ?program, why = %why, "compiler could not start");
         })?;
@@ -75,6 +78,12 @@ impl CompilerRunner for ProcessCompiler {
                     "TypeScript compiler did not finish within {} seconds and was killed",
                     COMPILER_TIMEOUT.as_secs()
                 ),
+            ));
+        }
+        if finished.detached {
+            return Err(Error::new(
+                ErrorKind::TimedOut,
+                "TypeScript compiler left a background process holding its output; it was stopped",
             ));
         }
         if finished.truncated {

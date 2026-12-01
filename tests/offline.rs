@@ -3365,3 +3365,28 @@ fn brief99_cli_authors_and_reads_new_settings_offline() {
         .any(|line| line.contains("RowLazyLoading") && line.contains("auto (\"On-Demand\")")));
     run(&["sync", "--all", "--check"]);
 }
+
+#[test]
+fn network_list_warns_about_an_unreadable_network_and_still_lists_the_rest() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("Networks")).unwrap();
+    std::fs::write(root.join("twaco.toml"), "[[project]]\nname = \"P\"\n").unwrap();
+    std::fs::write(root.join("Networks/P.Good.xml"), "<Entities><Networks><Network name=\"P.Good\" projectName=\"P\"><Connections><Connection connectionType=\"Contains\" from=\"\" to=\"P.A\"></Connection></Connections></Network></Networks></Entities>").unwrap();
+    std::fs::write(root.join("Networks/P.Bad.xml"), "<Entities><Networks><Network name=\"P.Bad\" projectName=\"P\"><Connections><Connection connectionType=\"Contains\" from=\"\"></Connection></Connections></Network></Networks></Entities>").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_twaco"))
+        .args(["network", "list"])
+        .current_dir(root)
+        .env_clear()
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stdout).contains("P.Good  1 connections"));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("could not read"), "{stderr}");
+    assert!(stderr.contains("P.Bad.xml"), "{stderr}");
+    assert!(
+        stderr.contains("Connection has no to attribute"),
+        "{stderr}"
+    );
+}

@@ -3260,6 +3260,9 @@ pub(crate) struct MashupSpec {
     pub(crate) json: Json,
     #[arg(long = "out", value_name = "path")]
     pub(crate) out: Option<String>,
+    /// Replace an existing --out file and the page.css beside it.
+    #[arg(long = "force")]
+    pub(crate) force: bool,
     #[arg(id = "operands", value_name = "operand")]
     pub(crate) operands: Vec<String>,
 }
@@ -3273,6 +3276,7 @@ pub(crate) fn mashup_spec_cmd(solution: &Solution, args: &MashupSpec) -> u8 {
         solution,
         name,
         args.out.as_deref().map(std::path::Path::new),
+        args.force,
     ) {
         Ok(result) => {
             if args.json.json {

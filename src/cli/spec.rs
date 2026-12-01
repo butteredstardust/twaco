@@ -744,10 +744,11 @@ pub(crate) const USAGE: &[Usage] = &[
     Usage {
         path: "mashup spec",
         group: 1,
-        text: r#"  mashup spec <mashup> [--out <path>] [--json]
+        text: r#"  mashup spec <mashup> [--out <path>] [--force] [--json]
                               derive a page spec before restructuring; a spec built mashup returns page.yaml; any
                               other mashup gets a YAML spec of elements, with raw widget nodes counted by type
-      --out <path>            write the spec to this file, with page.css beside it when present"#,
+      --out <path>            write the spec to this file, with page.css beside it when present
+      --force                 with --out, replace an existing spec or page.css"#,
     },
     Usage {
         path: "mashup build",
@@ -1690,7 +1691,8 @@ pub(crate) const USAGE: &[Usage] = &[
         text: r#"  entity get <entity>         fetch importable Exporter XML to stdout or --out <path>
                               Collection/Name: any server entity; a bare name: the repository's
       [--profile <name>]      server profile (default: default)
-      [--rest]                REST read with runtime data; not importable"#,
+      [--rest]                REST read with runtime data; not importable
+      [--force]               replace the --out file if it exists"#,
     },
     Usage {
         path: "entity diff",
@@ -1833,12 +1835,13 @@ pub(crate) const USAGE: &[Usage] = &[
     Usage {
         path: "bundle",
         group: 2,
-        text: r#"  bundle [--backend-only] [--changed-since <git-rev>] [--exclude <entity-or-glob>] [--out <file>] [--profile <name>] [--handoff <name>] [--apply]  write one importable document
+        text: r#"  bundle [--backend-only] [--changed-since <git-rev>] [--exclude <entity-or-glob>] [--out <file>] [--force] [--profile <name>] [--handoff <name>] [--apply]  write one importable document
                               (always written: --apply is accepted and changes nothing)
       --check                 report whether the bundle is current, write nothing
       --changed-since <git-rev>  select changed entity files and sidecars since this revision
       --exclude <entity-or-glob> leave out this Collection/Name selector (repeatable)
       --out <file>            write or check this file instead of the configured dist bundle
+      --force                 with --out, replace an existing file (the configured bundle is always replaced)
       --profile <name>        apply this profile's mashup patches
       --json                  print the result as JSON"#,
     },

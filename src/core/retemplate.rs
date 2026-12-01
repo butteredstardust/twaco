@@ -264,7 +264,7 @@ pub(crate) fn plan(solution: &Solution, request: &Request) -> Result<Plan, Retem
     let mut discovery = workspace::discover(solution);
     if !discovery.unreadable.is_empty() {
         return Err(RetemplateError::Unreadable {
-            files: discovery.unreadable,
+            files: crate::core::workspace::UnreadableFile::texts(&discovery.unreadable),
         });
     }
     discovery.entities.sort_by(|a, b| a.path.cmp(&b.path));

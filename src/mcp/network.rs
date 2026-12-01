@@ -21,7 +21,10 @@ pub(crate) fn network_tool(
     request: NetworkRequest,
 ) -> Result<Value, ToolError> {
     match request.action {
-        NetworkAction::List => Ok(json!({"networks": network::list_json(solution)})),
+        NetworkAction::List => {
+            let listing = network::list(solution);
+            Ok(json!({"networks": listing.rows, "failures": listing.failures}))
+        }
         NetworkAction::Show => {
             let name = super::required_text(&request.network, "network")?;
             let model = if request.server {

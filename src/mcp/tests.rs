@@ -882,6 +882,7 @@ fn additional_request_arguments(tool: &str) -> &'static [&'static str] {
         ],
         "mashup_add" => &["tabs", "tab_style", "tab_width"],
         "mashup_bind" | "mashup_set" => &["force"],
+        "bundle" => &["overwrite"],
         _ => &[],
     }
 }
@@ -1087,6 +1088,71 @@ fn bundle_handoff_is_recorded_only_when_mcp_applies() {
         crate::core::adopt::handoffs(&solution).unwrap()[0].name,
         "delivered"
     );
+}
+
+#[test]
+fn bundle_out_keeps_an_existing_file_unless_overwrite() {
+    let (_directory, root) = solution_dir();
+    std::fs::write(root.join("mine.xml"), b"mine").unwrap();
+    let (failed, refused) = call_tool(&root, "bundle", json!({"out":"mine.xml", "dry_run":false}));
+    assert!(failed, "{refused}");
+    assert!(refused.to_string().contains("overwrite: true"), "{refused}");
+    assert_eq!(refused["code"], "already_exists", "{refused}");
+    assert_eq!(std::fs::read(root.join("mine.xml")).unwrap(), b"mine");
+    let (failed, written) = call_tool(
+        &root,
+        "bundle",
+        json!({"out":"mine.xml", "dry_run":false, "overwrite":true}),
+    );
+    assert!(!failed, "{written}");
+    assert_ne!(std::fs::read(root.join("mine.xml")).unwrap(), b"mine");
+}
+
+#[test]
+fn bundle_check_of_an_existing_out_succeeds() {
+    let (_directory, root) = solution_dir();
+    std::fs::write(root.join("mine.xml"), b"mine").unwrap();
+    let (failed, checked) = call_tool(&root, "bundle", json!({"out":"mine.xml", "dry_run":true}));
+    assert!(!failed, "{checked}");
+    assert_eq!(checked["state"], "out_of_date", "{checked}");
+    assert_eq!(std::fs::read(root.join("mine.xml")).unwrap(), b"mine");
+}
+
+#[cfg(unix)]
+#[test]
+fn bundle_check_refuses_an_out_link_that_leaves_the_solution_or_is_not_a_file() {
+    let (_directory, root) = solution_dir();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("far.xml"), b"far").unwrap();
+    std::os::unix::fs::symlink(outside.path().join("far.xml"), root.join("far.xml")).unwrap();
+    let (failed, refused) = call_tool(&root, "bundle", json!({"out":"far.xml", "dry_run":true}));
+    assert!(failed, "{refused}");
+    assert!(refused.to_string().contains("outside"), "{refused}");
+    // A link to a folder inside the solution resolves in, yet is not a regular file.
+    std::fs::create_dir(root.join("inside")).unwrap();
+    std::os::unix::fs::symlink(root.join("inside"), root.join("dir.xml")).unwrap();
+    let (failed, refused) = call_tool(&root, "bundle", json!({"out":"dir.xml", "dry_run":true}));
+    assert!(failed, "{refused}");
+    assert!(refused.to_string().contains("regular file"), "{refused}");
+    // A link to a device resolves outside the solution, so it is refused too.
+    std::os::unix::fs::symlink("/dev/zero", root.join("zero.xml")).unwrap();
+    let (failed, refused) = call_tool(&root, "bundle", json!({"out":"zero.xml", "dry_run":true}));
+    assert!(failed, "{refused}");
+}
+
+#[cfg(unix)]
+#[test]
+fn bundle_out_reached_through_core_names_overwrite_not_force() {
+    let (_directory, root) = solution_dir();
+    let elsewhere = root.join("elsewhere.xml");
+    std::os::unix::fs::symlink(&elsewhere, root.join("link.xml")).unwrap();
+    let (failed, refused) = call_tool(&root, "bundle", json!({"out":"link.xml", "dry_run":false}));
+    assert!(failed, "{refused}");
+    assert_eq!(refused["code"], "already_exists", "{refused}");
+    let text = refused.to_string();
+    assert!(text.contains("overwrite: true"), "{refused}");
+    assert!(!text.contains("--force"), "{refused}");
+    assert!(!elsewhere.exists());
 }
 
 #[test]
@@ -3066,6 +3132,37 @@ fn package_reports_what_it_wrote_from_a_single_build() {
         solution["structuredContent"]["detail"]["projects"][0]["project"], "P",
         "{solution}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn package_passes_the_callers_overwrite_to_core_so_a_dangling_link_is_kept() {
+    let (_dir, root) = solution_dir();
+    std::fs::create_dir_all(root.join("out")).unwrap();
+    let missing = root.join("out/missing.xml");
+    std::os::unix::fs::symlink(&missing, root.join("out/release.xml")).unwrap();
+    // `exists()` is false for a dangling link, so only the create-only write refuses it.
+    let kept = call(
+        &root,
+        "package",
+        json!({"action":"bundle","out":"out/release.xml"}),
+    );
+    assert_eq!(kept["isError"], true, "{kept}");
+    assert!(std::fs::symlink_metadata(root.join("out/release.xml"))
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert!(!missing.exists());
+    let forced = call(
+        &root,
+        "package",
+        json!({"action":"bundle","out":"out/release.xml","overwrite":true}),
+    );
+    assert_ne!(forced["isError"], true, "{forced}");
+    assert!(std::fs::symlink_metadata(root.join("out/release.xml"))
+        .unwrap()
+        .file_type()
+        .is_file());
 }
 
 fn call_tool(root: &Path, tool: &str, arguments: Value) -> (bool, Value) {
@@ -5739,4 +5836,37 @@ fn brief99_mcp_authors_subscription_property_and_tab_options() {
         arguments["force"] = json!(true);
         assert_eq!(invoke(tool, arguments)["applied"], false);
     }
+}
+
+#[test]
+fn network_list_reports_the_files_it_could_not_read() {
+    let (_dir, root) = solution_dir();
+    std::fs::create_dir_all(root.join("Networks")).unwrap();
+    std::fs::write(root.join("Networks/P.Good.xml"), "<Entities><Networks><Network name=\"P.Good\" projectName=\"P\"><Connections><Connection connectionType=\"Contains\" from=\"\" to=\"P.A\"></Connection></Connections></Network></Networks></Entities>").unwrap();
+    std::fs::write(root.join("Networks/P.Bad.xml"), "<Entities><Networks><Network name=\"P.Bad\" projectName=\"P\"><Connections><Connection connectionType=\"Contains\" from=\"\"></Connection></Connections></Network></Networks></Entities>").unwrap();
+    let listed = call(&root, "network", json!({"action": "list"}));
+    assert_eq!(listed["isError"], false, "{listed}");
+    let content = &listed["structuredContent"];
+    assert_eq!(content["networks"].as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(content["networks"][0]["name"], "P.Good");
+    let failures = content["failures"].as_array().unwrap();
+    assert_eq!(failures.len(), 1, "{listed}");
+    assert!(failures[0]["path"].as_str().unwrap().ends_with("P.Bad.xml"));
+    assert!(failures[0]["reason"].as_str().is_some());
+}
+
+#[test]
+fn network_list_reports_a_truncated_network_file() {
+    let (_dir, root) = solution_dir();
+    std::fs::create_dir_all(root.join("Networks")).unwrap();
+    std::fs::write(
+        root.join("Networks/P.Cut.xml"),
+        "<Entities><Networks><Network name=\"P.Cut\" projectName=\"P\"><Connections><Connec",
+    )
+    .unwrap();
+    let listed = call(&root, "network", json!({"action": "list"}));
+    assert_eq!(listed["isError"], false, "{listed}");
+    let failures = listed["structuredContent"]["failures"].as_array().unwrap();
+    assert_eq!(failures.len(), 1, "{listed}");
+    assert!(failures[0]["path"].as_str().unwrap().ends_with("P.Cut.xml"));
 }

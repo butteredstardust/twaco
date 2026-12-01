@@ -26,7 +26,7 @@ impl Index {
         // One scan feeds the model, the nodes and the callers that need the files themselves.
         let discovered = workspace::discover(solution);
         let files = discovered.entities.clone();
-        let (model, skipped) = types::load_model(solution);
+        let (model, skipped) = types::load_model_typed(solution);
         let mut builder = Builder {
             solution,
             model,
@@ -69,7 +69,7 @@ pub(super) struct Builder<'a> {
     pub(super) solution: &'a Solution,
     /// Read once: the entity model and what it could not read.
     pub(super) model: types::Model,
-    pub(super) skipped: Vec<String>,
+    pub(super) skipped: Vec<workspace::UnreadableFile>,
     pub(super) graph: DiGraph<Node, Edge>,
     pub(super) entities: BTreeMap<EntityKey, NodeIndex>,
     pub(super) projects: BTreeMap<String, NodeIndex>,
@@ -87,16 +87,26 @@ struct Declared {
 }
 
 impl Builder<'_> {
-    pub(super) fn note_unreadable(&mut self, message: &str) {
-        // Discovery and the model report `path: reason`; keep them apart when they say so.
-        let (what, why) = message.split_once(": ").unwrap_or((message, ""));
-        let entry = Unreadable {
-            what: what.to_string(),
-            why: why.to_string(),
-        };
+    pub(super) fn note_unreadable_file(&mut self, file: &workspace::UnreadableFile) {
+        self.push_unreadable(Unreadable {
+            what: file.path.display().to_string(),
+            why: file.reason.clone(),
+        });
+    }
+
+    fn push_unreadable(&mut self, entry: Unreadable) {
         if !self.unreadable.contains(&entry) {
             self.unreadable.push(entry);
         }
+    }
+
+    /// Record a file the index could not read. Path and reason stay apart, so a `: ` in the path
+    /// does not split the entry in the wrong place.
+    pub(super) fn note_unreadable(&mut self, path: &Path, why: impl std::fmt::Display) {
+        self.push_unreadable(Unreadable {
+            what: path.display().to_string(),
+            why: why.to_string(),
+        });
     }
 
     fn add_projects(&mut self) {
@@ -189,11 +199,11 @@ impl Builder<'_> {
     }
 
     fn add_entities(&mut self, discovered: workspace::Discovery) {
-        for message in &discovered.unreadable {
-            self.note_unreadable(message);
+        for file in &discovered.unreadable {
+            self.note_unreadable_file(file);
         }
-        for message in std::mem::take(&mut self.skipped) {
-            self.note_unreadable(&message);
+        for file in std::mem::take(&mut self.skipped) {
+            self.note_unreadable_file(&file);
         }
         let mut declared: BTreeMap<(String, String), Declared> = BTreeMap::new();
         for entity in &self.model.entities {

@@ -7,13 +7,14 @@
 //! and `lib/*.jar` under `lib/common/`. The zip is then read back: every file metadata.xml names
 //! must be in it.
 
+use super::child;
 use super::ext_check;
 use super::ext_widget;
 use super::extensions;
 use serde::Serialize;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 /// Where a project keeps its package name and version.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,7 +100,7 @@ pub struct Built {
 /// Build the project at `root` and read back its zip. `shown_root` is how messages name it.
 pub fn build(root: &Path, shown_root: &str) -> Result<Built, String> {
     let identity = identity(root)?;
-    let build = make(root, &identity)?;
+    let build = make(root, &identity, build_timeout_near(root)?)?;
     let zip_path = package_zip(root, shown_root, &identity.package, &identity.version)?;
     let zip = std::fs::read(&zip_path)
         .map_err(|error| format!("cannot read {}: {error}", zip_path.display()))?;
@@ -120,9 +121,42 @@ pub fn build(root: &Path, shown_root: &str) -> Result<Built, String> {
     })
 }
 
+/// The build deadline from the `twaco.toml` at or above `root`, or the default without one.
+///
+/// A project built outside any solution has no `twaco.toml`, so a missing file is not an error.
+/// An unreadable or invalid file is an error: a guess could drop the deadline the file sets.
+fn build_timeout_near(root: &Path) -> Result<Duration, String> {
+    let cwd = std::env::current_dir()
+        .map_err(|error| format!("cannot read the current directory: {error}"))?;
+    build_timeout_from(&cwd, root)
+}
+
+/// [`build_timeout_near`] with a relative `root` read against `cwd`.
+///
+/// A relative root is made absolute first. Searching upwards from `.` stops at the first parent
+/// and misses a `twaco.toml` above the current folder.
+fn build_timeout_from(cwd: &Path, root: &Path) -> Result<Duration, String> {
+    let root = cwd.join(root);
+    let root = std::fs::canonicalize(&root)
+        .map_err(|error| format!("cannot resolve {}: {error}", root.display()))?;
+    match super::config::Solution::discover(&root) {
+        Ok(solution) => Ok(solution.package.build_timeout()),
+        Err(super::config::ConfigError::NotFound { .. }) => Ok(Duration::from_secs(
+            super::config::DEFAULT_BUILD_TIMEOUT_SECONDS,
+        )),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 /// Run the project's build, or pack a project that has none: the commands as run.
-pub(crate) fn make(root: &Path, identity: &Identity) -> Result<Vec<String>, String> {
-    match run_build(root)? {
+///
+/// Each build command is killed with its descendants after `timeout`.
+pub(crate) fn make(
+    root: &Path,
+    identity: &Identity,
+    timeout: Duration,
+) -> Result<Vec<String>, String> {
+    match run_build(root, timeout)? {
         Some(commands) => Ok(commands),
         None => {
             pack(root, identity)?;
@@ -200,14 +234,14 @@ pub(crate) fn contents(zip: &[u8]) -> Result<Contents, String> {
 
 /// Run the project's build: its package.json `build` script, Gradle wrapper, Gradle or Ant. The
 /// commands as run; `None` for a project with no build and no Java sources, which twaco packs.
-pub(crate) fn run_build(root: &Path) -> Result<Option<Vec<String>>, String> {
+pub(crate) fn run_build(root: &Path, timeout: Duration) -> Result<Option<Vec<String>>, String> {
     if let Some(project) = ext_widget::read(root) {
         let runner = project?.runner;
         let mut done = Vec::new();
         if !root.join("node_modules").is_dir() {
-            done.push(run(root, runner, &["install"])?);
+            done.push(run(root, runner, &["install"], timeout)?);
         }
-        done.push(match run(root, runner, &["run", "build"]) {
+        done.push(match run(root, runner, &["run", "build"], timeout) {
             // webpack 4 hashes with MD4, which Node 17 and later refuse unless OpenSSL's legacy
             // provider is on: the template's older projects build again with it.
             Err(error) if error.contains(OPENSSL_REFUSED) => {
@@ -222,6 +256,7 @@ pub(crate) fn run_build(root: &Path) -> Result<Option<Vec<String>>, String> {
                     runner,
                     &["run", "build"],
                     Some(("NODE_OPTIONS", &options)),
+                    timeout,
                 )
                 .map_err(|again| {
                     format!(
@@ -260,7 +295,7 @@ pub(crate) fn run_build(root: &Path) -> Result<Option<Vec<String>>, String> {
     } else {
         return Ok(None);
     };
-    Ok(Some(vec![run(root, &tool, args)?]))
+    Ok(Some(vec![run(root, &tool, args, timeout)?]))
 }
 
 pub(crate) fn has_java(dir: &Path) -> bool {
@@ -280,7 +315,12 @@ pub(crate) fn has_java(dir: &Path) -> bool {
 
 /// Add the Gradle wrapper to a new project with the Gradle installed here: the command run.
 pub fn gradle_wrapper(root: &Path) -> Result<String, String> {
-    run(root, "gradle", &["wrapper", "--no-daemon"])
+    run(
+        root,
+        "gradle",
+        &["wrapper", "--no-daemon"],
+        Duration::from_secs(super::config::DEFAULT_BUILD_TIMEOUT_SECONDS),
+    )
 }
 
 /// Run `tool args` in `root`; the command as shown, or its output's end when it fails.
@@ -289,16 +329,21 @@ const LEGACY_OPENSSL: &str = "--openssl-legacy-provider";
 /// What Node says when it refuses MD4.
 const OPENSSL_REFUSED: &str = "ERR_OSSL_EVP_UNSUPPORTED";
 
-fn run(root: &Path, tool: &str, args: &[&str]) -> Result<String, String> {
-    run_with(root, tool, args, None)
+fn run(root: &Path, tool: &str, args: &[&str], timeout: Duration) -> Result<String, String> {
+    run_with(root, tool, args, None, timeout)
 }
 
 /// [`run`], with one environment variable set for the child.
+///
+/// The child gets no twaco credentials, and its output is redacted by known secret value before
+/// it reaches an error. The build runs in its own process group. After `timeout` the group is
+/// killed and the error names the command and the setting to raise.
 fn run_with(
     root: &Path,
     tool: &str,
     args: &[&str],
     env: Option<(&str, &str)>,
+    timeout: Duration,
 ) -> Result<String, String> {
     let wrapper = if cfg!(windows) {
         "gradlew.bat"
@@ -322,6 +367,8 @@ fn run_with(
     if let Some((key, value)) = env {
         command.env(key, value);
     }
+    child::strip_credentials(&mut command);
+    child::isolate(&mut command);
     let mut child = command
         .args(args)
         .current_dir(root)
@@ -330,31 +377,48 @@ fn run_with(
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|error| format!("cannot run {shown}: {error}"))?;
+    let job =
+        child::Job::new(&mut child).map_err(|error| format!("cannot run {shown}: {error}"))?;
     let stdout = child.stdout.take().map(tail_of);
     let stderr = child.stderr.take().map(tail_of);
-    let status = child
-        .wait()
+    let timed_out = child::wait_until(&mut child, &job, timeout)
         .map_err(|error| format!("{shown} did not finish: {error}"))?;
-    // A process the build left running (a daemon) may hold the pipes open for good, so the
-    // output is waited for only a little after the build itself ends.
+    if timed_out {
+        return Err(format!(
+            "{shown} did not finish within {} seconds and was killed; raise build_timeout_seconds under [package] in twaco.toml",
+            timeout.as_secs()
+        ));
+    }
+    // Every process the build left in its group is stopped, so no build leaves one behind. The
+    // exit status comes after that, because reaping the leader first would free the group id.
+    let Some(status) = child::finish(&mut child, &job) else {
+        return Err(format!("{shown} did not finish"));
+    };
+    // The group is dead, so the pipes reach end of file. The grace only bounds a pipe handed to
+    // a process outside the group.
     let mut refused = false;
+    let secrets = child::credential_values();
     let text: String = [stdout, stderr]
         .into_iter()
         .flatten()
         .map(|tail| {
-            let (text, seen) = tail.text(std::time::Duration::from_secs(5));
+            let (text, seen) = tail.text(Duration::from_secs(5), &secrets);
             refused |= seen;
             text
         })
         .collect();
     if !status.success() {
+        // Known credential values go first. Keyword masking would otherwise cut a value such as
+        // `opaque-token:suffix` in the middle, so the value no longer matches and its start stays.
+        let text = child::redact(&text, &secrets);
         let lines: Vec<String> = text.lines().map(masked).collect();
         let mut tail = lines[lines.len().saturating_sub(30)..].join("\n");
         // The retry for an old webpack looks for this, which long diagnostics can push out.
         if refused && !tail.contains(OPENSSL_REFUSED) {
             tail.push_str(&format!("\n(earlier in the output: {OPENSSL_REFUSED})"));
         }
-        return Err(format!("{shown} failed:\n{tail}"));
+        // The command line can carry a secret too, so the whole message is redacted.
+        return Err(child::redact(&format!("{shown} failed:\n{tail}"), &secrets));
     }
     Ok(shown)
 }
@@ -417,22 +481,58 @@ struct Tail {
     kept: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<u8>>>,
     /// Whether [`OPENSSL_REFUSED`] went by, however much output followed it.
     refused: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Whether the oldest bytes were dropped, so the text can start inside a secret.
+    cut: std::sync::Arc<std::sync::atomic::AtomicBool>,
     ended: std::sync::mpsc::Receiver<()>,
 }
 
 impl Tail {
     /// What was read, once the stream ends or `grace` passes, and whether Node refused MD4.
-    fn text(self, grace: std::time::Duration) -> (String, bool) {
+    ///
+    /// When the oldest bytes were dropped, a known secret can be cut in two. Its remaining end
+    /// no longer matches the whole value, so `secrets` also masks such a leading remainder.
+    fn text(
+        self,
+        grace: std::time::Duration,
+        secrets: &[crate::core::profile::Secret],
+    ) -> (String, bool) {
         let _ = self.ended.recv_timeout(grace);
         let mut kept = self
             .kept
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let bytes = kept.make_contiguous();
+        let cut = self.cut.load(std::sync::atomic::Ordering::Relaxed);
+        let masked = if cut {
+            mask_cut_start(bytes, secrets)
+        } else {
+            0
+        };
+        let mut text = String::from_utf8_lossy(&bytes[masked..]).into_owned();
+        if masked > 0 {
+            text.insert_str(0, "<redacted>");
+        }
         (
-            String::from_utf8_lossy(kept.make_contiguous()).into_owned(),
+            text,
             self.refused.load(std::sync::atomic::Ordering::Relaxed),
         )
     }
+}
+
+/// How many leading bytes of `bytes` are the end of a known secret whose start was dropped.
+///
+/// A remainder shorter than a short secret is left, as it would match ordinary words.
+fn mask_cut_start(bytes: &[u8], secrets: &[crate::core::profile::Secret]) -> usize {
+    secrets
+        .iter()
+        .map(|secret| secret.expose().as_bytes())
+        .filter(|value| value.len() > child::SHORT_SECRET)
+        .flat_map(|value| {
+            (child::SHORT_SECRET..value.len())
+                .filter(|&length| bytes.starts_with(&value[value.len() - length..]))
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 fn tail_of(mut stream: impl std::io::Read + Send + 'static) -> Tail {
@@ -444,6 +544,8 @@ fn tail_of(mut stream: impl std::io::Read + Send + 'static) -> Tail {
     let (done, ended) = std::sync::mpsc::channel();
     let writer = std::sync::Arc::clone(&kept);
     let seen = std::sync::Arc::clone(&refused);
+    let cut = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let dropped = std::sync::Arc::clone(&cut);
     std::thread::spawn(move || {
         let marker = OPENSSL_REFUSED.as_bytes();
         let mut buffer = [0u8; 8192];
@@ -465,6 +567,9 @@ fn tail_of(mut stream: impl std::io::Read + Send + 'static) -> Tail {
                 }
             }
             let excess = kept.len().saturating_sub(KEEP);
+            if excess > 0 {
+                dropped.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
             kept.drain(..excess);
         }
         let _ = done.send(());
@@ -472,6 +577,7 @@ fn tail_of(mut stream: impl std::io::Read + Send + 'static) -> Tail {
     Tail {
         kept,
         refused,
+        cut,
         ended,
     }
 }
@@ -526,7 +632,8 @@ fn pack(root: &Path, identity: &Identity) -> Result<PathBuf, String> {
         zip.finish()
             .map_err(|error| format!("cannot finish the zip: {error}"))?;
     }
-    super::ext_new::replace_whole(&path, buffer.get_ref())?;
+    super::workspace::atomic_replace(&path, buffer.get_ref())
+        .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
     Ok(path)
 }
 

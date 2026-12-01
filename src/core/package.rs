@@ -44,7 +44,7 @@ fn entities(solution: &Solution, project: Option<&str>) -> Result<Vec<EntityFile
     if !found.unreadable.is_empty() {
         return Err(PackageError::Invalid(format!(
             "unreadable entity files: {}",
-            found.unreadable.join("; ")
+            crate::core::workspace::UnreadableFile::texts(&found.unreadable).join("; ")
         )));
     }
     // Entities go in deploy order; a dependency cycle has none.

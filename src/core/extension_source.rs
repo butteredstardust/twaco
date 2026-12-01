@@ -69,7 +69,13 @@ pub(crate) fn documents(solution: &Solution) -> Vec<Vec<u8>> {
     documents
 }
 
-pub(crate) fn load(solution: &Solution) -> (Vec<Entity>, Vec<DataShape>, Vec<String>) {
+pub(crate) fn load(
+    solution: &Solution,
+) -> (
+    Vec<Entity>,
+    Vec<DataShape>,
+    Vec<crate::core::workspace::UnreadableFile>,
+) {
     let mut entities = Vec::new();
     let mut shapes = Vec::new();
     let mut skipped = Vec::new();
@@ -84,7 +90,10 @@ pub(crate) fn load(solution: &Solution) -> (Vec<Entity>, Vec<DataShape>, Vec<Str
                 entities.append(&mut found);
                 shapes.append(&mut data_shapes);
             }
-            Err(why) => skipped.push(format!("{}: {why}", solution.relative(&root))),
+            Err(why) => skipped.push(crate::core::workspace::UnreadableFile::new(
+                solution.relative(&root),
+                why,
+            )),
         }
     }
     (entities, shapes, skipped)
@@ -953,6 +962,6 @@ mod tests {
         let (entities, shapes, skipped) = load(&solution);
         assert!(entities.is_empty() && shapes.is_empty());
         assert_eq!(skipped.len(), 1);
-        assert!(skipped[0].contains("no metadata.xml"));
+        assert!(skipped[0].reason.contains("no metadata.xml"));
     }
 }

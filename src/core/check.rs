@@ -4,7 +4,7 @@
 //! a rule, a message — so a person reads a list and an agent acts on it without re-reading the
 //! file. Structured findings keep large check results compact and machine-readable.
 
-use super::child::{credential_values, redact, run_to_completion, strip_credentials};
+use super::child::{credential_values, isolate, redact, run_to_completion, strip_credentials};
 use super::config::{EffectiveLint, Severity, Solution};
 use super::progress::{self, Progress};
 use super::{agents_check, bindings, fmt as format_js, network, structure, sync, types, workspace};
@@ -873,18 +873,10 @@ fn sidecars_in_sync(solution: &Solution, found: &workspace::Discovery) -> GateRe
     for problem in &found.unreadable {
         result.findings.push(Finding {
             gate: "sidecars".to_string(),
-            // `<path>: <why>`; the first colon of a Windows path is its drive letter.
-            file: relative(
-                solution,
-                Path::new(
-                    problem
-                        .split_once(": ")
-                        .map_or(problem.as_str(), |(file, _)| file),
-                ),
-            ),
+            file: relative(solution, &problem.path),
             line: 0,
             rule: "unreadable".to_string(),
-            message: problem.clone(),
+            message: problem.to_string(),
         });
     }
 
@@ -2189,6 +2181,8 @@ fn run_hook(solution: &Solution, hook: &super::config::Check) -> GateResult {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
+    isolate(&mut command);
+
     // Credentials are never handed to a declared check. A hook that genuinely needs them says
     // so, and until then the environment it sees carries none.
     if !hook.needs_credentials {
@@ -2236,6 +2230,11 @@ fn run_hook(solution: &Solution, hook: &super::config::Check) -> GateResult {
         ));
         return result;
     }
+    if finished.detached {
+        result.broken =
+            Some("left a background process holding its output; it was stopped".to_string());
+        return result;
+    }
     if finished.truncated {
         result.broken = Some(format!("printed more than {OUTPUT_CAP} bytes"));
         return result;
@@ -2250,12 +2249,14 @@ fn run_hook(solution: &Solution, hook: &super::config::Check) -> GateResult {
     };
     // Findings protocol: JSON Lines that parse become findings; anything else is kept as text
     // and attributed to the hook, so a check that prints its own summary is still readable.
-    let stdout = redact(&String::from_utf8_lossy(&finished.stdout), &secrets);
+    // Each raw line is parsed first. A short credential can match a number in a finding, and
+    // redacting first would turn that finding into prose that no longer parses.
+    let stdout = String::from_utf8_lossy(&finished.stdout);
     let mut prose = Vec::new();
     for line in stdout.lines() {
         result.examined += 1;
         match parse_finding(&hook.name, line) {
-            // Scrubbed again once decoded: JSON can spell a secret with escapes (`e` for
+            // Scrubbed after decoding: JSON can spell a secret with escapes (`e` for
             // `e`) that the raw line does not show.
             Some(finding) => result.findings.push(Finding {
                 gate: redact(&finding.gate, &secrets),
@@ -2264,7 +2265,7 @@ fn run_hook(solution: &Solution, hook: &super::config::Check) -> GateResult {
                 message: redact(&finding.message, &secrets),
                 ..finding
             }),
-            None if !line.trim().is_empty() => prose.push(sanitise(line)),
+            None if !line.trim().is_empty() => prose.push(sanitise(&redact(line, &secrets))),
             None => {}
         }
     }
@@ -2469,6 +2470,27 @@ mod tests {
         std::fs::write(bad.join("script.js"), "var a = 1;\nvar b = ;").unwrap();
         let solution = Solution::load(&root.join("twaco.toml")).unwrap();
         (root_guard, root, solution)
+    }
+
+    /// A path with ": " in it must not be cut at that spot into a path and a reason.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_entity_keeps_the_whole_path_when_its_name_holds_a_colon_and_space() {
+        let (_dir, root, solution) = live_solution();
+        std::fs::create_dir_all(root.join("Things")).unwrap();
+        std::fs::write(
+            root.join("Things/P.Cut: odd.xml"),
+            "<Entities><Things><Thing name=\"P.T\" projectName=\"P\"><Thi",
+        )
+        .unwrap();
+        let found = workspace::discover(&solution);
+        let result = sidecars_in_sync(&solution, &found);
+        let finding = result
+            .findings
+            .iter()
+            .find(|finding| finding.rule == "unreadable")
+            .unwrap_or_else(|| panic!("{:?}", result.findings));
+        assert_eq!(finding.file, "Things/P.Cut: odd.xml");
     }
 
     #[test]
@@ -3363,6 +3385,44 @@ name = \"P\"
     }
 
     #[test]
+    fn a_short_credential_inside_a_finding_does_not_turn_it_into_prose() {
+        let (_dir, root, solution) = live_solution();
+        // "427" is shorter than `SHORT_SECRET`, and it equals the finding's line number. An
+        // unusual number keeps it from matching text in other tests that run at the same time.
+        std::env::set_var("TWACO_SHORT_FINDING_PASSWORD", "427");
+        std::fs::write(
+            root.join("finding.json"),
+            "{\"message\":\"bad\",\"line\":427}\nnote 427 of 427\n",
+        )
+        .unwrap();
+        let printer: Vec<String> = if cfg!(windows) {
+            vec![
+                "cmd".into(),
+                "/C".into(),
+                "type".into(),
+                "finding.json".into(),
+            ]
+        } else {
+            vec!["cat".into(), "finding.json".into()]
+        };
+        let result = run_hook(
+            &solution,
+            &super::super::config::Check {
+                name: "short".to_string(),
+                command: printer,
+                gate: true,
+                needs_credentials: true,
+                timeout_seconds: 30,
+            },
+        );
+        std::env::remove_var("TWACO_SHORT_FINDING_PASSWORD");
+        assert_eq!(result.findings.len(), 1, "{result:?}");
+        assert_eq!(result.findings[0].message, "bad");
+        assert_eq!(result.findings[0].line, 427);
+        assert_eq!(result.prose, vec!["note <redacted> of <redacted>"]);
+    }
+
+    #[test]
     fn a_hook_logs_its_program_and_exit_but_never_its_environment() {
         let (_dir, _, solution) = live_solution();
         std::env::set_var("TWACO_LOG_PROBE_PASSWORD", "probe-log-5d1e");
@@ -3392,6 +3452,24 @@ name = \"P\"
         assert!(mine("hook finished"), "{logs}");
         assert!(logs.contains("exit=0"), "{logs}");
         assert!(!logs.contains("probe-log-5d1e"), "{logs}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hook_that_leaves_a_background_process_holding_its_output_is_broken() {
+        let (_dir, _, solution) = live_solution();
+        let result = run_hook(
+            &solution,
+            &super::super::config::Check {
+                name: "leaver".to_string(),
+                command: vec!["sh".into(), "-c".into(), "sleep 30 &".into()],
+                gate: false,
+                needs_credentials: false,
+                timeout_seconds: 30,
+            },
+        );
+        let broken = result.broken.expect("the hook is broken");
+        assert!(broken.contains("background process"), "{broken}");
     }
 
     #[test]

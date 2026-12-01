@@ -162,6 +162,7 @@ version = "1.2.0"             # extension package version (default 1.0.0)
 group = "com.acme"            # groupId (default: the solution's name)
 vendor = "Acme"
 minimum_thingworx = "9.6.0"   # (default 9.0.0)
+build_timeout_seconds = 1800  # seconds an extension build may run (default 1800)
 
 [knowledge]
 paths = ["AGENTS.md", "docs"] # markdown `twaco guide` reads (default AGENTS.md, CLAUDE.md, docs/)
@@ -609,7 +610,7 @@ character is literal, brackets included, so `ConfigurationTable[ConnectionInfo]`
 | `repositories.root` | The folder holding one subfolder per FileRepository, for `repo status`, `push` and `pull`. Default `filerepository`. A pull writes only inside the solution. |
 | `localization.root` | The folder holding localization table files. Default `localization`. Edits write only inside the solution. |
 | `project.localization.prefixes` | Token-name prefixes this project owns. Default the project name followed by `.`. |
-| `package.*` | Extension metadata for `twaco package extension`: `version` (1.0.0), `group` (the solution's name), `vendor`, `minimum_thingworx` (9.0.0). Each project's `artifactId` is its name in lower case. |
+| `package.*` | Extension metadata for `twaco package extension`: `version` (1.0.0), `group` (the solution's name), `vendor`, `minimum_thingworx` (9.0.0), `build_timeout_seconds` (1800: an extension build that runs longer is killed with its child processes). Each project's `artifactId` is its name in lower case. |
 | `knowledge.paths` | Markdown files or folders `twaco guide` reads besides its built-in topics. Each must exist and stay inside the solution. Default: AGENTS.md, CLAUDE.md and `docs/`, where they exist. |
 
 ### `[test]` and `[[test.user]]`: test users

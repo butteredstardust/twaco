@@ -172,7 +172,7 @@ pub fn execute(
             why,
         })?;
     }
-    workspace::write_entity(&request.out, &bytes).map_err(PackageCommandError::Write)?;
+    publish(&request.out, &bytes, request.force)?;
     Ok(PackageOutcome {
         out: request.out.clone(),
         bytes: bytes.len(),
@@ -182,10 +182,52 @@ pub fn execute(
     })
 }
 
+/// Write the archive. Without `force` the name can be taken during the build, so a create-only
+/// write refuses a file or a dangling link that appeared since the first check.
+fn publish(out: &std::path::Path, bytes: &[u8], force: bool) -> Result<(), PackageCommandError> {
+    if force {
+        return workspace::write_entity(out, bytes).map_err(PackageCommandError::Write);
+    }
+    workspace::atomic_create(out, bytes).map_err(|why| {
+        if why.kind() == std::io::ErrorKind::AlreadyExists {
+            PackageCommandError::Exists(out.to_path_buf())
+        } else {
+            PackageCommandError::Write(workspace::WorkspaceError::Io {
+                path: out.to_path_buf(),
+                why: why.to_string(),
+            })
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::core::lock;
+
+    #[test]
+    fn a_file_that_appears_before_the_write_is_kept_without_force() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("late.zip");
+        std::fs::write(&out, b"late").unwrap();
+        let error = publish(&out, b"new", false).unwrap_err();
+        assert_eq!(error.code(), ErrorCode::AlreadyExists);
+        assert_eq!(std::fs::read(&out).unwrap(), b"late");
+        publish(&out, b"new", true).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), b"new");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_link_at_the_output_is_kept_without_force() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("link.zip");
+        let missing = dir.path().join("missing.zip");
+        std::os::unix::fs::symlink(&missing, &out).unwrap();
+        let error = publish(&out, b"new", false).unwrap_err();
+        assert_eq!(error.code(), ErrorCode::AlreadyExists);
+        assert!(!missing.exists());
+    }
 
     fn setup() -> (tempfile::TempDir, std::path::PathBuf, Solution) {
         let root_guard = tempfile::Builder::new()

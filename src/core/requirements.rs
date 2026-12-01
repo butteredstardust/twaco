@@ -293,14 +293,14 @@ pub(crate) fn collect_in(
     let unreadable: Vec<_> = found
         .unreadable
         .iter()
-        .filter(|message| !message.ends_with(workspace::LEGACY_GADGET_DIAGNOSTIC))
+        .filter(|message| message.reason != workspace::LEGACY_GADGET_DIAGNOSTIC)
         .collect();
     if !unreadable.is_empty() {
         return Err(Error(format!(
             "requirements collection: {}; fix unreadable entity files and retry",
             unreadable
                 .iter()
-                .map(|message| message.as_str())
+                .map(ToString::to_string)
                 .collect::<Vec<_>>()
                 .join("\n")
         )));

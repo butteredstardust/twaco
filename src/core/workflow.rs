@@ -7,7 +7,7 @@
 use super::config::Solution;
 use super::lock::WorkspaceLock;
 use super::transaction::Transaction;
-use super::workspace::EntityFile;
+use super::workspace::{EntityFile, UnreadableFile};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What happened, in the order it happened. Errors are kept apart from changes so a caller can
@@ -106,7 +106,7 @@ impl Tally {
 pub(crate) fn sync(
     solution: &Solution,
     chosen: &[EntityFile],
-    unreadable: &[String],
+    unreadable: &[UnreadableFile],
     options: SyncOptions,
 ) -> SyncOutcome {
     sync_with(solution, chosen, unreadable, options, None, None)
@@ -116,7 +116,7 @@ pub(crate) fn sync(
 fn sync_with(
     solution: &Solution,
     chosen: &[EntityFile],
-    unreadable: &[String],
+    unreadable: &[UnreadableFile],
     options: SyncOptions,
     formatted: Option<&BTreeMap<std::path::PathBuf, String>>,
     mut staged: Option<&mut BTreeMap<std::path::PathBuf, Vec<u8>>>,
@@ -172,7 +172,7 @@ fn sync_with(
         work.sort_by(|a, b| a.path.cmp(&b.path));
     }
     for problem in unreadable {
-        log.error(problem.clone());
+        log.error(problem.to_string());
     }
     let mut failed = unreadable.len();
     for entity in &work {
@@ -626,7 +626,7 @@ pub struct ExtractOutcome {
 pub(crate) fn extract(
     solution: &Solution,
     chosen: &[EntityFile],
-    unreadable: &[String],
+    unreadable: &[UnreadableFile],
     named: bool,
     lock: &WorkspaceLock,
 ) -> ExtractOutcome {

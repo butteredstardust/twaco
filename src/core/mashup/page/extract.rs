@@ -835,11 +835,15 @@ pub fn without_written_css(mut result: Extraction) -> Extraction {
     result
 }
 
-/// Derive a spec and atomically write an explicitly named output while holding the workspace lock.
+/// Derive a spec and write an explicitly named output while holding the workspace lock.
+///
+/// WARNING: Without `force`, an existing spec or an existing `page.css` beside it is never
+/// replaced. Both outputs are checked before either is written, so a refusal writes nothing.
 pub fn export(
     solution: &Solution,
     name: &str,
     out: Option<&std::path::Path>,
+    force: bool,
 ) -> Result<Extraction, AuthoringError> {
     let _lock = out
         .map(|_| {
@@ -851,23 +855,73 @@ pub fn export(
     let Some(path) = out else {
         return Ok(without_written_css(result));
     };
+    let beside = result.css.as_ref().map(|_| {
+        path.parent()
+            .unwrap_or(std::path::Path::new(""))
+            .join("page.css")
+    });
+    if !force {
+        for target in std::iter::once(path).chain(beside.as_deref()) {
+            if target.symlink_metadata().is_ok() {
+                return Err(AuthoringError::Exists(format!(
+                    "{} already exists; --force replaces it",
+                    target.display()
+                )));
+            }
+        }
+    }
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)
             .map_err(|e| invalid(format!("{}: {e}", parent.display())))?;
     }
-    {
-        if let Some(css) = &result.css {
-            let beside = path
-                .parent()
-                .unwrap_or(std::path::Path::new(""))
-                .join("page.css");
-            workspace::atomic_replace(&beside, css.as_bytes())
-                .map_err(|e| invalid(format!("{}: {e}", beside.display())))?;
-        }
-        workspace::atomic_replace(path, result.spec.as_bytes())
-            .map_err(|e| invalid(format!("{}: {e}", path.display())))?;
-    }
+    write_outputs(
+        path,
+        beside.as_deref().zip(result.css.as_deref()),
+        &result.spec,
+        force,
+    )?;
     Ok(result)
+}
+
+/// Write `page.css` (when there is one), then the spec.
+///
+/// WARNING: No rollback. When the spec write fails after `page.css` is written, `page.css`
+/// stays, and the error says so. Both names are checked before the first write, so the failure
+/// is rare.
+fn write_outputs(
+    path: &std::path::Path,
+    css: Option<(&std::path::Path, &str)>,
+    spec: &str,
+    force: bool,
+) -> Result<(), AuthoringError> {
+    let write = |target: &std::path::Path, bytes: &[u8]| {
+        let written = if force {
+            workspace::atomic_replace(target, bytes)
+        } else {
+            // A file can appear after the check: create-only never replaces it.
+            workspace::atomic_create(target, bytes)
+        };
+        written.map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                AuthoringError::Exists(format!(
+                    "{} already exists; --force replaces it",
+                    target.display()
+                ))
+            } else {
+                invalid(format!("{}: {e}", target.display()))
+            }
+        })
+    };
+    if let Some((beside, css)) = css {
+        write(beside, css.as_bytes())?;
+    }
+    write(path, spec.as_bytes()).map_err(|error| match css {
+        Some((beside, _)) => invalid(format!(
+            "{error}; {} was written and is left in place",
+            beside.display()
+        )),
+        None => error,
+    })
 }
 
 /// A spec derived from content text, for the tests: no solution, no hand edits.
@@ -918,5 +972,34 @@ mod refreshed_tests {
             notes,
             vec!["refreshed the stored parameter definitions of box from Acme.Child_MU: removed B, Old"]
         );
+    }
+}
+
+#[cfg(test)]
+mod write_outputs_tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_spec_write_leaves_page_css_and_the_error_names_it() {
+        let dir = tempfile::tempdir().unwrap();
+        // A directory at the spec path makes the spec write fail after page.css is written.
+        let spec = dir.path().join("page.yaml");
+        std::fs::create_dir(&spec).unwrap();
+        let css = dir.path().join("page.css");
+        let error = write_outputs(&spec, Some((&css, "a { }")), "name: x\n", true).unwrap_err();
+        let text = error.to_string();
+        assert!(text.contains("page.css was written"), "{text}");
+        assert!(text.contains("left in place"), "{text}");
+        assert_eq!(std::fs::read_to_string(&css).unwrap(), "a { }");
+    }
+
+    #[test]
+    fn a_spec_refusal_without_a_stylesheet_is_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let spec = dir.path().join("page.yaml");
+        std::fs::write(&spec, "mine").unwrap();
+        let error = write_outputs(&spec, None, "name: x\n", false).unwrap_err();
+        assert!(matches!(error, AuthoringError::Exists(_)), "{error}");
+        assert_eq!(std::fs::read_to_string(&spec).unwrap(), "mine");
     }
 }

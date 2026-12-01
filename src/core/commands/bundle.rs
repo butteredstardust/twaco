@@ -15,6 +15,8 @@ pub struct BundleRequest {
     pub changed_since: Option<String>,
     pub exclude: Vec<String>,
     pub out: Option<PathBuf>,
+    /// Replace an existing file at an explicit `out`. The default target is always replaced.
+    pub force: bool,
     /// Whose mashup patches to apply; none without one.
     pub profile: Option<String>,
     pub mode: Mode,
@@ -90,6 +92,8 @@ pub enum BundleCommandError {
     Selection(String),
     #[error("--out {path} is a directory")]
     OutIsDirectory { path: PathBuf },
+    #[error("{} exists; pass --force to replace it", .0.display())]
+    Exists(PathBuf),
 }
 
 impl Coded for BundleCommandError {
@@ -101,6 +105,7 @@ impl Coded for BundleCommandError {
             Self::Write(error) => error.code(),
             Self::Handoff(error) => error.code(),
             Self::Selection(_) | Self::OutIsDirectory { .. } => ErrorCode::InvalidArguments,
+            Self::Exists(_) => ErrorCode::AlreadyExists,
         }
     }
 }
@@ -138,7 +143,9 @@ pub fn execute(
     };
     let found = workspace::discover(solution);
     if !found.unreadable.is_empty() {
-        return Err(BundleCommandError::Selection(found.unreadable.join("; ")));
+        return Err(BundleCommandError::Selection(
+            crate::core::workspace::UnreadableFile::texts(&found.unreadable).join("; "),
+        ));
     }
     let candidates = found
         .entities
@@ -181,6 +188,8 @@ pub fn execute(
     } else {
         &solution.bundle.name
     };
+    // An explicit `out` is create-only unless forced. The default target is regenerated output.
+    let create_only = request.out.is_some() && !request.force;
     let target = request
         .out
         .clone()
@@ -209,11 +218,30 @@ pub fn execute(
             }),
         },
         Mode::Apply => {
+            // `symlink_metadata` also sees a dangling link, which `exists` does not.
+            if create_only && std::fs::symlink_metadata(&target).is_ok() {
+                return Err(BundleCommandError::Exists(target));
+            }
             std::fs::create_dir_all(&directory).map_err(|why| BundleCommandError::Create {
                 path: directory,
                 why,
             })?;
-            workspace::write_entity(&target, &built.bytes).map_err(BundleCommandError::Write)?;
+            if create_only {
+                // The file can appear after the check: create-only never replaces it.
+                workspace::atomic_create(&target, &built.bytes).map_err(|why| {
+                    if why.kind() == std::io::ErrorKind::AlreadyExists {
+                        BundleCommandError::Exists(target.clone())
+                    } else {
+                        BundleCommandError::Write(workspace::WorkspaceError::Io {
+                            path: target.clone(),
+                            why: why.to_string(),
+                        })
+                    }
+                })?;
+            } else {
+                workspace::write_entity(&target, &built.bytes)
+                    .map_err(BundleCommandError::Write)?;
+            }
             if let Some(name) = &request.handoff {
                 adopt::record_handoff(solution, name, std::slice::from_ref(&target))
                     .map_err(BundleCommandError::Handoff)?;
@@ -250,6 +278,7 @@ mod tests {
             changed_since: None,
             exclude: Vec::new(),
             out: None,
+            force: false,
             profile: None,
             mode: Mode::Plan,
             lock_label: "bundle",
@@ -294,6 +323,7 @@ depends_on = [\"A\"]
             changed_since: None,
             exclude: Vec::new(),
             out: None,
+            force: false,
             profile: None,
             mode: Mode::Plan,
             lock_label: "bundle",
@@ -335,10 +365,78 @@ depends_on = [\"A\"]
             changed_since: None,
             exclude: Vec::new(),
             out: Some(out.to_path_buf()),
+            force: false,
             profile: None,
             mode: Mode::Apply,
             lock_label: "bundle",
         }
+    }
+
+    /// A solution with one Thing, and its root.
+    fn one_thing() -> (tempfile::TempDir, Solution) {
+        let guard = tempfile::tempdir().unwrap();
+        let root = guard.path();
+        std::fs::create_dir_all(root.join("Things")).unwrap();
+        std::fs::write(root.join("twaco.toml"), "[[project]]\nname = \"P\"\n").unwrap();
+        std::fs::write(root.join("Things/P.A.xml"), thing("P.A", "GenericThing")).unwrap();
+        let solution = Solution::load(&root.join("twaco.toml")).unwrap();
+        (guard, solution)
+    }
+
+    #[test]
+    fn an_explicit_out_keeps_an_existing_file_unless_forced() {
+        let (_guard, solution) = one_thing();
+        let out = solution.root.join("mine.xml");
+        std::fs::write(&out, b"mine").unwrap();
+        let error = execute(&solution, &request(&out), &mut Notices::default())
+            .err()
+            .expect("an existing file is refused");
+        assert!(matches!(error, BundleCommandError::Exists(_)), "{error}");
+        assert_eq!(error.code(), ErrorCode::AlreadyExists);
+        assert!(error.to_string().contains("--force"), "{error}");
+        assert_eq!(std::fs::read(&out).unwrap(), b"mine");
+        let forced = BundleRequest {
+            force: true,
+            ..request(&out)
+        };
+        execute(&solution, &forced, &mut Notices::default()).unwrap();
+        assert_ne!(std::fs::read(&out).unwrap(), b"mine");
+        // Without an existing file, an unforced explicit out is created.
+        let fresh = solution.root.join("fresh.xml");
+        execute(&solution, &request(&fresh), &mut Notices::default()).unwrap();
+        assert!(fresh.is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_explicit_out_refuses_a_dangling_link_unless_forced() {
+        let (_guard, solution) = one_thing();
+        let out = solution.root.join("link.xml");
+        let elsewhere = solution.root.join("elsewhere.xml");
+        std::os::unix::fs::symlink(&elsewhere, &out).unwrap();
+        let error = execute(&solution, &request(&out), &mut Notices::default())
+            .err()
+            .expect("a dangling link is refused");
+        assert!(matches!(error, BundleCommandError::Exists(_)), "{error}");
+        assert!(!elsewhere.exists());
+        assert!(out.symlink_metadata().unwrap().file_type().is_symlink());
+    }
+
+    #[test]
+    fn the_default_output_is_always_replaced() {
+        let (_guard, solution) = one_thing();
+        let default = solution
+            .root
+            .join(&solution.solution.dist)
+            .join(&solution.bundle.name);
+        std::fs::create_dir_all(default.parent().unwrap()).unwrap();
+        std::fs::write(&default, b"stale").unwrap();
+        let unforced = BundleRequest {
+            out: None,
+            ..request(&default)
+        };
+        execute(&solution, &unforced, &mut Notices::default()).unwrap();
+        assert_ne!(std::fs::read(&default).unwrap(), b"stale");
     }
 
     /// A solution in a subfolder of its repository, committed once, then changed: P.B edited,

@@ -461,6 +461,47 @@ pub fn from_server(name: &str, project: &str, rows: &[ServerConnection]) -> Netw
     }
 }
 
+/// Depth-first walk from `start` in document order. Records the level at which each node is
+/// first reached and reports a `Cycle` for every edge back to a node on the active path.
+///
+/// Iterative, so a deep chain cannot overflow the stack. A node in `done` is not walked again.
+fn walk(
+    start: &str,
+    children: &BTreeMap<String, Vec<String>>,
+    depth: &mut BTreeMap<String, usize>,
+    done: &mut HashSet<String>,
+    problems: &mut Vec<Problem>,
+) {
+    if done.contains(start) {
+        return;
+    }
+    // A node is unvisited (in neither set), active (on the stack) or done.
+    let mut active: HashSet<String> = HashSet::new();
+    // Each frame is a node and the index of its next child to visit.
+    let mut stack: Vec<(String, usize)> = Vec::new();
+    active.insert(start.to_string());
+    depth.entry(start.into()).or_insert(0);
+    stack.push((start.to_string(), 0));
+    while let Some((node, next)) = stack.last_mut() {
+        let Some(child) = children.get(node.as_str()).and_then(|kids| kids.get(*next)) else {
+            let (node, _) = stack.pop().expect("a frame was just read");
+            active.remove(&node);
+            done.insert(node);
+            continue;
+        };
+        *next += 1;
+        if active.contains(child) {
+            problems.push(Problem::Cycle {
+                node: child.clone(),
+            });
+        } else if !done.contains(child) {
+            depth.entry(child.clone()).or_insert(stack.len());
+            active.insert(child.clone());
+            stack.push((child.clone(), 0));
+        }
+    }
+}
+
 /// Validate the shape the server itself accepts and construct the document-order forest.
 pub fn forest(network: &Network) -> Forest {
     let mut children: BTreeMap<String, Vec<String>> = BTreeMap::new();
@@ -499,13 +540,14 @@ pub fn forest(network: &Network) -> Forest {
             .or_default()
             .push(connection.to.clone());
     }
+    // One lookup set keeps the parent check linear in the number of connections.
+    let destinations: HashSet<&str> = network
+        .connections
+        .iter()
+        .map(|connection| connection.to.as_str())
+        .collect();
     for connection in &network.connections {
-        if !connection.from.is_empty()
-            && !network
-                .connections
-                .iter()
-                .any(|other| other.to == connection.from)
-        {
+        if !connection.from.is_empty() && !destinations.contains(connection.from.as_str()) {
             problems.push(Problem::DanglingParent {
                 parent: connection.from.clone(),
                 child: connection.to.clone(),
@@ -519,47 +561,15 @@ pub fn forest(network: &Network) -> Forest {
         .map(|connection| connection.to.clone())
         .collect();
     let mut depth = BTreeMap::new();
-    fn visit(
-        node: &str,
-        level: usize,
-        children: &BTreeMap<String, Vec<String>>,
-        depth: &mut BTreeMap<String, usize>,
-        visiting: &mut HashSet<String>,
-        problems: &mut Vec<Problem>,
-    ) {
-        if !visiting.insert(node.to_string()) {
-            problems.push(Problem::Cycle { node: node.into() });
-            return;
-        }
-        depth.entry(node.into()).or_insert(level);
-        if let Some(next) = children.get(node) {
-            for child in next {
-                visit(child, level + 1, children, depth, visiting, problems);
-            }
-        }
-        visiting.remove(node);
-    }
+    // Each node is walked once, so a shared subtree costs the same however many paths reach it.
+    let mut done: HashSet<String> = HashSet::new();
     for root in &roots {
-        visit(
-            root.as_str(),
-            0,
-            &children,
-            &mut depth,
-            &mut HashSet::new(),
-            &mut problems,
-        );
+        walk(root, &children, &mut depth, &mut done, &mut problems);
     }
     // A cycle with no root still needs reporting.
     for node in nodes {
         if !depth.contains_key(node) {
-            visit(
-                node,
-                0,
-                &children,
-                &mut depth,
-                &mut HashSet::new(),
-                &mut problems,
-            );
+            walk(node, &children, &mut depth, &mut done, &mut problems);
         }
     }
     Forest {
@@ -715,14 +725,95 @@ pub fn show_json(network: &Network, report: &Show) -> Value {
     })
 }
 
-/// One compact row per repository Network, the JSON form of `network list`.
-pub fn list_json(solution: &Solution) -> Vec<Value> {
-    workspace::entities(solution).into_iter().filter(|entry| entry.info.collection == "Networks").filter_map(|entry| {
-        let bytes = std::fs::read(&entry.path).ok()?;
-        let model = parse(&bytes).ok()?;
-        let forest = forest(&model);
-        Some(json!({"name": model.name, "project": model.project, "connections": model.connections.len(), "roots": forest.roots.len(), "depth": forest.depth.values().copied().max().unwrap_or(0)}))
-    }).collect()
+/// One repository Network in `network list`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
+pub struct Row {
+    pub name: String,
+    pub project: String,
+    pub connections: usize,
+    pub roots: usize,
+    pub depth: usize,
+}
+
+/// A Network file that `list` skipped.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, schemars::JsonSchema)]
+pub struct Failure {
+    pub path: String,
+    pub reason: String,
+}
+
+/// What `network list` reports: a row per readable Network and a failure per skipped file.
+#[derive(Clone, Debug, Default)]
+pub struct Listing {
+    pub rows: Vec<Row>,
+    pub failures: Vec<Failure>,
+}
+
+/// List the repository Networks. A file that cannot be read or parsed becomes a failure, so the
+/// caller can show what is missing from the rows.
+pub fn list(solution: &Solution) -> Listing {
+    let mut listing = Listing::default();
+    let discovery = workspace::discover(solution);
+    // Keep the entries found under a `Networks` collection folder of the project that owns them:
+    // a truncated Network never parses far enough to name its collection, so the folder is the
+    // only reliable marker. A nested project owns its own files, whatever folder it sits in.
+    for entry in &discovery.unreadable {
+        if entry
+            .collection
+            .as_deref()
+            .is_some_and(|collection| collection.eq_ignore_ascii_case("Networks"))
+        {
+            listing.failures.push(Failure {
+                path: entry.path.display().to_string(),
+                reason: entry.reason.clone(),
+            });
+        }
+    }
+    // Discovery skips a document that holds no entity (an empty file, a Network without a
+    // name). Report each one found under the Network collection, so it does not vanish.
+    for rejected in discovery
+        .rejected
+        .iter()
+        .filter(|rejected| rejected.collection.eq_ignore_ascii_case("Networks"))
+    {
+        let reason = match std::fs::read(&rejected.path) {
+            Ok(bytes) if bytes.iter().all(u8::is_ascii_whitespace) => "empty file".to_string(),
+            Ok(_) => "not a Network export: the file holds no named Network".to_string(),
+            Err(error) => error.to_string(),
+        };
+        // Projects that share a root each find the same file: report it once.
+        let path = rejected.path.display().to_string();
+        if listing.failures.iter().any(|failure| failure.path == path) {
+            continue;
+        }
+        listing.failures.push(Failure { path, reason });
+    }
+    for entry in discovery
+        .entities
+        .into_iter()
+        .filter(|entry| entry.info.collection == "Networks")
+    {
+        let parsed = std::fs::read(&entry.path)
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| parse(&bytes).map_err(|error| error.to_string()));
+        match parsed {
+            Ok(model) => {
+                let forest = forest(&model);
+                listing.rows.push(Row {
+                    name: model.name,
+                    project: model.project,
+                    connections: model.connections.len(),
+                    roots: forest.roots.len(),
+                    depth: forest.depth.values().copied().max().unwrap_or(0),
+                });
+            }
+            Err(reason) => listing.failures.push(Failure {
+                path: entry.path.display().to_string(),
+                reason,
+            }),
+        }
+    }
+    listing
 }
 
 fn line_ending(src: &[u8]) -> &'static str {
@@ -1163,5 +1254,331 @@ mod tests {
         assert!(String::from_utf8(one)
             .unwrap()
             .contains("    <Connection connectionType=\"Contains\" from=\"\" to=\"Acme.A\"/>\n"));
+    }
+
+    fn chain(levels: usize, doubled: bool) -> Network {
+        let mut rows = vec![("Contains", "", "N0".to_string())];
+        for level in 0..levels {
+            for _ in 0..if doubled { 2 } else { 1 } {
+                rows.push(("Contains", "", format!("N{}", level + 1)));
+            }
+        }
+        let rows: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .map(|(i, (kind, _, to))| {
+                let from = if i == 0 {
+                    String::new()
+                } else {
+                    let level: usize = to[1..].parse().unwrap();
+                    format!("N{}", level - 1)
+                };
+                (kind.to_string(), from, to.clone())
+            })
+            .collect();
+        let mut network = parse(XML.as_bytes()).unwrap();
+        network.connections = rows
+            .into_iter()
+            .map(|(connection_type, from, to)| Connection {
+                connection_type,
+                from,
+                to,
+                span: Span::new(0, 0),
+            })
+            .collect();
+        network
+    }
+
+    #[test]
+    fn a_deep_chain_with_every_edge_doubled_is_walked_once_per_node() {
+        let network = chain(40, true);
+        let started = std::time::Instant::now();
+        let forest = forest(&network);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(forest.depth["N40"], 40);
+        assert_eq!(forest.depth.values().copied().max(), Some(40));
+        assert!(!forest
+            .problems
+            .iter()
+            .any(|problem| matches!(problem, Problem::Cycle { .. })));
+    }
+
+    #[test]
+    fn a_real_cycle_is_reported_once() {
+        let mut network = chain(3, false);
+        network.connections.push(Connection {
+            connection_type: "Contains".into(),
+            from: "N3".into(),
+            to: "N1".into(),
+            span: Span::new(0, 0),
+        });
+        let cycles: Vec<_> = forest(&network)
+            .problems
+            .into_iter()
+            .filter(|problem| matches!(problem, Problem::Cycle { .. }))
+            .collect();
+        assert_eq!(cycles.len(), 1, "{cycles:?}");
+    }
+
+    #[test]
+    fn list_returns_a_row_per_network_and_a_failure_per_unreadable_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("Networks")).unwrap();
+        std::fs::write(root.join("twaco.toml"), "[[project]]\nname = \"P\"\n").unwrap();
+        std::fs::write(root.join("Networks/P.Good.xml"), "<Entities><Networks><Network name=\"P.Good\" projectName=\"P\"><Connections><Connection connectionType=\"Contains\" from=\"\" to=\"P.A\"></Connection></Connections></Network></Networks></Entities>").unwrap();
+        std::fs::write(root.join("Networks/P.Bad.xml"), "<Entities><Networks><Network name=\"P.Bad\" projectName=\"P\"><Connections><Connection connectionType=\"Contains\" from=\"\"></Connection></Connections></Network></Networks></Entities>").unwrap();
+        let solution = Solution::load(&root.join("twaco.toml")).unwrap();
+        let listing = list(&solution);
+        assert_eq!(listing.rows.len(), 1, "{listing:?}");
+        assert_eq!(listing.rows[0].name, "P.Good");
+        assert_eq!(listing.rows[0].connections, 1);
+        assert_eq!(listing.failures.len(), 1, "{listing:?}");
+        assert!(listing.failures[0].path.ends_with("P.Bad.xml"));
+        assert!(!listing.failures[0].reason.is_empty());
+    }
+
+    /// A path with ": " in it must not be cut at that spot into a path and a reason.
+    #[cfg(unix)]
+    #[test]
+    fn list_keeps_the_whole_path_of_an_unreadable_file_whose_name_holds_a_colon_and_space() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("Networks")).unwrap();
+        std::fs::write(root.join("twaco.toml"), "[[project]]\nname = \"P\"\n").unwrap();
+        std::fs::write(
+            root.join("Networks/P.Cut: odd.xml"),
+            "<Entities><Networks><Network name=\"P.Cut\" projectName=\"P\"><Connections><Connec",
+        )
+        .unwrap();
+        let solution = Solution::load(&root.join("twaco.toml")).unwrap();
+        let listing = list(&solution);
+        assert_eq!(listing.failures.len(), 1, "{listing:?}");
+        assert!(
+            listing.failures[0]
+                .path
+                .ends_with("Networks/P.Cut: odd.xml"),
+            "{listing:?}"
+        );
+        assert!(!listing.failures[0].reason.is_empty());
+        assert!(
+            !listing.failures[0].reason.contains("odd.xml"),
+            "{listing:?}"
+        );
+    }
+
+    #[test]
+    fn list_reports_a_network_file_with_truncated_xml() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("Networks")).unwrap();
+        std::fs::write(root.join("twaco.toml"), "[[project]]\nname = \"P\"\n").unwrap();
+        std::fs::write(
+            root.join("Networks/P.Cut.xml"),
+            "<Entities><Networks><Network name=\"P.Cut\" projectName=\"P\"><Connections><Connec",
+        )
+        .unwrap();
+        let solution = Solution::load(&root.join("twaco.toml")).unwrap();
+        let listing = list(&solution);
+        assert!(listing.rows.is_empty(), "{listing:?}");
+        assert_eq!(listing.failures.len(), 1, "{listing:?}");
+        assert!(listing.failures[0].path.ends_with("P.Cut.xml"));
+        assert!(!listing.failures[0].reason.is_empty());
+    }
+
+    #[test]
+    fn list_reports_files_under_networks_that_hold_no_named_network() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("Networks/Sub")).unwrap();
+        std::fs::create_dir_all(root.join("Things")).unwrap();
+        std::fs::write(root.join("twaco.toml"), "[[project]]\nname = \"P\"\n").unwrap();
+        std::fs::write(root.join("Networks/Empty.xml"), "").unwrap();
+        std::fs::write(
+            root.join("Networks/Sub/NoName.xml"),
+            "<Entities><Networks><Network/></Networks></Entities>",
+        )
+        .unwrap();
+        // A file outside a Networks folder is not a Network candidate.
+        std::fs::write(root.join("Things/Empty.xml"), "").unwrap();
+        let solution = Solution::load(&root.join("twaco.toml")).unwrap();
+        let listing = list(&solution);
+        assert!(listing.rows.is_empty(), "{listing:?}");
+        assert_eq!(listing.failures.len(), 2, "{listing:?}");
+        let empty = listing
+            .failures
+            .iter()
+            .find(|failure| failure.path.ends_with("Empty.xml"))
+            .unwrap();
+        assert_eq!(empty.reason, "empty file");
+        let nameless = listing
+            .failures
+            .iter()
+            .find(|failure| failure.path.ends_with("NoName.xml"))
+            .unwrap();
+        assert!(
+            nameless.reason.contains("no named Network"),
+            "{}",
+            nameless.reason
+        );
+    }
+
+    #[test]
+    fn list_ignores_an_empty_file_that_a_nested_project_owns() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("Networks/Child/Things")).unwrap();
+        std::fs::write(
+            root.join("twaco.toml"),
+            "[[project]]\nname = \"Parent\"\n\n[[project]]\nname = \"Child\"\nroot = \"Networks/Child\"\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("Networks/Child/Things/Empty.xml"), "").unwrap();
+        let solution = Solution::load(&root.join("twaco.toml")).unwrap();
+        let listing = list(&solution);
+        assert!(listing.rows.is_empty(), "{listing:?}");
+        assert!(listing.failures.is_empty(), "{listing:?}");
+    }
+
+    #[test]
+    fn list_ignores_a_malformed_file_that_a_nested_project_owns_under_another_collection() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("Networks/Child/Things")).unwrap();
+        std::fs::write(
+            root.join("twaco.toml"),
+            "[[project]]\nname = \"Parent\"\n\n[[project]]\nname = \"Child\"\nroot = \"Networks/Child\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("Networks/Child/Things/Bad.xml"),
+            "<Entities><Things><Thing name=\"Child.Bad\" projectName=\"Child\"",
+        )
+        .unwrap();
+        let solution = Solution::load(&root.join("twaco.toml")).unwrap();
+        // Discovery still reports the file; it is not a Network failure.
+        assert_eq!(discover_unreadable(&solution), 1);
+        let listing = list(&solution);
+        assert!(listing.failures.is_empty(), "{listing:?}");
+    }
+
+    fn discover_unreadable(solution: &Solution) -> usize {
+        workspace::discover(solution).unreadable.len()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn list_ignores_a_folder_walk_failure_that_a_nested_project_owns() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let locked = root.join("Networks/Child/Things");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::write(
+            root.join("twaco.toml"),
+            "[[project]]\nname = \"Parent\"\n\n[[project]]\nname = \"Child\"\nroot = \"Networks/Child\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let readable = std::fs::read_dir(&locked).is_ok();
+        let solution = Solution::load(&root.join("twaco.toml")).unwrap();
+        let listing = list(&solution);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if readable {
+            return;
+        }
+        assert!(listing.failures.is_empty(), "{listing:?}");
+    }
+
+    #[test]
+    fn list_reports_a_rejected_file_once_when_projects_share_a_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("Networks")).unwrap();
+        std::fs::write(
+            root.join("twaco.toml"),
+            "[[project]]\nname = \"A\"\n\n[[project]]\nname = \"B\"\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("Networks/Empty.xml"), "").unwrap();
+        let solution = Solution::load(&root.join("twaco.toml")).unwrap();
+        let listing = list(&solution);
+        assert_eq!(listing.failures.len(), 1, "{listing:?}");
+        assert!(listing.failures[0].path.ends_with("Empty.xml"));
+    }
+
+    #[test]
+    fn list_reports_a_nameless_network_under_a_lowercase_configured_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("networks")).unwrap();
+        std::fs::write(
+            root.join("twaco.toml"),
+            "[[project]]\nname = \"P\"\ncollections = [\"networks\"]\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("networks/NoName.xml"),
+            "<Entities><Networks><Network/></Networks></Entities>",
+        )
+        .unwrap();
+        let solution = Solution::load(&root.join("twaco.toml")).unwrap();
+        let listing = list(&solution);
+        assert_eq!(listing.failures.len(), 1, "{listing:?}");
+        assert!(listing.failures[0].path.ends_with("NoName.xml"));
+        assert!(listing.failures[0].reason.contains("no named Network"));
+    }
+
+    #[test]
+    fn converging_paths_into_one_cycle_are_reported_once() {
+        let connection = |from: &str, to: &str| Connection {
+            connection_type: "Contains".into(),
+            from: from.into(),
+            to: to.into(),
+            span: Span::new(0, 0),
+        };
+        // Two roots each reach the cycle C1 -> C2 -> C1, one directly and one through a middle node.
+        let network = Network {
+            connections: vec![
+                connection("", "R1"),
+                connection("", "R2"),
+                connection("R1", "C1"),
+                connection("R2", "M"),
+                connection("M", "C1"),
+                connection("C1", "C2"),
+                connection("C2", "C1"),
+            ],
+            ..chain(1, false)
+        };
+        let cycles: Vec<_> = forest(&network)
+            .problems
+            .into_iter()
+            .filter(|problem| matches!(problem, Problem::Cycle { .. }))
+            .collect();
+        assert_eq!(cycles.len(), 1, "{cycles:?}");
+    }
+
+    #[test]
+    fn forest_checks_a_long_chain_in_linear_time() {
+        let mut xml = String::from(
+            "<Entities><Networks><Network name=\"P.Long\" projectName=\"P\"><Connections>",
+        );
+        xml.push_str("<Connection connectionType=\"Contains\" from=\"\" to=\"N0\"></Connection>");
+        for index in 1..20_000 {
+            xml.push_str(&format!(
+                "<Connection connectionType=\"Contains\" from=\"N{}\" to=\"N{index}\"></Connection>",
+                index - 1
+            ));
+        }
+        xml.push_str("</Connections></Network></Networks></Entities>");
+        let model = parse(xml.as_bytes()).unwrap();
+        let start = std::time::Instant::now();
+        let result = forest(&model);
+        assert!(result.problems.is_empty(), "{:?}", result.problems.len());
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
+        );
     }
 }

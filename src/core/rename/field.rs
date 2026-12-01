@@ -14,7 +14,7 @@ pub(super) fn plan_field(solution: &Solution, spec: &Spec) -> Result<Plan, Renam
     let mut discovery = workspace::discover(solution);
     if !discovery.unreadable.is_empty() {
         return Err(RenameError::Unreadable {
-            files: discovery.unreadable,
+            files: crate::core::workspace::UnreadableFile::texts(&discovery.unreadable),
         });
     }
     discovery.entities.sort_by(|a, b| a.path.cmp(&b.path));

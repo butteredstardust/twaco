@@ -592,7 +592,7 @@ the plan names those referrers (transitively), and `--apply` refuses before impo
 `deploy --with-dependents` leaves them out too; MCP deploy follows the same rules.
 These are typed structural references, including configuration-table CDATA;
 prose and service scripts are ignored, and equal names in different collections stay distinct.
-`bundle --out <file>` chooses its target (and `--check` reads it); `bundle --profile <name>`
+`bundle --out <file>` chooses its target (and `--check` reads it). An explicit `--out` never replaces an existing file unless you add `--force`; the configured dist bundle is always replaced. MCP `bundle` takes `overwrite: true` for the same. `bundle --profile <name>`
 applies that profile's mashup patches (without it none apply), but a hand-imported bundle cannot
 preserve server-owned parts. `bundle --handoff` records the whole repository, so it is refused
 with any of these.
@@ -624,7 +624,8 @@ twaco adopt returned-export.xml --apply         # take safe collaborator changes
 `adopt` lays out incoming entity bytes like the destination file (or a peer in its collection
 for a new entity), retaining the repository's indentation and CDATA presentation and removing
 export-only metadata. A single-line Exporter response therefore keeps a reviewable diff.
-`twaco entity get --out` writes that importable Exporter XML as-is:
+`twaco entity get --out` writes that importable Exporter XML as-is. It refuses an existing
+file unless you pass `--force`:
 `twaco entity get Things/Acme.T --out t.xml`, then
 `twaco adopt t.xml --entity Acme.T --take theirs:Acme.T` takes the server's form of that entity.
 Pass `--rest` only to inspect the REST read and its runtime data; that representation is not
@@ -3022,7 +3023,8 @@ Specs use `component: {use: section_card, id: inputs, title: Inputs}`; commands 
 `twaco mashup recipe component Acme.Page_MU section_card center --set id=inputs --set title=Inputs`.
 Recipes plan by default. MCP exposes `components` and the same `mashup_recipe` path.
 
-`twaco mashup spec Acme.Page_MU --out adopted.page.yaml` writes a page spec offline. A mashup
+`twaco mashup spec Acme.Page_MU --out adopted.page.yaml` writes a page spec offline. It refuses
+to replace the spec or the `page.css` beside it; `--force` replaces both. A mashup
 built from a spec returns its own `page.yaml` while it still matches its baseline, and with the
 hand-edited widgets named when it does not. Any other mashup gets a readable YAML spec of
 elements (rows and columns with sizes, grids with columns, charts, buttons, filter and side

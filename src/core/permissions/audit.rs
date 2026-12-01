@@ -182,7 +182,9 @@ pub(crate) fn load(
     }
     let found = workspace::discover(solution);
     if !found.unreadable.is_empty() {
-        return Err(AuditError::Unreadable(found.unreadable));
+        return Err(AuditError::Unreadable(
+            crate::core::workspace::UnreadableFile::texts(&found.unreadable),
+        ));
     }
     let mut all = BTreeMap::new();
     for file in &found.entities {

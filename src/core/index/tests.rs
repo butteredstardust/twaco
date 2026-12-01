@@ -659,6 +659,44 @@ fn a_document_that_cannot_be_read_is_listed_and_does_not_stop_the_build() {
     assert!(index.contains(&key("Things", "P.A")));
 }
 
+#[cfg(unix)]
+#[test]
+fn an_unreadable_file_whose_path_holds_a_colon_is_listed_once_with_its_whole_path() {
+    let (_dir, root, solution) = structure();
+    write(
+        &root,
+        "Things/P: Broken.xml",
+        "<Entities><Things><Thing name=\"P.Broken\" projectName=\"P\"",
+    );
+    // A mashup whose content is not JSON reaches the index through its own reader.
+    write(
+        &root,
+        "Mashups/P: View.xml",
+        r#"<Entities><Mashups><Mashup name="P.View" projectName="P"><mashupContent><![CDATA[{not json]]></mashupContent></Mashup></Mashups></Entities>"#,
+    );
+    let index = Index::build(&solution);
+    let broken: Vec<_> = index
+        .unreadable()
+        .iter()
+        .filter(|entry| entry.what.ends_with("P: Broken.xml"))
+        .collect();
+    assert_eq!(broken.len(), 1, "{:?}", index.unreadable());
+    assert!(
+        !index
+            .unreadable()
+            .iter()
+            .any(|entry| entry.what.ends_with("/P") || entry.what == "P"),
+        "no entry is cut at the colon: {:?}",
+        index.unreadable()
+    );
+    let view: Vec<_> = index
+        .unreadable()
+        .iter()
+        .filter(|entry| entry.what.ends_with("P: View.xml"))
+        .collect();
+    assert_eq!(view.len(), 1, "{:?}", index.unreadable());
+}
+
 #[test]
 fn an_entity_defined_twice_keeps_the_first_and_says_so() {
     let (_dir, root, solution) = structure();

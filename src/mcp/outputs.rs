@@ -76,11 +76,12 @@ struct RequirementsFinding {
     referrers: Option<Vec<String>>,
 }
 
-/// `network` list or show.  The action determines whether `networks` or the hierarchy members
-/// are populated.
+/// `network` list or show.  The action determines whether `networks` and `failures` (each skipped
+/// Network file with its path and reason) or the hierarchy members are populated.
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct NetworkResult {
-    networks: Option<Vec<Value>>,
+    networks: Option<Vec<crate::core::network::Row>>,
+    failures: Option<Vec<crate::core::network::Failure>>,
     name: Option<String>,
     project: Option<String>,
     nodes: Option<usize>,

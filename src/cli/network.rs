@@ -145,40 +145,26 @@ fn model(solution: &Solution, name: &str) -> Result<network::Network, String> {
 pub(crate) fn network_cmd(solution: &Solution, command: &Network) -> u8 {
     match command {
         Network::List(list) => {
-            let mut rows = Vec::new();
-            for entry in workspace::entities(solution)
-                .into_iter()
-                .filter(|entry| entry.info.collection == "Networks")
-            {
-                match std::fs::read(&entry.path)
-                    .ok()
-                    .and_then(|bytes| network::parse(&bytes).ok())
-                {
-                    Some(model) => {
-                        let forest = network::forest(&model);
-                        let depth = forest.depth.values().copied().max().unwrap_or(0);
-                        rows.push(serde_json::json!({"name": model.name, "project": model.project, "connections": model.connections.len(), "roots": forest.roots.len(), "depth": depth}));
-                    }
-                    None => eprintln!(
-                        "{} could not read {}",
-                        style::prefix(),
-                        entry.path.display()
-                    ),
-                }
+            let listing = network::list(solution);
+            for failure in &listing.failures {
+                eprintln!(
+                    "{} could not read {}: {}",
+                    style::prefix(),
+                    failure.path,
+                    failure.reason
+                );
             }
+            let rows = &listing.rows;
             if list.json.json {
                 println!(
                     "{}",
-                    serde_json::to_string_pretty(&rows).expect("network list JSON")
+                    serde_json::to_string_pretty(rows).expect("network list JSON")
                 );
             } else {
-                for row in &rows {
+                for row in rows {
                     println!(
                         "{}  {} connections, {} roots, depth {}",
-                        row["name"].as_str().unwrap_or_default(),
-                        row["connections"],
-                        row["roots"],
-                        row["depth"]
+                        row.name, row.connections, row.roots, row.depth
                     );
                 }
             }

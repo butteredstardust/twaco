@@ -81,7 +81,14 @@ pub fn execute(
 fn select(
     solution: &Solution,
     target: &ExtractTarget,
-) -> Result<(Vec<workspace::EntityFile>, Vec<String>, bool), ExtractCommandError> {
+) -> Result<
+    (
+        Vec<workspace::EntityFile>,
+        Vec<workspace::UnreadableFile>,
+        bool,
+    ),
+    ExtractCommandError,
+> {
     let found = workspace::discover(solution);
     let mut pool = found.entities;
     if let Some(project) = &target.project {

@@ -379,8 +379,8 @@ pub(crate) struct TestUser {
     pub(crate) groups: Vec<String>,
 }
 
-/// `[package]`: an extension package's metadata. Unset, the version is 1.0.0, the group the
-/// solution's name and the minimum ThingWorx 9.0.0.
+/// `[package]`: an extension package's metadata and build deadline. Unset, the version is 1.0.0,
+/// the group the solution's name, the minimum ThingWorx 9.0.0 and the build deadline 30 minutes.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Package {
@@ -388,7 +388,22 @@ pub(crate) struct Package {
     pub(crate) group: Option<String>,
     pub(crate) vendor: Option<String>,
     pub(crate) minimum_thingworx: Option<String>,
+    /// Seconds an extension build (Gradle, Ant or npm) may run before it is killed.
+    pub(crate) build_timeout_seconds: Option<u64>,
 }
+
+impl Package {
+    /// How long an extension build may run. Defaults to 30 minutes.
+    pub(crate) fn build_timeout(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(
+            self.build_timeout_seconds
+                .unwrap_or(DEFAULT_BUILD_TIMEOUT_SECONDS),
+        )
+    }
+}
+
+/// The extension build deadline when `[package] build_timeout_seconds` is absent.
+pub(crate) const DEFAULT_BUILD_TIMEOUT_SECONDS: u64 = 1800;
 
 /// What the project validator should tolerate.
 /// Entities `twaco unused` must never report, because something outside the repository uses them.
@@ -1961,6 +1976,19 @@ name = \"Only\"
                 "should have refused {bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn the_extension_build_timeout_defaults_to_thirty_minutes() {
+        let config = solution("[[project]]\nname = \"P\"\n").unwrap();
+        assert_eq!(config.package.build_timeout().as_secs(), 1800);
+    }
+
+    #[test]
+    fn the_extension_build_timeout_parses() {
+        let config =
+            solution("[[project]]\nname = \"P\"\n[package]\nbuild_timeout_seconds = 90\n").unwrap();
+        assert_eq!(config.package.build_timeout().as_secs(), 90);
     }
 
     #[test]

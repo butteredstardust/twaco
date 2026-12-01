@@ -287,6 +287,8 @@ pub struct NewRequest {
     pub agent_description: Option<String>,
     pub display_name: Option<String>,
     pub(crate) theme_content: Option<String>,
+    /// Base64 media content read once during planning, so rendering never touches the file.
+    pub(crate) media_encoded: Option<String>,
 }
 
 impl NewRequest {
@@ -358,6 +360,7 @@ impl NewRequest {
             agent_description: None,
             display_name: None,
             theme_content: None,
+            media_encoded: None,
         }
     }
 }
@@ -754,13 +757,18 @@ fn data_thing(
     Ok(format!("{}        <Thing\n         aspect.isSystemObject=\"false\"\n         description=\"{}\"\n         documentationContent=\"\"\n         effectiveThingPackage=\"{}Thing\"\n         enabled=\"true\"\n         homeMashup=\"\"\n         identifier=\"\"\n         inheritedValueStream=\"\"\n         name=\"{}\"\n         projectName=\"{project}\"\n         published=\"false\"\n         tags=\"\"\n         thingTemplate=\"{template}\"\n         valueStream=\"\">\n{}\n{settings}\n{}\n            <PropertyBindings></PropertyBindings>\n            <RemotePropertyBindings></RemotePropertyBindings>\n            <RemoteServiceBindings></RemoteServiceBindings>\n            <RemoteEventBindings></RemoteEventBindings>\n            <AlertConfigurations></AlertConfigurations>\n            <ImplementedShapes></ImplementedShapes>\n            <ThingProperties></ThingProperties>\n        </Thing>\n{}", header("Things"), escape(&request.description)?, template, escape(&request.name)?, common_tail(&[])?.strip_suffix("\n            <ConfigurationTables></ConfigurationTables>").unwrap(), local_shape(None)?, footer("Things")))
 }
 
-fn media_xml(request: &NewRequest, project: &str) -> Result<String, IllegalXmlChar> {
+fn media_xml(
+    request: &NewRequest,
+    project: &str,
+    media_encoded: &str,
+) -> Result<String, IllegalXmlChar> {
     let tables = "            <ConfigurationTables>\n                <ConfigurationTable dataShapeName=\"\" description=\"Use Existing Flow Configuration\" isMultiRow=\"false\" name=\"UseExistingFlowConfiguration\" ordinal=\"0\"><DataShape><FieldDefinitions><FieldDefinition aspect.friendlyName=\"Connector Name\" baseType=\"STRING\" description=\"Connector Name\" name=\"connectorName\" ordinal=\"0\"></FieldDefinition><FieldDefinition aspect.friendlyName=\"Ignore SSL Errors\" baseType=\"BOOLEAN\" description=\"Ignore SSL errors\" name=\"ignoreSSLErrors\" ordinal=\"1\"></FieldDefinition></FieldDefinitions></DataShape><Rows><Row><connectorName></connectorName><ignoreSSLErrors>false</ignoreSSLErrors></Row></Rows></ConfigurationTable>\n                <ConfigurationTable dataShapeName=\"\" description=\"Content Source Connection information\" isMultiRow=\"false\" name=\"ContentSourceConnectionInformation\" ordinal=\"1\"><DataShape><FieldDefinitions><FieldDefinition aspect.defaultValue=\"none\" aspect.friendlyName=\"AuthenticationType\" aspect.selectOptions=\"none:none|basic:basic|SSO:SSO|OAuthM2M:OAuthM2M|SessionUser:SessionUser\" baseType=\"STRING\" description=\"Authentication type\" name=\"authenticationType\" ordinal=\"4\"></FieldDefinition><FieldDefinition aspect.friendlyName=\"AuthorizationServerID\" baseType=\"STRING\" description=\"Authorization Server ID\" name=\"authorizationServerId\" ordinal=\"7\"></FieldDefinition><FieldDefinition aspect.friendlyName=\"Dynamic Content\" baseType=\"BOOLEAN\" description=\"Display dynamic content from external URL\" name=\"dynamicContent\" ordinal=\"0\"></FieldDefinition><FieldDefinition aspect.friendlyName=\"Headers To Forward on POSTs\" baseType=\"STRING\" description=\"Headers to forward on dynamic content using POST\" name=\"HeadersToForward\" ordinal=\"9\"></FieldDefinition><FieldDefinition aspect.friendlyName=\"Ignore SSL Errors\" baseType=\"BOOLEAN\" description=\"Ignore SSL errors\" name=\"ignoreSSLErrors\" ordinal=\"2\"></FieldDefinition><FieldDefinition aspect.friendlyName=\"DoNotCache-CacheControl-ResponseHeader\" baseType=\"BOOLEAN\" description=\"enable No-Cache Header to initiate a clean load dynamic content\" name=\"noCacheHeaderCheckbox\" ordinal=\"10\"></FieldDefinition><FieldDefinition aspect.friendlyName=\"AuthPassword\" baseType=\"PASSWORD\" description=\"Password for basic authentication\" name=\"password\" ordinal=\"6\"></FieldDefinition><FieldDefinition aspect.friendlyName=\"TestConnectionURL\" baseType=\"STRING\" description=\"The URL to test the connection\" name=\"testUrl\" ordinal=\"8\"></FieldDefinition><FieldDefinition aspect.defaultValue=\"60.0\" aspect.friendlyName=\"Timeout\" baseType=\"NUMBER\" description=\"Timeout\" name=\"timeout\" ordinal=\"3\"></FieldDefinition><FieldDefinition aspect.friendlyName=\"URL\" baseType=\"STRING\" description=\"The URL to the content source\" name=\"url\" ordinal=\"1\"></FieldDefinition><FieldDefinition aspect.friendlyName=\"AuthUsername\" baseType=\"STRING\" description=\"Username for basic authentication\" name=\"userId\" ordinal=\"5\"></FieldDefinition></FieldDefinitions></DataShape><Rows><Row><HeadersToForward></HeadersToForward><authenticationType><![CDATA[none]]></authenticationType><authorizationServerId></authorizationServerId><dynamicContent>false</dynamicContent><ignoreSSLErrors>false</ignoreSSLErrors><noCacheHeaderCheckbox>false</noCacheHeaderCheckbox><password></password><testUrl></testUrl><timeout>60.0</timeout><url></url><userId></userId></Row></Rows></ConfigurationTable>\n                <ConfigurationTable dataShapeName=\"\" description=\"List of authorization server scopes\" isMultiRow=\"true\" name=\"AuthorizationServerScopesSettings\" ordinal=\"2\"><DataShape><FieldDefinitions><FieldDefinition baseType=\"STRING\" description=\"A single scope for the authorization server.\" name=\"scope\" ordinal=\"0\"></FieldDefinition></FieldDefinitions></DataShape><Rows></Rows></ConfigurationTable>\n                <ConfigurationTable dataShapeName=\"\" description=\"SSL Connection Configuration\" isMultiRow=\"false\" name=\"SSLConnectionConfiguration\" ordinal=\"3\"><DataShape><FieldDefinitions><FieldDefinition aspect.friendlyName=\"SSLKeyStorePassword\" baseType=\"PASSWORD\" description=\"SSL Keystore Password\" name=\"SSLKeyStorePassword\" ordinal=\"2\"></FieldDefinition><FieldDefinition aspect.friendlyName=\"SSLKeyStorePath\" baseType=\"STRING\" description=\"Absolute path to the client SSL keystore\" name=\"SSLKeyStorePath\" ordinal=\"1\"></FieldDefinition><FieldDefinition aspect.friendlyName=\"SSLTrustStorePassword\" baseType=\"PASSWORD\" description=\"SSL Truststore Password\" name=\"SSLTrustStorePassword\" ordinal=\"4\"></FieldDefinition><FieldDefinition aspect.friendlyName=\"SSLTrustStorePath\" baseType=\"STRING\" description=\"Absolute path to the SSL client truststore\" name=\"SSLTrustStorePath\" ordinal=\"3\"></FieldDefinition></FieldDefinitions></DataShape><Rows><Row><SSLKeyStorePassword></SSLKeyStorePassword><SSLKeyStorePath></SSLKeyStorePath><SSLTrustStorePassword></SSLTrustStorePassword><SSLTrustStorePath></SSLTrustStorePath></Row></Rows></ConfigurationTable>\n                <ConfigurationTable dataShapeName=\"\" description=\"Session User Configuration\" isMultiRow=\"false\" name=\"SessionUserConfigurationTable\" ordinal=\"4\"><DataShape><FieldDefinitions><FieldDefinition aspect.friendlyName=\"SessionUserQueryParameter\" baseType=\"STRING\" description=\"Session User Query Parameter\" name=\"SessionUserQueryParameter\" ordinal=\"1\"></FieldDefinition></FieldDefinitions></DataShape><Rows><Row><SessionUserQueryParameter></SessionUserQueryParameter></Row></Rows></ConfigurationTable>\n            </ConfigurationTables>";
     let common_tail = common_tail(&[])?;
     let common = common_tail
         .strip_suffix("\n            <ConfigurationTables></ConfigurationTables>")
         .unwrap();
-    Ok(format!("{}        <MediaEntity description=\"{}\" documentationContent=\"\" homeMashup=\"\" name=\"{}\" projectName=\"{project}\" tags=\"\">\n{common}\n{tables}\n            <content>{}</content>\n        </MediaEntity>\n{}", header("MediaEntities"), escape(&request.description)?, escape(&request.name)?, cdata(&media_content(request.file.as_ref().expect("validated media")).expect("validated media")), footer("MediaEntities")))
+    let content = cdata(media_encoded);
+    Ok(format!("{}        <MediaEntity description=\"{}\" documentationContent=\"\" homeMashup=\"\" name=\"{}\" projectName=\"{project}\" tags=\"\">\n{common}\n{tables}\n            <content>{content}</content>\n        </MediaEntity>\n{}", header("MediaEntities"), escape(&request.description)?, escape(&request.name)?, footer("MediaEntities")))
 }
 
 fn style_content(request: &NewRequest) -> String {
@@ -861,7 +869,15 @@ pub(crate) fn color(value: &str) -> Result<String, NewError> {
     )))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread read a media file. Lets a test prove planning reads it once.
+    static MEDIA_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(crate) fn media_content(path: &Path) -> Result<String, NewError> {
+    #[cfg(test)]
+    MEDIA_READS.with(|reads| reads.set(reads.get() + 1));
     let bytes = std::fs::read(path)
         .map_err(|error| NewError::Invalid(format!("{}: {error}", path.display())))?;
     if bytes.len() > 10 * 1024 * 1024 {
@@ -1277,7 +1293,7 @@ fn make_xml(
     duration: Option<u64>,
     cron: Option<&str>,
     script: Option<&str>,
-) -> Result<String, IllegalXmlChar> {
+) -> Result<String, NewError> {
     let desc = escape(&request.description)?;
     let name = escape(&request.name)?;
     let common = common_tail(visibility)?;
@@ -1331,7 +1347,13 @@ fn make_xml(
             "ValueStream",
             data_thing_settings("ValueStream", None, &[], &[]),
         )?,
-        Kind::Media => media_xml(request, project)?,
+        Kind::Media => media_xml(
+            request,
+            project,
+            request.media_encoded.as_deref().ok_or_else(|| {
+                NewError::Invalid("media content was not read; plan the media entity again".into())
+            })?,
+        )?,
         Kind::Style => plain_entity(
             "StyleDefinitions",
             "StyleDefinition",
@@ -1373,7 +1395,7 @@ fn make_xml(
         Kind::Thing | Kind::Timer | Kind::Scheduler => {
             let (template, builtin_package) = match request.kind { Kind::Timer => ("Timer", "TimerThing"), Kind::Scheduler => ("Scheduler", "SchedulerThing"), _ => (request.template.as_deref().unwrap_or("GenericThing"), "ConfiguredThing") };
             let package = if request.kind == Kind::Thing {
-                template_package(solution, template, &mut BTreeSet::new()).or_else(|| (template == "GenericThing").then(|| "ConfiguredThing".into()))
+                template_package(solution, template).or_else(|| (template == "GenericThing").then(|| "ConfiguredThing".into()))
             } else { Some(builtin_package.into()) };
             let package_attribute = package.map(|p| escape(&p).map(|p| format!("         effectiveThingPackage=\"{p}\"\n"))).transpose()?.unwrap_or_default();
             let setting = match request.kind { Kind::Timer => scheduler_settings(Kind::Timer, !request.disabled, request.run_as.as_deref().unwrap_or(""), &crate::core::number::java_text("NUMBER", &duration.unwrap().to_string()).expect("duration is a finite number")), Kind::Scheduler => scheduler_settings(Kind::Scheduler, !request.disabled, request.run_as.as_deref().unwrap_or(""), cron.unwrap()), _ => template_tables(solution, template)?.unwrap_or_else(|| "            <ConfigurationTables></ConfigurationTables>".into()) };
@@ -1389,16 +1411,22 @@ fn make_xml(
     })
 }
 
-fn template_package(
-    solution: &Solution,
-    template: &str,
-    seen: &mut BTreeSet<String>,
-) -> Option<String> {
-    if !seen.insert(template.into()) {
-        return None;
+/// Find the Thing package of a template. Discover the repository once, then follow the
+/// `baseThingTemplate` chain in a loop. A cycle in the chain returns `None`.
+fn template_package(solution: &Solution, template: &str) -> Option<String> {
+    let mut files = std::collections::BTreeMap::new();
+    for file in workspace::entities(solution) {
+        if file.info.collection == "ThingTemplates" {
+            files.entry(file.info.name).or_insert(file.path);
+        }
     }
-    if let Some(file) = entity_file(solution, "ThingTemplates", template) {
-        let bytes = std::fs::read(file.path).ok()?;
+    let mut seen = BTreeSet::new();
+    let mut template = template.to_string();
+    while let Some(path) = files.get(&template) {
+        if !seen.insert(template.clone()) {
+            return None;
+        }
+        let bytes = std::fs::read(path).ok()?;
         let tokens = scan::scan(&bytes).ok()?;
         let token = tokens.tokens.iter().find(|token| {
             matches!(token.kind, scan::Kind::Start | scan::Kind::Empty)
@@ -1419,8 +1447,9 @@ fn template_package(
                 return Some(value);
             }
         }
-        return template_package(solution, &attr("baseThingTemplate")?, seen);
+        template = attr("baseThingTemplate")?;
     }
+    let template = template.as_str();
     types::cached_platform(solution)
         .and_then(|p| {
             p.templates
@@ -1628,12 +1657,13 @@ pub(crate) fn plan(solution: &Solution, request: &NewRequest) -> Result<Plan, Ne
     } else if !request.indexes.is_empty() {
         return Err(NewError::Invalid("--index is only for data-table".into()));
     }
+    let mut media_encoded = None;
     if request.kind == Kind::Media {
         let path = request
             .file
             .as_deref()
             .ok_or_else(|| NewError::Invalid("media needs --file".into()))?;
-        media_content(path)?;
+        media_encoded = Some(media_content(path)?);
     }
     if matches!(request.kind, Kind::Style | Kind::State) {
         validate_style(solution, request)?;
@@ -1721,6 +1751,7 @@ pub(crate) fn plan(solution: &Solution, request: &NewRequest) -> Result<Plan, Ne
         _ => None,
     };
     let mut rendered = request.clone();
+    rendered.media_encoded = media_encoded;
     if request.kind == Kind::Theme {
         if let Some(from) = &request.from {
             let source = entity_file(solution, "StyleThemes", from).ok_or_else(|| {
@@ -2400,6 +2431,7 @@ mod tests {
             agent_description: None,
             display_name: None,
             theme_content: None,
+            media_encoded: None,
         }
     }
 
@@ -2627,6 +2659,40 @@ mod tests {
         assert!(std::str::from_utf8(&plans[5].entity)
             .unwrap()
             .contains("<![CDATA[0 0 2 * * ?]]>"));
+    }
+
+    /// Planning reads the media file once. Removing it afterwards cannot panic or change the
+    /// planned content, and a request that skipped planning returns an error.
+    #[test]
+    fn media_is_read_once_and_rendering_never_reads_the_file() {
+        let (_dir, solution) = fixture();
+        let image = solution.root.join("pixel.png");
+        let png = base64::engine::general_purpose::STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNg+A8AAAEBAQBcDQotAAAAAElFTkSuQmCC")
+            .unwrap();
+        std::fs::write(&image, &png).unwrap();
+        let mut media = request(Kind::Media, "Acme.Orders.Pixel_MD");
+        media.file = Some(image.clone());
+        MEDIA_READS.with(|reads| reads.set(0));
+        let plan = plan(&solution, &media).unwrap();
+        assert_eq!(
+            MEDIA_READS.with(std::cell::Cell::get),
+            1,
+            "planning must read the media file exactly once"
+        );
+        std::fs::remove_file(&image).unwrap();
+        let xml = String::from_utf8(plan.entity).unwrap();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&png);
+        assert!(
+            xml.contains(&format!("<content><![CDATA[{encoded}]]></content>")),
+            "{xml}"
+        );
+
+        let error = make_xml(&solution, &media, "app", &[], &[], None, None, None).unwrap_err();
+        assert!(
+            error.to_string().contains("plan the media entity again"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -3427,11 +3493,11 @@ mod tests {
             .contains("twaco deploy"));
         std::fs::remove_file(solution.root.join("app/ThingTemplates/Acme.Template.xml")).unwrap();
         assert_eq!(
-            template_package(&solution, "Acme.Template", &mut BTreeSet::new()).as_deref(),
+            template_package(&solution, "Acme.Template").as_deref(),
             Some("Acme.CachedPackage")
         );
         std::fs::remove_file(solution.root.join(".twaco/platform.json")).unwrap();
-        assert!(template_package(&solution, "Acme.Template", &mut BTreeSet::new()).is_none());
+        assert!(template_package(&solution, "Acme.Template").is_none());
         std::fs::write(solution.root.join("app/ThingTemplates/Acme.Template.xml"),r#"<Entities><ThingTemplates><ThingTemplate name="Acme.Template" projectName="Acme.Orders"/></ThingTemplates></Entities>"#).unwrap();
         let unknown = plan(&solution, &request).unwrap();
         assert!(!String::from_utf8(unknown.entity)
@@ -3439,9 +3505,49 @@ mod tests {
             .contains("effectiveThingPackage"));
         std::fs::write(solution.root.join("app/ThingTemplates/Acme.Template.xml"),r#"<Entities><ThingTemplates><ThingTemplate name="Acme.Template" projectName="Acme.Orders" effectiveThingPackage="Acme.Effective"/></ThingTemplates></Entities>"#).unwrap();
         assert_eq!(
-            template_package(&solution, "Acme.Template", &mut BTreeSet::new()).as_deref(),
+            template_package(&solution, "Acme.Template").as_deref(),
             Some("Acme.Effective")
         );
+    }
+
+    fn write_template(solution: &Solution, name: &str, attributes: &str) {
+        std::fs::write(
+            solution
+                .root
+                .join(format!("app/ThingTemplates/{name}.xml")),
+            format!(
+                "<Entities><ThingTemplates><ThingTemplate name=\"{name}\" projectName=\"Acme.Orders\" {attributes}/></ThingTemplates></Entities>"
+            ),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn template_package_follows_a_long_chain_without_recursion() {
+        let (_dir, solution) = fixture();
+        let length = 2000;
+        for index in 0..length {
+            let attributes = if index + 1 == length {
+                "thingPackage=\"Acme.Deep\"".to_string()
+            } else {
+                format!("baseThingTemplate=\"T{}\"", index + 1)
+            };
+            write_template(&solution, &format!("T{index}"), &attributes);
+        }
+        let started = std::time::Instant::now();
+        assert_eq!(
+            template_package(&solution, "T0").as_deref(),
+            Some("Acme.Deep")
+        );
+        assert!(started.elapsed() < std::time::Duration::from_secs(20));
+    }
+
+    #[test]
+    fn template_package_stops_on_a_template_cycle() {
+        let (_dir, solution) = fixture();
+        write_template(&solution, "A", "baseThingTemplate=\"B\"");
+        write_template(&solution, "B", "baseThingTemplate=\"A\"");
+        assert!(template_package(&solution, "A").is_none());
     }
 
     #[test]

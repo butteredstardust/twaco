@@ -165,7 +165,59 @@ pub struct Discovery {
     /// Candidate files that could not be read or parsed. A repository is full of XML that is
     /// not an entity export, and that is silent by design -- but a file that *looks* like one
     /// and will not parse is a defect, not a thing to skip past.
-    pub unreadable: Vec<String>,
+    pub unreadable: Vec<UnreadableFile>,
+    /// Files under a configured collection folder that are not entity exports: an empty file,
+    /// or a document that holds no named entity. Discovery skips them without a word. A caller
+    /// that expects one collection to be complete reads them to name what is missing.
+    pub rejected: Vec<RejectedFile>,
+}
+
+/// A candidate file that discovery skipped as not an entity, with the collection folder it
+/// was found under, exactly as the project configures it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RejectedFile {
+    pub path: PathBuf,
+    pub collection: String,
+}
+
+/// A file or folder that discovery could not read, with the reason.
+///
+/// Callers read `path` and `reason` directly. Display renders `path: reason`, the text the
+/// command line and the JSON reports show. Nothing parses that text back apart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnreadableFile {
+    pub path: PathBuf,
+    pub reason: String,
+    /// The collection folder, as the owning project configures it, under which discovery found
+    /// the file. Absent when the file belongs to no collection walk.
+    pub collection: Option<String>,
+}
+
+impl UnreadableFile {
+    pub fn new(path: impl Into<PathBuf>, reason: impl fmt::Display) -> Self {
+        Self {
+            path: path.into(),
+            reason: reason.to_string(),
+            collection: None,
+        }
+    }
+
+    /// Record the collection folder the owning project found this file under.
+    pub fn under(mut self, collection: &str) -> Self {
+        self.collection = Some(collection.to_string());
+        self
+    }
+
+    /// The rendered `path: reason` lines, for output that carries plain text.
+    pub fn texts(list: &[Self]) -> Vec<String> {
+        list.iter().map(ToString::to_string).collect()
+    }
+}
+
+impl fmt::Display for UnreadableFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.path.display(), self.reason)
+    }
 }
 
 /// Whether a collection's absent entities may be outside this repository's readable scope.
@@ -189,11 +241,13 @@ pub fn discover(solution: &Solution) -> Discovery {
     for project in &solution.projects {
         let (paths, failures) = entity_paths(solution, project);
         found.unreadable.extend(failures);
-        for path in paths {
+        for (path, collection) in paths {
             let bytes = match std::fs::read(&path) {
                 Ok(b) => b,
                 Err(e) => {
-                    found.unreadable.push(format!("{}: {e}", path.display()));
+                    found
+                        .unreadable
+                        .push(UnreadableFile::new(&path, e).under(&collection));
                     continue;
                 }
             };
@@ -208,7 +262,7 @@ pub fn discover(solution: &Solution) -> Discovery {
             {
                 found
                     .unreadable
-                    .push(format!("{}: {LEGACY_GADGET_DIAGNOSTIC}", path.display()));
+                    .push(UnreadableFile::new(&path, LEGACY_GADGET_DIAGNOSTIC).under(&collection));
             }
             match entity::parse(&bytes) {
                 Ok(info) => found
@@ -218,27 +272,35 @@ pub fn discover(solution: &Solution) -> Discovery {
                 // collection) still holds entities: skipping it would lose them quietly.
                 Err(entity::ParseFailureKind::NotAnEntity) if super::imports::entities_in_xml(&bytes).is_ok() => found
                     .unreadable
-                    .push(format!("{}: an export whose first collection holds no entity; keep one entity per file", path.display())),
+                    .push(UnreadableFile::new(&path, "an export whose first collection holds no entity; keep one entity per file").under(&collection)),
                 // Not an entity export: a sidecar fragment, a localization table, someone's
                 // notes. Expected, and not worth a word -- except for the REST read older
                 // versions of `entity get` wrote in place of an Importer export.
                 Err(entity::ParseFailureKind::NotAnEntity) => {
-                    if let Some((collection, element, name)) = bare_entity_read(&bytes) {
-                        found.unreadable.push(format!(
-                            "{}: a bare <{element}> without the <Entities> export wrapper (a REST read, which the Importer ignores); fetch it again with `twaco entity get {collection}/{name} --out {}`",
-                            path.display(),
-                            path.display(),
-                        ));
+                    if let Some((read_collection, element, name)) = bare_entity_read(&bytes) {
+                        found.unreadable.push(UnreadableFile::new(
+                            &path,
+                            format!(
+                                "a bare <{element}> without the <Entities> export wrapper (a REST read, which the Importer ignores); fetch it again with `twaco entity get {read_collection}/{name} --out {}`",
+                                path.display(),
+                            ),
+                        ).under(&collection));
+                    } else {
+                        found.rejected.push(RejectedFile { path, collection });
                     }
                 }
                 Err(entity::ParseFailureKind::Scan(e)) => {
-                    found.unreadable.push(format!("{}: {e}", path.display()))
+                    found
+                        .unreadable
+                        .push(UnreadableFile::new(&path, e).under(&collection))
                 }
             }
         }
     }
     found.entities.sort_by(|a, b| a.path.cmp(&b.path));
-    found.unreadable.sort();
+    // Sort by the rendered text, not by (path, reason). Path order compares per component, so
+    // it would put `a/b` before `a.xml`, unlike the text order reports show.
+    found.unreadable.sort_by_cached_key(ToString::to_string);
     found
 }
 
@@ -293,7 +355,7 @@ pub fn projects_json(solution: &Solution) -> Result<Value, super::config::Config
     Ok(json!({
         "solution": solution.solution.name,
         "projects": projects,
-        "unreadable": found.unreadable,
+        "unreadable": found.unreadable.iter().map(ToString::to_string).collect::<Vec<_>>(),
         "misfiled": misfiled,
     }))
 }
@@ -370,7 +432,10 @@ pub(crate) fn unread_folders(solution: &Solution) -> Vec<(String, usize)> {
 }
 
 /// Candidate entity file paths for one project, and the folders that could not be read.
-fn entity_paths(solution: &Solution, project: &Project) -> (Vec<PathBuf>, Vec<String>) {
+fn entity_paths(
+    solution: &Solution,
+    project: &Project,
+) -> (Vec<(PathBuf, String)>, Vec<UnreadableFile>) {
     let root = solution.project_root(project);
     let mut wanted: Vec<&str> = if project.collections.is_empty() {
         KNOWN_COLLECTIONS.to_vec()
@@ -385,11 +450,15 @@ fn entity_paths(solution: &Solution, project: &Project) -> (Vec<PathBuf>, Vec<St
     for collection in wanted {
         // Recursive: a project is free to file entities in subfolders of a collection, and a
         // flat read would make those invisible rather than reporting them.
-        collect_xml(&root.join(collection), &mut out, &mut failures);
+        let mut paths = Vec::new();
+        let mut walked = Vec::new();
+        collect_xml(&root.join(collection), &mut paths, &mut walked);
+        out.extend(paths.into_iter().map(|path| (path, collection.to_string())));
+        failures.extend(walked.into_iter().map(|failure| failure.under(collection)));
     }
     // A project at `.` also sees every nested project folder while walking its collection
-    // trees. The more specific configured root owns those files.
-    out.retain(|path| {
+    // trees. The more specific configured root owns those files, and the failures to walk them.
+    let owned = |path: &Path| {
         !solution.projects.iter().any(|other| {
             if other.name == project.name {
                 return false;
@@ -397,7 +466,9 @@ fn entity_paths(solution: &Solution, project: &Project) -> (Vec<PathBuf>, Vec<St
             let other_root = solution.project_root(other);
             other_root != root && other_root.starts_with(&root) && path.starts_with(other_root)
         })
-    });
+    };
+    out.retain(|(path, _)| owned(path));
+    failures.retain(|failure| owned(&failure.path));
     out.sort();
     (out, failures)
 }
@@ -405,12 +476,12 @@ fn entity_paths(solution: &Solution, project: &Project) -> (Vec<PathBuf>, Vec<St
 /// Every `.xml` under `dir`. A link is reported rather than followed, so nothing outside the
 /// project is read as its own; a folder that cannot be read is reported, not skipped. A
 /// collection folder that does not exist is simply empty.
-pub(crate) fn collect_xml(dir: &Path, out: &mut Vec<PathBuf>, failures: &mut Vec<String>) {
+pub(crate) fn collect_xml(dir: &Path, out: &mut Vec<PathBuf>, failures: &mut Vec<UnreadableFile>) {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
         Err(e) => {
-            failures.push(format!("{}: {e}", dir.display()));
+            failures.push(UnreadableFile::new(dir, e));
             return;
         }
     };
@@ -418,7 +489,7 @@ pub(crate) fn collect_xml(dir: &Path, out: &mut Vec<PathBuf>, failures: &mut Vec
         let entry = match entry {
             Ok(entry) => entry,
             Err(e) => {
-                failures.push(format!("{}: {e}", dir.display()));
+                failures.push(UnreadableFile::new(dir, e));
                 continue;
             }
         };
@@ -426,14 +497,14 @@ pub(crate) fn collect_xml(dir: &Path, out: &mut Vec<PathBuf>, failures: &mut Vec
         let kind = match entry.file_type() {
             Ok(kind) => kind,
             Err(e) => {
-                failures.push(format!("{}: {e}", path.display()));
+                failures.push(UnreadableFile::new(&path, e));
                 continue;
             }
         };
         if kind.is_symlink() {
-            failures.push(format!(
-                "{}: a link; twaco does not follow links",
-                path.display()
+            failures.push(UnreadableFile::new(
+                &path,
+                "a link; twaco does not follow links",
             ));
         } else if kind.is_dir() {
             collect_xml(&path, out, failures);
@@ -769,6 +840,29 @@ fn write_if_changed(path: &Path, wanted: Vec<u8>) -> Result<bool, WorkspaceError
     Ok(true)
 }
 
+/// Whether two paths name the same place, compared in absolute form (and without case on
+/// Windows). A path that does not exist yet compares by its absolute spelling.
+pub fn same_path(left: &Path, right: &Path) -> bool {
+    fn comparable(path: &Path) -> String {
+        let absolute = std::fs::canonicalize(path).unwrap_or_else(|_| {
+            if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                std::env::current_dir()
+                    .unwrap_or_else(|_| PathBuf::from("."))
+                    .join(path)
+            }
+        });
+        let text = absolute.to_string_lossy();
+        if cfg!(windows) {
+            text.to_ascii_lowercase()
+        } else {
+            text.into_owned()
+        }
+    }
+    comparable(left) == comparable(right)
+}
+
 /// Replace an entity document in one step. Same reasoning as `write_lf`, without the newline
 /// normalisation: an entity's bytes are exactly what the splice produced.
 pub fn write_entity(path: &Path, bytes: &[u8]) -> Result<(), WorkspaceError> {
@@ -788,23 +882,7 @@ pub fn write_entity(path: &Path, bytes: &[u8]) -> Result<(), WorkspaceError> {
 pub(crate) fn atomic_replace(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     #[cfg(test)]
     crate::xml_oracle::check_write(path, bytes);
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let temporary = parent.join(format!(
-        ".{}.{}-{nanos}-{}.twaco-tmp",
-        path.file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-        std::process::id(),
-        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-    ));
+    let (parent, temporary) = temporary_beside(path);
     let result = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -848,6 +926,190 @@ pub(crate) fn rename_over(from: &Path, to: &Path) -> std::io::Result<()> {
             result => return result,
         }
     }
+}
+
+/// The directory of `path` and an unpredictable hidden temporary name inside it.
+fn temporary_beside(path: &Path) -> (&Path, std::path::PathBuf) {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let temporary = parent.join(format!(
+        ".{}.{}-{nanos}-{}.twaco-tmp",
+        path.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        std::process::id(),
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+    ));
+    (parent, temporary)
+}
+
+/// Create a file that must not exist, in one step: the way twaco writes an output without
+/// `--force`.
+///
+/// A check before the write is not enough, because a file can appear before the rename. The bytes
+/// go to a synced temporary as in `atomic_replace`. A hard link then publishes it. The link fails
+/// with `AlreadyExists` when anything (a file, a link) holds the name, so an existing file is never
+/// replaced. The temporary is removed whatever happens. A filesystem without hard links returns
+/// its own error and writes nothing.
+pub(crate) fn atomic_create(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    atomic_create_with_permissions(path, bytes, None)
+}
+
+/// `atomic_create`, and the created file gets `permissions` when given.
+///
+/// WARNING: With `Some`, on Unix the temporary is created with mode 0600 before it holds any
+/// byte. It takes `permissions` after the write and before publication. A secret never sits in a
+/// file that others can read. With `None`, the file gets the default permissions.
+pub(crate) fn atomic_create_with_permissions(
+    path: &Path,
+    bytes: &[u8],
+    permissions: Option<std::fs::Permissions>,
+) -> std::io::Result<()> {
+    #[cfg(test)]
+    crate::xml_oracle::check_write(path, bytes);
+    let (parent, temporary) = temporary_beside(path);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if permissions.is_some() {
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    }
+    let result = options
+        .open(&temporary)
+        .and_then(|mut file| {
+            std::io::Write::write_all(&mut file, bytes).and_then(|()| file.sync_all())
+        })
+        .and_then(|()| match permissions {
+            Some(permissions) => std::fs::set_permissions(&temporary, permissions),
+            None => Ok(()),
+        })
+        .and_then(|()| std::fs::hard_link(&temporary, path));
+    let _ = std::fs::remove_file(&temporary);
+    if result.is_ok() {
+        sync_directory(parent);
+    }
+    result
+}
+
+/// Move `from` to `to` in one step, and refuse when `to` exists.
+///
+/// A single rename moves the very file at `from`, so an edit that replaces `from` meanwhile is
+/// never lost. The target never replaces anything: an existing target fails the call with
+/// `AlreadyExists`. WARNING: There is no fallback. A system or file system without such a rename
+/// fails with `Unsupported`, because a link followed by a remove deletes an edit saved between
+/// the two calls. The directories above `to` must exist.
+pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    rename_excl(from, to)
+}
+
+/// The error for a system that cannot move a file without replacing: it names the way out.
+/// Windows always has `MoveFileExW`, so it never returns this error.
+#[cfg(not(windows))]
+fn unsupported_move() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "this file system cannot move a file without replacing; move the file by hand",
+    )
+}
+
+/// One atomic rename that fails when `to` exists. Returns `Unsupported` when the system cannot
+/// do that.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn rename_excl(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    const RENAME_NOREPLACE: libc::c_uint = 1;
+    let invalid = |_| std::io::Error::from(std::io::ErrorKind::InvalidInput);
+    let from = std::ffi::CString::new(from.as_os_str().as_bytes()).map_err(invalid)?;
+    let to = std::ffi::CString::new(to.as_os_str().as_bytes()).map_err(invalid)?;
+    // SAFETY: both pointers are NUL-terminated strings that outlive the call. The raw system
+    // call avoids a minimum C library version.
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            from.as_ptr(),
+            libc::AT_FDCWD,
+            to.as_ptr(),
+            RENAME_NOREPLACE,
+        )
+    };
+    if result == 0 {
+        return Ok(());
+    }
+    Err(map_excl_error(std::io::Error::last_os_error()))
+}
+
+/// An old kernel or a file system without the flag reports `Unsupported`.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn map_excl_error(error: std::io::Error) -> std::io::Error {
+    match error.raw_os_error() {
+        Some(libc::EINVAL | libc::ENOSYS | libc::ENOTSUP) => unsupported_move(),
+        _ => error,
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn rename_excl(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let invalid = |_| std::io::Error::from(std::io::ErrorKind::InvalidInput);
+    let from = std::ffi::CString::new(from.as_os_str().as_bytes()).map_err(invalid)?;
+    let to = std::ffi::CString::new(to.as_os_str().as_bytes()).map_err(invalid)?;
+    // SAFETY: both pointers are NUL-terminated strings that outlive the call.
+    let result = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
+    if result == 0 {
+        return Ok(());
+    }
+    Err(map_excl_error(std::io::Error::last_os_error()))
+}
+
+/// A file system without exclusive rename reports `Unsupported`.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn map_excl_error(error: std::io::Error) -> std::io::Error {
+    match error.raw_os_error() {
+        Some(libc::ENOTSUP) => unsupported_move(),
+        _ => error,
+    }
+}
+
+#[cfg(windows)]
+fn rename_excl(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_FILE_EXISTS};
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+    let wide = |path: &Path| -> Vec<u16> { path.as_os_str().encode_wide().chain([0]).collect() };
+    let (from, to) = (wide(from), wide(to));
+    // SAFETY: both buffers are NUL-terminated and outlive the call. Flags 0 omit
+    // `MOVEFILE_REPLACE_EXISTING`, so an existing target fails the call.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } != 0 {
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    match error.raw_os_error().map(i64::from) {
+        Some(code)
+            if code == i64::from(ERROR_ALREADY_EXISTS) || code == i64::from(ERROR_FILE_EXISTS) =>
+        {
+            Err(std::io::ErrorKind::AlreadyExists.into())
+        }
+        _ => Err(error),
+    }
+}
+
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios",
+    windows
+)))]
+fn rename_excl(_from: &Path, _to: &Path) -> std::io::Result<()> {
+    Err(unsupported_move())
 }
 
 /// Make a rename in `directory` durable. On Unix the new name is only on disk once the directory
@@ -1039,6 +1301,83 @@ mod tests {
                 0o750
             );
         }
+    }
+
+    #[test]
+    fn atomic_create_writes_a_new_file_and_never_replaces_an_existing_one() {
+        let dir_guard = tempfile::tempdir().unwrap();
+        let dir = dir_guard.path();
+        let target = dir.join("new.txt");
+        atomic_create(&target, b"one").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"one");
+        assert_eq!(hidden_temporaries(dir), 0);
+        let error = atomic_create(&target, b"two").unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&target).unwrap(), b"one");
+        assert_eq!(hidden_temporaries(dir), 0);
+        // A directory at the name is refused too.
+        std::fs::create_dir(dir.join("folder")).unwrap();
+        assert!(atomic_create(&dir.join("folder"), b"x").is_err());
+        assert!(dir.join("folder").is_dir());
+        assert_eq!(hidden_temporaries(dir), 0);
+    }
+
+    #[test]
+    fn rename_no_replace_moves_the_same_file_and_refuses_an_existing_target() {
+        let dir_guard = tempfile::tempdir().unwrap();
+        let dir = dir_guard.path();
+        let (from, to) = (dir.join("from.txt"), dir.join("to.txt"));
+        std::fs::write(&from, b"source").unwrap();
+        #[cfg(unix)]
+        let inode = std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&from).unwrap());
+        rename_no_replace(&from, &to).unwrap();
+        assert!(!from.exists());
+        assert_eq!(std::fs::read(&to).unwrap(), b"source");
+        // The target is the source's own file, not a copy.
+        #[cfg(unix)]
+        assert_eq!(
+            std::os::unix::fs::MetadataExt::ino(&std::fs::metadata(&to).unwrap()),
+            inode
+        );
+        // A second move onto the existing target is refused and changes nothing.
+        std::fs::write(&from, b"other").unwrap();
+        let error = rename_no_replace(&from, &to).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&from).unwrap(), b"other");
+        assert_eq!(std::fs::read(&to).unwrap(), b"source");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_missing_no_replace_rename_reports_unsupported_and_tells_the_user_what_to_do() {
+        let error = unsupported_move();
+        assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+        assert!(
+            error.to_string().contains("move the file by hand"),
+            "{error}"
+        );
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[test]
+    fn linux_errors_that_mean_no_exclusive_rename_map_to_unsupported() {
+        for code in [libc::EINVAL, libc::ENOSYS, libc::ENOTSUP] {
+            let mapped = map_excl_error(std::io::Error::from_raw_os_error(code));
+            assert_eq!(mapped.kind(), std::io::ErrorKind::Unsupported, "{code}");
+            assert!(mapped.to_string().contains("by hand"), "{code}");
+        }
+        let other = map_excl_error(std::io::Error::from_raw_os_error(libc::EEXIST));
+        assert_eq!(other.kind(), std::io::ErrorKind::AlreadyExists);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[test]
+    fn macos_enotsup_maps_to_unsupported_and_other_errors_pass() {
+        let mapped = map_excl_error(std::io::Error::from_raw_os_error(libc::ENOTSUP));
+        assert_eq!(mapped.kind(), std::io::ErrorKind::Unsupported);
+        assert!(mapped.to_string().contains("by hand"), "{mapped}");
+        let other = map_excl_error(std::io::Error::from_raw_os_error(libc::EEXIST));
+        assert_eq!(other.kind(), std::io::ErrorKind::AlreadyExists);
     }
 
     fn file(name: &str, project: &str, path: &str) -> EntityFile {
@@ -1276,7 +1615,7 @@ mod tests {
         let discovered_bare = root.join(".").join("StyleThemes").join("Acme.Theme.xml");
 
         assert_eq!(
-            found.unreadable,
+            UnreadableFile::texts(&found.unreadable),
             [format!(
                 "{}: a bare <StyleTheme> without the <Entities> export wrapper (a REST read, which the Importer ignores); fetch it again with `twaco entity get StyleThemes/Acme.Theme --out {}`",
                 discovered_bare.display(),

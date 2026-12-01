@@ -710,8 +710,9 @@ pub(crate) fn bundle_tool(
         out: arguments
             .out
             .as_ref()
-            .map(|out| in_path(solution, out))
+            .map(|out| bundle_out(solution, out, arguments.dry_run))
             .transpose()?,
+        force: arguments.overwrite,
         profile: arguments.profile.as_ref().cloned(),
         mode: if arguments.dry_run {
             Mode::Plan
@@ -721,9 +722,42 @@ pub(crate) fn bundle_tool(
         lock_label: "mcp bundle",
     };
     let mut notices = commands::Notices::default();
-    let outcome =
-        commands::bundle::execute(solution, &request, &mut notices).map_err(ToolError::coded)?;
+    let outcome = commands::bundle::execute(solution, &request, &mut notices).map_err(|error| {
+        match error {
+            // Core names the CLI flag. An MCP caller needs the argument.
+            commands::bundle::BundleCommandError::Exists(path) => ToolError::with(
+                ErrorCode::AlreadyExists,
+                format!(
+                    "{} exists; pass overwrite: true to replace it",
+                    relative(solution, &path)
+                ),
+            ),
+            other => ToolError::coded(other),
+        }
+    })?;
     Ok(bundle_json(solution, &outcome, &notices))
+}
+
+/// The `out` target of a bundle call, given relative to the solution.
+///
+/// A dry run reads the target. An existing target must resolve inside the solution to a regular
+/// file, so a link to a FIFO or device is refused. A write keeps parent containment only: core
+/// decides whether an existing file is replaced.
+fn bundle_out(
+    solution: &Solution,
+    relative: &str,
+    dry_run: bool,
+) -> Result<std::path::PathBuf, ToolError> {
+    let target = out_path(solution, relative, true)?;
+    if dry_run && target.exists() {
+        let real = in_path(solution, relative)?;
+        if !real.is_file() {
+            return Err(ToolError::invalid(format!(
+                "{relative} is not a regular file"
+            )));
+        }
+    }
+    Ok(target)
 }
 
 /// A bundle build or check as `--json` and MCP report it.
@@ -940,7 +974,7 @@ pub(crate) fn export_tool(
         action: ExportAction::Xml {
             what,
             out,
-            force: true,
+            force: arguments.overwrite,
         },
         profile,
     };
@@ -993,7 +1027,7 @@ pub(crate) fn package_tool(
             action,
             project: arguments.project.as_ref().cloned(),
             out,
-            force: true,
+            force: arguments.overwrite,
         },
     )
     .map_err(ToolError::coded)?;
@@ -1075,13 +1109,14 @@ pub(crate) fn ext_new_tool(
             sdk.as_deref()
         },
     };
-    let plan = if arguments.widget {
-        crate::core::ext_widget::new_widget(&folder, &options)
-    } else {
-        crate::core::ext_new::new_extension(&folder, &options)
-    }
-    .map_err(ToolError::invalid)?;
-    scaffold_result(plan, arguments.dry_run)
+    let plan = || {
+        if arguments.widget {
+            crate::core::ext_widget::new_widget(&folder, &options)
+        } else {
+            crate::core::ext_new::new_extension(&folder, &options)
+        }
+    };
+    scaffold_result(&folder, &plan, arguments.dry_run)
 }
 
 pub(crate) fn ext_add_tool(
@@ -1108,42 +1143,49 @@ pub(crate) fn ext_add_tool(
     } else {
         arguments.name.clone()
     };
-    let plan = crate::core::ext_new::add(
-        &folder,
-        &crate::core::ext_new::AddOptions {
-            kind,
-            name: &name,
-            package: arguments.package.as_deref(),
-            base: arguments.base.as_deref(),
-            description: arguments.description.as_deref(),
-        },
-    )
-    .map_err(ToolError::invalid)?;
-    scaffold_result(plan, arguments.dry_run)
+    let plan = || {
+        crate::core::ext_new::add(
+            &folder,
+            &crate::core::ext_new::AddOptions {
+                kind,
+                name: &name,
+                package: arguments.package.as_deref(),
+                base: arguments.base.as_deref(),
+                description: arguments.description.as_deref(),
+            },
+        )
+    };
+    scaffold_result(&folder, &plan, arguments.dry_run)
 }
 
-fn scaffold_result(plan: crate::core::ext_new::Plan, dry_run: bool) -> Result<Value, ToolError> {
-    if !dry_run {
-        plan.apply()
-            .map_err(|error| ToolError::with(ErrorCode::IoError, error))?;
-    }
-    let mut value = serde_json::to_value(&plan).expect("a plan serialises");
+fn scaffold_result(
+    root: &std::path::Path,
+    plan: crate::core::commands::ext::Planner<'_>,
+    dry_run: bool,
+) -> Result<Value, ToolError> {
+    use crate::core::commands::ext as command;
+    let outcome = command::scaffold(
+        command::ScaffoldRequest {
+            root: root.to_path_buf(),
+            plan,
+            apply: !dry_run,
+        },
+        &crate::core::ext_build::gradle_wrapper,
+    )
+    .map_err(ToolError::coded)?;
+    let plan = &outcome.plan;
+    let mut value = serde_json::to_value(plan).expect("a plan serialises");
     value["ok"] = json!(true);
     value["dry_run"] = json!(dry_run);
-    value["applied"] = json!(!dry_run);
+    value["applied"] = json!(outcome.applied);
     value["root"] = json!(plan.root.display().to_string());
-    if !dry_run {
-        // A new Gradle project gets its wrapper, so it builds where Gradle is not installed.
-        if plan.files.iter().any(|write| write.path == "build.gradle")
-            && !plan.root.join("gradlew").exists()
-        {
-            match crate::core::ext_build::gradle_wrapper(&plan.root) {
-                Ok(command) => value["wrapper"] = json!(command),
-                Err(error) => value["wrapper_error"] = json!(error),
-            }
-        }
-        let check = crate::core::ext_check::check(&plan.root);
-        value["check"] = serde_json::to_value(&check).expect("a report serialises");
+    match &outcome.wrapper {
+        Some(Ok(command)) => value["wrapper"] = json!(command),
+        Some(Err(error)) => value["wrapper_error"] = json!(error),
+        None => {}
+    }
+    if let Some(check) = &outcome.check {
+        value["check"] = serde_json::to_value(check).expect("a report serialises");
     }
     Ok(value)
 }
@@ -1157,17 +1199,20 @@ pub(crate) fn ext_build_tool(
         Some(given) if !given.trim().is_empty() => (super::in_path_in(root, given)?, given.clone()),
         _ => (root.to_path_buf(), ".".to_string()),
     };
-    let check = crate::core::ext_check::check(&folder);
-    if !check.findings.is_empty() {
-        return Err(ToolError::invalid(format!(
+    use crate::core::commands::ext as command;
+    // Everything here is local: a build tool that failed, or a zip that is not a package.
+    let built = command::build(&command::BuildRequest {
+        root: folder,
+        shown,
+    })
+    .map_err(|error| match error {
+        command::BuildError::Check(check) => ToolError::invalid(format!(
             "ext check finds {} problem(s); fix them first:\n{}",
             check.findings.len(),
             crate::core::ext_check::render(&check).trim_end()
-        )));
-    }
-    // Everything here is local: a build tool that failed, or a zip that is not a package.
-    let built = crate::core::ext_build::build(&folder, &shown)
-        .map_err(|error| ToolError::with(ErrorCode::InvalidData, error))?;
+        )),
+        error => ToolError::coded(error),
+    })?;
     let mut value = serde_json::to_value(&built).expect("a build serialises");
     value["ok"] = json!(true);
     value["passed"] = json!(built.problems.is_empty());

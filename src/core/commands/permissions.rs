@@ -134,7 +134,9 @@ where
     };
     let found = workspace::discover(solution);
     if !found.unreadable.is_empty() {
-        return Err(PermissionsCommandError::Unreadable(found.unreadable));
+        return Err(PermissionsCommandError::Unreadable(
+            crate::core::workspace::UnreadableFile::texts(&found.unreadable),
+        ));
     }
     let derived = permissions::derived::Derived::read(&found.entities)
         .map_err(|e| PermissionsCommandError::Unreadable(vec![e.to_string()]))?;

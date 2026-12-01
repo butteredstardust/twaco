@@ -1426,24 +1426,3 @@ fn display_relative(solution: &Solution, path: &Path) -> String {
         .display()
         .to_string()
 }
-
-pub(crate) fn same_path(left: &Path, right: &Path) -> bool {
-    fn comparable(path: &Path) -> String {
-        let absolute = std::fs::canonicalize(path).unwrap_or_else(|_| {
-            if path.is_absolute() {
-                path.to_path_buf()
-            } else {
-                std::env::current_dir()
-                    .unwrap_or_else(|_| PathBuf::from("."))
-                    .join(path)
-            }
-        });
-        let text = absolute.to_string_lossy();
-        if cfg!(windows) {
-            text.to_ascii_lowercase()
-        } else {
-            text.into_owned()
-        }
-    }
-    comparable(left) == comparable(right)
-}

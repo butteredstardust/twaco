@@ -4459,7 +4459,59 @@
             "array",
             "null"
           ],
-          "items": true
+          "items": {
+            "description": "One repository Network in `network list`.",
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "project": {
+                "type": "string"
+              },
+              "connections": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "roots": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "depth": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "name",
+              "project",
+              "connections",
+              "roots",
+              "depth"
+            ]
+          }
+        },
+        "failures": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "description": "A Network file that `list` skipped.",
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "reason"
+            ]
+          }
         },
         "name": {
           "type": [
@@ -4559,7 +4611,7 @@
         }
       },
       "type": "object",
-      "description": "`network` list or show.  The action determines whether `networks` or the hierarchy members\nare populated."
+      "description": "`network` list or show.  The action determines whether `networks` and `failures` (each skipped\nNetwork file with its path and reason) or the hierarchy members are populated."
     }
   },
   {
@@ -11219,6 +11271,10 @@
         "out": {
           "description": "Write or check this bundle path inside the solution instead of [bundle]'s dist target.",
           "type": "string"
+        },
+        "overwrite": {
+          "type": "boolean",
+          "default": false
         },
         "profile": {
           "description": "Apply this profile's mashup patches from twaco.toml; without it, none apply.",

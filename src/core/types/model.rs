@@ -138,7 +138,14 @@ impl Model {
 }
 
 pub(crate) fn load_model(solution: &Solution) -> (Model, Vec<String>) {
-    let (mut model, mut skipped) = load_model_from(&workspace::discover(solution));
+    let (model, skipped) = load_model_typed(solution);
+    (model, workspace::UnreadableFile::texts(&skipped))
+}
+
+/// [`load_model`] with each skipped file as its path and reason, so a caller never splits the
+/// rendered `path: reason` text, which breaks on a path that holds `: `.
+pub(crate) fn load_model_typed(solution: &Solution) -> (Model, Vec<workspace::UnreadableFile>) {
+    let (mut model, mut skipped) = load_model_from_typed(&workspace::discover(solution));
     let (extensions, shapes, extension_skipped) = super::super::extension_source::load(solution);
     // A solution export always wins over a configured extension. Earlier extension entries win.
     for entity in extensions {
@@ -168,7 +175,16 @@ pub(crate) fn load_model(solution: &Solution) -> (Model, Vec<String>) {
 }
 
 /// [`load_model`] over a scan already made.
+#[cfg(test)]
 pub(crate) fn load_model_from(discovered: &workspace::Discovery) -> (Model, Vec<String>) {
+    let (model, skipped) = load_model_from_typed(discovered);
+    (model, workspace::UnreadableFile::texts(&skipped))
+}
+
+/// [`load_model_from`] with each skipped file as its path and reason.
+pub(crate) fn load_model_from_typed(
+    discovered: &workspace::Discovery,
+) -> (Model, Vec<workspace::UnreadableFile>) {
     let mut model = Model::default();
     let mut skipped = discovered.unreadable.clone();
     for file in &discovered.entities {
@@ -182,7 +198,7 @@ pub(crate) fn load_model_from(discovered: &workspace::Discovery) -> (Model, Vec<
         let bytes = match std::fs::read(&file.path) {
             Ok(bytes) => bytes,
             Err(error) => {
-                skipped.push(format!("{}: {error}", file.path.display()));
+                skipped.push(workspace::UnreadableFile::new(&file.path, error));
                 continue;
             }
         };
@@ -192,7 +208,7 @@ pub(crate) fn load_model_from(discovered: &workspace::Discovery) -> (Model, Vec<
                 model.entities.push(entity);
             }
             Ok(Parsed::DataShape(shape)) => model.data_shapes.push(shape),
-            Err(error) => skipped.push(format!("{}: {error}", file.path.display())),
+            Err(error) => skipped.push(workspace::UnreadableFile::new(&file.path, error)),
         }
     }
     model

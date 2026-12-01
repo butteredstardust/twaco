@@ -212,7 +212,9 @@ where
     let entity =
         workspace::resolve(&found.entities, &request.entity).map_err(PushCommandError::Resolve)?;
     if !found.unreadable.is_empty() {
-        return Err(PushCommandError::Unreadable(found.unreadable));
+        return Err(PushCommandError::Unreadable(
+            crate::core::workspace::UnreadableFile::texts(&found.unreadable),
+        ));
     }
     let bytes = std::fs::read(&entity.path).map_err(|why| PushCommandError::Read {
         path: entity.path.clone(),

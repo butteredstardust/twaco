@@ -297,7 +297,9 @@ where
     }
     let found = workspace::discover(solution);
     if request.refuse_unreadable && !found.unreadable.is_empty() {
-        return Err(StatusCommandError::Unreadable(found.unreadable));
+        return Err(StatusCommandError::Unreadable(
+            crate::core::workspace::UnreadableFile::texts(&found.unreadable),
+        ));
     }
     let repository_entities = found.entities.clone();
     let mut pool = found.entities;
@@ -379,7 +381,7 @@ where
         return Ok(StatusOutcome {
             statuses,
             failures,
-            unreadable: found.unreadable,
+            unreadable: crate::core::workspace::UnreadableFile::texts(&found.unreadable),
             recorded: None,
             pruned: Vec::new(),
             ancestor,
@@ -409,7 +411,7 @@ where
     Ok(StatusOutcome {
         statuses,
         failures,
-        unreadable: found.unreadable,
+        unreadable: crate::core::workspace::UnreadableFile::texts(&found.unreadable),
         recorded,
         pruned,
         ancestor,

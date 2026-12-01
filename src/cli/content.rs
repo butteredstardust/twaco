@@ -779,12 +779,14 @@ pub(crate) fn ext_new_cmd(args: &Ext) -> u8 {
             sdk.as_deref()
         },
     };
-    let plan = if scaffold.widget {
-        twaco::core::ext_widget::new_widget(&root, &options)
-    } else {
-        twaco::core::ext_new::new_extension(&root, &options)
+    let plan = || {
+        if scaffold.widget {
+            twaco::core::ext_widget::new_widget(&root, &options)
+        } else {
+            twaco::core::ext_new::new_extension(&root, &options)
+        }
     };
-    finish_scaffold(args, plan)
+    finish_scaffold(args, &root, &plan)
 }
 
 /// `twaco ext add <kind> <name>`: a template, shape, resource, widget or jar in a project.
@@ -824,40 +826,46 @@ pub(crate) fn ext_add_cmd(args: &Ext) -> u8 {
         .dir
         .clone()
         .unwrap_or_else(|| std::path::PathBuf::from("."));
-    let plan = twaco::core::ext_new::add(
-        &root,
-        &twaco::core::ext_new::AddOptions {
-            kind,
-            name,
-            package: scaffold.package.as_deref(),
-            base: scaffold.base.as_deref(),
-            description: scaffold.description.as_deref(),
-        },
-    );
-    finish_scaffold(args, plan)
+    let plan = || {
+        twaco::core::ext_new::add(
+            &root,
+            &twaco::core::ext_new::AddOptions {
+                kind,
+                name,
+                package: scaffold.package.as_deref(),
+                base: scaffold.base.as_deref(),
+                description: scaffold.description.as_deref(),
+            },
+        )
+    };
+    finish_scaffold(args, &root, &plan)
 }
 
-fn finish_scaffold(args: &Ext, plan: Result<twaco::core::ext_new::Plan, String>) -> u8 {
-    let plan = match plan {
-        Ok(plan) => plan,
+fn finish_scaffold(
+    args: &Ext,
+    root: &std::path::Path,
+    plan: twaco::core::commands::ext::Planner<'_>,
+) -> u8 {
+    let outcome = match twaco::core::commands::ext::scaffold(
+        twaco::core::commands::ext::ScaffoldRequest {
+            root: root.to_path_buf(),
+            plan,
+            apply: args.apply.apply,
+        },
+        &twaco::core::ext_build::gradle_wrapper,
+    ) {
+        Ok(outcome) => outcome,
         Err(error) => {
             eprintln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
-    let applied = args.apply.apply;
-    if applied {
-        if let Err(error) = plan.apply() {
-            eprintln!("{} {error}", style::prefix());
-            return FAILED;
-        }
-    }
-    // A new Gradle project gets its wrapper, so it builds where Gradle is not installed.
-    let wrapper = (applied
-        && plan.files.iter().any(|write| write.path == "build.gradle")
-        && !plan.root.join("gradlew").exists())
-    .then(|| twaco::core::ext_build::gradle_wrapper(&plan.root));
-    let check = applied.then(|| twaco::core::ext_check::check(&plan.root));
+    let twaco::core::commands::ext::ScaffoldOutcome {
+        plan,
+        applied,
+        wrapper,
+        check,
+    } = outcome;
     if args.json.json {
         let mut value = serde_json::to_value(&plan).expect("a plan serialises");
         value["root"] = serde_json::json!(plan.root.display().to_string());
@@ -937,17 +945,17 @@ pub(crate) fn ext_build_cmd(args: &Ext) -> u8 {
         );
         return FAILED;
     }
-    let check = twaco::core::ext_check::check(&root);
-    if !check.findings.is_empty() {
-        print!("{}", twaco::core::ext_check::render(&check));
-        eprintln!(
-            "{} ext check finds problems; fix them first",
-            style::prefix()
-        );
-        return FAILED;
-    }
-    let built = match twaco::core::ext_build::build(&root, &shown) {
+    let request = twaco::core::commands::ext::BuildRequest { root, shown };
+    let built = match twaco::core::commands::ext::build(&request) {
         Ok(built) => built,
+        Err(twaco::core::commands::ext::BuildError::Check(check)) => {
+            print!("{}", twaco::core::ext_check::render(&check));
+            eprintln!(
+                "{} ext check finds problems; fix them first",
+                style::prefix()
+            );
+            return FAILED;
+        }
         Err(error) => {
             eprintln!("{} {error}", style::prefix());
             return FAILED;

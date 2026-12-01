@@ -5,37 +5,110 @@
 //! so that `ext check` passes on the result. metadata.xml is edited as text: the entry goes into
 //! its collection with the indentation already there, and nothing else in the file changes.
 
+use super::codes::{Coded, ErrorCode};
+use super::config::{ConfigError, Solution};
 use super::ext_check::{declarations, jar_names};
+use super::lock;
 use super::scan::escape_attribute;
 use serde::Serialize;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-/// Replace `path` with `bytes` whole: written beside it under a name no other file has, then
-/// renamed over it.
-pub(crate) fn replace_whole(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    use std::io::Write as _;
-    let failed = |error: std::io::Error| format!("cannot write {}: {error}", path.display());
-    let name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let folder = path.parent().unwrap_or(Path::new("."));
-    let mut temporary = tempfile::Builder::new()
-        .prefix(&format!(".{name}."))
-        .suffix(".twaco")
-        .tempfile_in(folder)
-        .map_err(failed)?;
-    temporary.write_all(bytes).map_err(failed)?;
-    // Through the workspace's rename, which outlasts a scanner holding the file on Windows.
-    let temporary = temporary
-        .into_temp_path()
-        .keep()
-        .map_err(|error| failed(error.error))?;
-    super::workspace::rename_over(&temporary, path).map_err(|error| {
-        let _ = std::fs::remove_file(&temporary);
-        failed(error)
-    })
+/// Why no workspace lock could be chosen or taken for an extension project.
+#[derive(Debug, thiserror::Error)]
+pub enum ScopeError {
+    /// A `twaco.toml` above the project exists but cannot be used. A guess could take the wrong lock.
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    #[error(transparent)]
+    Lock(#[from] lock::LockError),
+}
+
+impl Coded for ScopeError {
+    fn code(&self) -> ErrorCode {
+        match self {
+            Self::Config(error) => error.code(),
+            Self::Lock(error) => error.code(),
+        }
+    }
+}
+
+/// Take the workspace lock that covers a project folder, or none when nothing can hold one.
+///
+/// A relative `root` is read against the current directory.
+///
+/// The solution that contains the folder gives the lock. Without a solution, an existing
+/// extension project locks itself. A folder to create is not locked: it must stay empty.
+/// A `twaco.toml` that cannot be read is an error, not a missing solution.
+pub(crate) fn lock_for(
+    root: &Path,
+    command: &str,
+) -> Result<Option<lock::WorkspaceLock>, ScopeError> {
+    let base = std::env::current_dir().map_err(|error| lock::LockError::Io {
+        path: root.to_path_buf(),
+        why: error.to_string(),
+    })?;
+    lock_in(&base, root, command)
+}
+
+/// `lock_for` with the base for a relative `root` given, so a test needs no current directory.
+pub(crate) fn lock_in(
+    base: &Path,
+    root: &Path,
+    command: &str,
+) -> Result<Option<lock::WorkspaceLock>, ScopeError> {
+    let root = absolute(base, root);
+    let mut start = root.as_path();
+    while !start.exists() {
+        match start.parent() {
+            Some(parent) => start = parent,
+            None => return Ok(None),
+        }
+    }
+    match Solution::discover(start) {
+        Ok(solution) => return Ok(Some(lock::acquire_for(&solution, command)?)),
+        Err(ConfigError::NotFound { .. }) => {}
+        Err(error) => return Err(error.into()),
+    }
+    if root.join("configfiles/metadata.xml").is_file() || root.join("metadata.xml").is_file() {
+        return Ok(Some(lock::acquire(&root, command, &[])?));
+    }
+    Ok(None)
+}
+
+/// `root` joined to `base` when relative, with `.` and `..` resolved and links followed.
+///
+/// A `..` that follows a link names the link target's parent, not the link's parent, so a lexical
+/// pop could select the lock of another folder. This resolves each `..` against the real path.
+/// A folder that does not exist cannot be canonicalised: its names stay as given, below the real
+/// path of the deepest folder that exists.
+fn absolute(base: &Path, root: &Path) -> PathBuf {
+    let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut clean = PathBuf::new();
+    for component in base.join(root).components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                clean = real(&clean);
+                clean.pop();
+            }
+            other => clean.push(other),
+        }
+    }
+    let mut tail = Vec::new();
+    let mut head = clean.as_path();
+    while !head.exists() {
+        match (head.file_name(), head.parent()) {
+            (Some(name), Some(parent)) => {
+                tail.push(name.to_os_string());
+                head = parent;
+            }
+            _ => return clean,
+        }
+    }
+    let mut found = real(head);
+    found.extend(tail.iter().rev());
+    found
 }
 
 /// One file a plan writes.
@@ -62,21 +135,26 @@ pub struct Plan {
 
 impl Plan {
     /// Write every file, creating the folders it needs: a new file only where none is, an
-    /// update only over what was planned from, replaced whole. On a failure the files it made
-    /// are removed again.
+    /// update only over what was planned from, replaced whole.
+    ///
+    /// WARNING: No rollback. An editor may have replaced a file already written, so a failure
+    /// leaves every written file in place. The error names the files created before it.
     pub fn apply(&self) -> Result<(), String> {
         let mut made = Vec::new();
-        let result = self.write_all(&mut made);
-        if result.is_err() {
-            for path in made.iter().rev() {
-                let _ = std::fs::remove_file(path);
+        self.write_all(&mut made).map_err(|error| {
+            if made.is_empty() {
+                error
+            } else {
+                let names: Vec<String> = made.iter().map(|p| p.display().to_string()).collect();
+                format!(
+                    "{error}; already created and left in place: {}",
+                    names.join(", ")
+                )
             }
-        }
-        result
+        })
     }
 
     fn write_all(&self, made: &mut Vec<PathBuf>) -> Result<(), String> {
-        use std::io::Write as _;
         for write in &self.files {
             let path = self.root.join(&write.path);
             if let Some(parent) = path.parent() {
@@ -87,19 +165,16 @@ impl Plan {
                 |error: std::io::Error| format!("cannot write {}: {error}", path.display());
             match &write.original {
                 None => {
-                    let mut file = std::fs::OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(&path)
-                        .map_err(failed)?;
+                    // Whole or not at all: a killed process leaves no partial file to block a
+                    // retry. A refused name is not pushed, so cleanup never removes it.
+                    crate::core::workspace::atomic_create(&path, &write.bytes).map_err(failed)?;
                     made.push(path.clone());
-                    file.write_all(&write.bytes).map_err(failed)?;
                 }
                 Some(original) => {
                     if std::fs::read(&path).ok().as_ref() != Some(original) {
                         return Err(format!("{} changed since it was read", write.path));
                     }
-                    replace_whole(&path, &write.bytes)?;
+                    crate::core::workspace::atomic_replace(&path, &write.bytes).map_err(failed)?;
                 }
             }
         }
@@ -1071,6 +1146,64 @@ mod tests {
     }
 
     #[test]
+    fn creating_over_an_existing_file_is_refused_and_a_scaffold_leaves_no_temporary() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("Acme_Pumps");
+        let plan = new_extension(&root, &options("Acme_Pumps")).unwrap();
+        let first = plan
+            .files
+            .iter()
+            .find(|write| write.action == "create")
+            .unwrap();
+        let existing = root.join(&first.path);
+        std::fs::create_dir_all(existing.parent().unwrap()).unwrap();
+        std::fs::write(&existing, b"mine").unwrap();
+        let error = plan.write_all(&mut Vec::new()).unwrap_err();
+        assert!(error.contains("cannot write"), "{error}");
+        assert_eq!(std::fs::read(&existing).unwrap(), b"mine");
+        // A refused apply never replaces the file that held the name.
+        assert!(plan.apply().is_err());
+        assert_eq!(std::fs::read(&existing).unwrap(), b"mine");
+
+        let clean = temporary.path().join("Clean");
+        new_extension(&clean, &options("Clean"))
+            .unwrap()
+            .apply()
+            .unwrap();
+        let mut stack = vec![clean];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                assert!(!path.to_string_lossy().ends_with(".twaco-tmp"), "{path:?}");
+                if path.is_dir() {
+                    stack.push(path);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_failed_apply_keeps_the_files_it_made_and_names_them() {
+        let temporary = tempfile::tempdir().unwrap();
+        let root = temporary.path().join("Acme_Pumps");
+        let plan = new_extension(&root, &options("Acme_Pumps")).unwrap();
+        let creates: Vec<&Write> = plan
+            .files
+            .iter()
+            .filter(|write| write.action == "create")
+            .collect();
+        assert!(creates.len() >= 2);
+        // The last file's name is taken by a folder, so its write fails after the others.
+        let blocked = root.join(&creates[creates.len() - 1].path);
+        std::fs::create_dir_all(&blocked).unwrap();
+        let error = plan.apply().unwrap_err();
+        assert!(error.contains("left in place"), "{error}");
+        let first = root.join(&creates[0].path);
+        assert!(error.contains(&first.display().to_string()), "{error}");
+        assert!(first.is_file(), "the created file stays");
+    }
+
+    #[test]
     fn a_new_project_with_one_of_everything_passes_ext_check() {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path().join("Acme_Pumps");
@@ -1289,7 +1422,7 @@ mod tests {
     }
 
     #[test]
-    fn an_apply_over_a_changed_metadata_xml_is_refused_and_undone() {
+    fn an_apply_over_a_changed_metadata_xml_is_refused_and_keeps_the_new_files() {
         let temporary = tempfile::tempdir().unwrap();
         let root = temporary.path().join("A");
         new_extension(&root, &options("A"))
@@ -1315,7 +1448,77 @@ mod tests {
         std::fs::write(&metadata, &edited).unwrap();
         let error = plan.apply().unwrap_err();
         assert!(error.contains("changed since it was read"), "{error}");
-        assert!(!root.join("ui/gauge/gauge.ide.js").exists());
+        let kept = root.join("ui/gauge/gauge.ide.js");
+        assert!(kept.exists(), "no rollback");
+        assert!(error.contains(&kept.display().to_string()), "{error}");
         assert_eq!(std::fs::read_to_string(&metadata).unwrap(), edited);
+    }
+
+    mod locking {
+        use super::super::*;
+
+        fn solution(dir: &Path) -> Solution {
+            std::fs::write(dir.join("twaco.toml"), "[[project]]\nname = \"P\"\n").unwrap();
+            std::fs::create_dir_all(dir.join("Acme/configfiles")).unwrap();
+            std::fs::write(dir.join("Acme/configfiles/metadata.xml"), "<Entities/>").unwrap();
+            Solution::load(&dir.join("twaco.toml")).unwrap()
+        }
+
+        fn held(result: Result<Option<lock::WorkspaceLock>, ScopeError>) -> bool {
+            matches!(result, Err(ScopeError::Lock(lock::LockError::Held { .. })))
+        }
+
+        #[test]
+        fn a_relative_new_folder_in_a_solution_takes_the_solution_lock() {
+            let dir = tempfile::tempdir().unwrap();
+            let solution = solution(dir.path());
+            let _held = lock::acquire_for(&solution, "other").unwrap();
+            assert!(held(lock_in(dir.path(), Path::new("New"), "test")));
+        }
+
+        #[test]
+        fn a_dot_inside_a_project_takes_the_enclosing_solution_lock() {
+            let dir = tempfile::tempdir().unwrap();
+            let solution = solution(dir.path());
+            let _held = lock::acquire_for(&solution, "other").unwrap();
+            let project = dir.path().join("Acme");
+            assert!(held(lock_in(&project, Path::new("."), "test")));
+            std::fs::create_dir_all(project.join("sub")).unwrap();
+            assert!(held(lock_in(&project.join("sub"), Path::new(".."), "test")));
+        }
+
+        #[test]
+        fn a_relative_project_outside_a_solution_takes_its_own_lock() {
+            let dir = tempfile::tempdir().unwrap();
+            solution(dir.path());
+            std::fs::remove_file(dir.path().join("twaco.toml")).unwrap();
+            let project = dir.path().join("Acme");
+            let _held = lock::acquire(&project, "other", &[]).unwrap();
+            assert!(held(lock_in(&project, Path::new("."), "test")));
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn a_dot_dot_after_a_link_takes_the_lock_of_the_real_parent() {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path().join("A");
+            std::fs::create_dir_all(home.join("inner/deep")).unwrap();
+            let solution = solution(&home);
+            let _held = lock::acquire_for(&solution, "other").unwrap();
+            std::fs::create_dir_all(dir.path().join("B")).unwrap();
+            std::os::unix::fs::symlink(home.join("inner/deep"), dir.path().join("B/link")).unwrap();
+            // Lexically `B/link/../x` is `B/x`, outside any solution. Really it is `A/inner/x`.
+            assert!(held(lock_in(dir.path(), Path::new("B/link/../x"), "test")));
+            // A new folder below the link is below the real folder.
+            assert!(held(lock_in(dir.path(), Path::new("B/link/x"), "test")));
+        }
+
+        #[test]
+        fn a_folder_to_create_outside_a_solution_takes_no_lock() {
+            let dir = tempfile::tempdir().unwrap();
+            assert!(lock_in(dir.path(), Path::new("New"), "test")
+                .unwrap()
+                .is_none());
+        }
     }
 }

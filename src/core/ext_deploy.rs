@@ -146,9 +146,9 @@ where
         (None, _) => None,
     };
     let bump = wanted.map(|parts| format!("{local} -> {}", show_version(parts)));
-    // npm writes the new version into the lock file as it builds; it goes back with package.json.
-    // Each lock file as it was, or `None` when there was none: one the failed attempt created
-    // goes again.
+    // WARNING: A failed run never restores or removes a lock file. An editor or package manager
+    // may change one legitimately during a long build. Each lock file as it was, or `None` when
+    // there was none, so the error can name the ones the run changed or created.
     let locks: Vec<(PathBuf, Option<Vec<u8>>)> = match identity.source {
         Source::PackageJson => [
             "package-lock.json",
@@ -168,30 +168,51 @@ where
     let sending = match wanted {
         Some(parts) if request.apply => {
             let version = show_version(parts);
-            write_version(&root, &identity, &version)?;
+            write_version(solution, &root, &identity, &local, &version, key)?;
             version
         }
         _ => local.clone(),
     };
+    // Names (never contents) of the lock files the run changed, removed or created.
+    let touched = || -> String {
+        let names = |created: bool| -> Vec<String> {
+            locks
+                .iter()
+                .filter(|(path, before)| {
+                    let now = std::fs::read(path).ok();
+                    match before {
+                        None => created && now.is_some(),
+                        Some(bytes) => !created && now.as_ref() != Some(bytes),
+                    }
+                })
+                .filter_map(|(path, _)| path.file_name())
+                .map(|name| name.to_string_lossy().into_owned())
+                .collect()
+        };
+        let mut note = String::new();
+        for (verb, list) in [("changed", names(false)), ("created", names(true))] {
+            if !list.is_empty() {
+                note.push_str(&format!(
+                    "\n(the failed run {verb} {}; twaco leaves the lock files as they are)",
+                    list.join(", ")
+                ));
+            }
+        }
+        note
+    };
     // Until the server has the package, a failure puts the version back.
     let bumped = sending != local;
     let undo = |error: String| -> String {
+        let error = format!("{error}{}", touched());
         if !bumped {
             return error;
         }
-        for (path, before) in &locks {
-            match (before, std::fs::read(path).ok()) {
-                (Some(bytes), now) if now.as_ref() != Some(bytes) => {
-                    let _ = super::ext_new::replace_whole(path, bytes);
-                }
-                (None, Some(_)) => {
-                    let _ = std::fs::remove_file(path);
-                }
-                _ => {}
-            }
-        }
-        match write_version(&root, &identity, &local) {
-            Ok(()) => format!("{error}\n({key} is {local} again)"),
+        match restore_version(solution, &root, &identity, &sending, &local) {
+            Ok(None) => format!("{error}\n({key} is {local} again)"),
+            Ok(Some(now)) => format!(
+                "{error}\n({key} is {now} now, not {sending}: something changed it during the \
+                 run, so twaco does not put it back to {local})"
+            ),
             Err(why) => {
                 format!("{error}\n(and putting {key} back to {local} failed: {why})")
             }
@@ -199,7 +220,8 @@ where
     };
     let build = if request.build {
         let _phase = progress::phase(progress, "building the extension", Some(1));
-        let commands = ext_build::make(&root, &identity).map_err(undo)?;
+        let commands =
+            ext_build::make(&root, &identity, solution.package.build_timeout()).map_err(undo)?;
         progress.advance(1);
         Some(commands.join(" && "))
     } else {
@@ -274,18 +296,22 @@ where
                     {
                         undo(error)
                     }
-                    Ok(_) => format!("{error}\n(the server has {package} {sending}; {key} stays)"),
+                    Ok(_) => format!(
+                        "{error}{}\n(the server has {package} {sending}; {key} stays)",
+                        touched()
+                    ),
                     Err(_) => format!(
-                "{error}\n(the server could not be asked whether it has {package} {sending}; \
-                         {key} stays {sending})"
-            ),
+                        "{error}{}\n(the server could not be asked whether it has {package} \
+                         {sending}; {key} stays {sending})",
+                        touched()
+                    ),
                 }
             })?;
     deployed.validated = true;
     deployed.applied = imported.applied;
     deployed.queued = imported.queued;
     if imported.applied && !imported.queued {
-        let shown = extensions::show(&remote, &package).map_err(|e| e.to_string())?;
+        let shown = extensions::show(&remote, &package).map_err(|e| format!("{e}{}", touched()))?;
         let listed: Vec<&str> = shown
             .extensions
             .iter()
@@ -339,7 +365,60 @@ fn show_version([major, minor, patch]: [u64; 3]) -> String {
 }
 
 /// Write `version` where the project keeps it.
-fn write_version(root: &Path, identity: &Identity, version: &str) -> Result<(), String> {
+///
+/// The workspace lock is held for the whole read-modify-write, so a locked `ext add` cannot
+/// replace metadata.xml between the read and the write. It is released before the caller goes on.
+///
+/// Refuses, and writes nothing, when the version on disk is not `read`. The bump was computed
+/// from `read`, so another writer's version must not be overwritten with a stale bump.
+fn write_version(
+    solution: &Solution,
+    root: &Path,
+    identity: &Identity,
+    read: &str,
+    version: &str,
+    key: &str,
+) -> Result<(), String> {
+    let _held = hold(solution, root)?;
+    let now = ext_build::identity(root)?.version;
+    if now != read {
+        return Err(format!(
+            "{key} changed from {read} to {now} during this run; twaco wrote nothing. \
+             Run the command again."
+        ));
+    }
+    write_version_held(root, identity, version)
+}
+
+/// Put the version back to `to`, unless it is no longer `bumped`.
+///
+/// Reads the current version under the workspace lock. A version that is not `bumped` belongs to
+/// another writer, so nothing is written and that version is returned.
+fn restore_version(
+    solution: &Solution,
+    root: &Path,
+    identity: &Identity,
+    bumped: &str,
+    to: &str,
+) -> Result<Option<String>, String> {
+    let _held = hold(solution, root)?;
+    let now = ext_build::identity(root)?.version;
+    if now != bumped {
+        return Ok(Some(now));
+    }
+    write_version_held(root, identity, to).map(|()| None)
+}
+
+/// The workspace lock that covers the extension folder.
+fn hold(solution: &Solution, root: &Path) -> Result<super::lock::WorkspaceLock, String> {
+    match super::ext_new::lock_for(root, "ext deploy").map_err(|e| e.to_string())? {
+        Some(held) => Ok(held),
+        None => super::lock::acquire_for(solution, "ext deploy").map_err(|e| e.to_string()),
+    }
+}
+
+/// Write the version while the caller holds the workspace lock.
+fn write_version_held(root: &Path, identity: &Identity, version: &str) -> Result<(), String> {
     match &identity.source {
         Source::Metadata(path) => set_version(root, path, version),
         Source::PackageJson => {
@@ -355,7 +434,7 @@ fn write_version(root: &Path, identity: &Identity, version: &str) -> Result<(), 
                 _ => None,
             };
             super::ext_widget::set_version(root, version).map_err(|error| match &before {
-                Some(bytes) => match super::ext_new::replace_whole(&metadata, bytes) {
+                Some(bytes) => match replace(&metadata, bytes) {
                     Ok(()) => error,
                     Err(why) => format!("{error}; and putting metadata.xml back failed: {why}"),
                 },
@@ -441,7 +520,8 @@ fn properties_with_version(text: &[u8], version: &str) -> Option<Vec<u8>> {
 }
 
 fn replace(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    super::ext_new::replace_whole(path, bytes)
+    super::workspace::atomic_replace(path, bytes)
+        .map_err(|error| format!("cannot write {}: {error}", path.display()))
 }
 
 #[cfg(test)]
@@ -460,17 +540,37 @@ mod tests {
         queue: bool,
         fail: Option<bool>,
         uploads: RefCell<Vec<bool>>,
+        /// Files the install writes, as a package manager does during a run.
+        touch: Vec<(PathBuf, &'static str)>,
+        /// Files written when the package list is read, before any bump.
+        touch_on_list: Vec<(PathBuf, &'static str)>,
+        /// The package details call fails.
+        show_fails: bool,
+        /// The install takes this project's workspace lock, as a second writer would, and keeps it.
+        hold_during_install: Option<PathBuf>,
+        held: RefCell<Option<crate::core::lock::WorkspaceLock>>,
     }
 
     impl Remote for &Fake {
         fn service(&self, service: &str, _: &Value) -> Result<Option<Value>, ServerError> {
             let rows: Vec<Value> = match service {
-                "GetExtensionPackageList" => self
-                    .installed
-                    .borrow()
-                    .iter()
-                    .map(|(n, v)| json!({ "name": n, "packageVersion": v }))
-                    .collect(),
+                "GetExtensionPackageList" => {
+                    for (path, text) in &self.touch_on_list {
+                        std::fs::write(path, text).unwrap();
+                    }
+                    self.installed
+                        .borrow()
+                        .iter()
+                        .map(|(n, v)| json!({ "name": n, "packageVersion": v }))
+                        .collect()
+                }
+                "GetExtensionPackageDetails" if self.show_fails => {
+                    return Err(ServerError::Transport {
+                        method: crate::core::server::Method::Get,
+                        url: "http://example.invalid/".to_string(),
+                        why: "details unavailable".to_string(),
+                    })
+                }
                 "GetExtensionPackageDetails" => {
                     self.listed.iter().map(|n| json!({ "name": n })).collect()
                 }
@@ -482,6 +582,15 @@ mod tests {
 
         fn upload(&self, _: &str, zip: &[u8], validate: bool) -> Result<Value, ServerError> {
             self.uploads.borrow_mut().push(validate);
+            if !validate {
+                if let Some(root) = &self.hold_during_install {
+                    *self.held.borrow_mut() =
+                        Some(crate::core::lock::acquire(root, "second writer", &[]).unwrap());
+                }
+                for (path, text) in &self.touch {
+                    std::fs::write(path, text).unwrap();
+                }
+            }
             let mut rows =
                 vec![json!({ "validate": { "rows": [{ "extensionReportStatus": 0 }] } })];
             if !validate {
@@ -517,6 +626,11 @@ mod tests {
             queue: false,
             fail: None,
             uploads: RefCell::new(Vec::new()),
+            touch: Vec::new(),
+            touch_on_list: Vec::new(),
+            show_fails: false,
+            hold_during_install: None,
+            held: RefCell::new(None),
         }
     }
 
@@ -706,6 +820,146 @@ mod tests {
         assert!(std::fs::read_to_string(&metadata)
             .unwrap()
             .contains("\"1.0.1\""));
+    }
+
+    #[test]
+    fn a_failed_install_leaves_a_version_another_writer_set_during_the_run() {
+        let (_guard, solution, extension) = setup("1.0.0", "1.0.1");
+        let metadata = extension.join("configfiles/metadata.xml");
+        // An editor raises the version while the install runs, then the install fails.
+        let edited: &'static str = Box::leak(METADATA.replace("VERSION", "1.0.5").into_boxed_str());
+        let mut server = fake(&[("Acme", "1.0.0")], &[]);
+        server.fail = Some(false);
+        server.touch = vec![(metadata.clone(), edited)];
+        let error = run(&solution, &server, &request(Some(Bump::Patch), true)).unwrap_err();
+        assert!(error.contains("connection reset"), "{error}");
+        assert!(error.contains("packageVersion is 1.0.5 now"), "{error}");
+        assert!(!error.contains("again"), "{error}");
+        assert_eq!(std::fs::read_to_string(&metadata).unwrap(), edited);
+    }
+
+    #[test]
+    fn a_bump_is_refused_when_another_writer_changed_the_version_since_it_was_read() {
+        let (_guard, solution, extension) = setup("1.0.0", "1.0.1");
+        let metadata = extension.join("configfiles/metadata.xml");
+        // An editor raises the version after twaco read 1.0.0 and before the bump is written.
+        let edited: &'static str = Box::leak(METADATA.replace("VERSION", "1.0.5").into_boxed_str());
+        let mut server = fake(&[("Acme", "1.0.0")], &[]);
+        server.touch_on_list = vec![(metadata.clone(), edited)];
+        let error = run(&solution, &server, &request(Some(Bump::Patch), true)).unwrap_err();
+        assert!(
+            error.contains("1.0.0") && error.contains("1.0.5"),
+            "{error}"
+        );
+        assert_eq!(std::fs::read_to_string(&metadata).unwrap(), edited);
+        assert!(server.uploads.borrow().is_empty(), "nothing is sent");
+    }
+
+    #[test]
+    fn a_bump_is_refused_while_another_writer_holds_the_lock() {
+        let (_guard, solution, extension) = setup("1.0.0", "1.0.0");
+        let metadata = extension.join("configfiles/metadata.xml");
+        let before = std::fs::read(&metadata).unwrap();
+        let held = crate::core::lock::acquire(&extension, "ext add", &[]).unwrap();
+        let server = fake(&[("Acme", "1.0.0")], &[]);
+        let error = run(&solution, &server, &request(Some(Bump::Patch), true)).unwrap_err();
+        assert!(error.contains("another twaco command"), "{error}");
+        assert_eq!(std::fs::read(&metadata).unwrap(), before);
+        assert_eq!(
+            std::fs::read_to_string(extension.join("extension.properties")).unwrap(),
+            "package_version=1.0.0\r\nproject_vendor=v\r\n"
+        );
+        assert!(server.uploads.borrow().is_empty(), "nothing is sent");
+        drop(held);
+        let error = run(&solution, &server, &request(Some(Bump::Patch), true)).unwrap_err();
+        assert!(error.contains("no zip of Acme 1.0.1"), "{error}");
+    }
+
+    #[test]
+    fn a_dry_run_and_a_run_without_a_bump_take_no_lock() {
+        let (_guard, solution, extension) = setup("1.0.0", "1.0.0");
+        let _held = crate::core::lock::acquire(&extension, "ext add", &[]).unwrap();
+        let server = fake(&[("Acme", "1.0.0")], &[]);
+        run(&solution, &server, &request(Some(Bump::Patch), false)).unwrap();
+        let server = fake(&[], &["gauge"]);
+        run(&solution, &server, &request(None, true)).unwrap();
+    }
+
+    #[test]
+    fn putting_the_bump_back_waits_for_the_lock_too() {
+        let (_guard, solution, extension) = setup("1.0.0", "1.0.1");
+        let metadata = extension.join("configfiles/metadata.xml");
+        let mut server = fake(&[("Acme", "1.0.0")], &[]);
+        server.fail = Some(false);
+        server.hold_during_install = Some(extension.clone());
+        let error = run(&solution, &server, &request(Some(Bump::Patch), true)).unwrap_err();
+        assert!(
+            error.contains("putting packageVersion back to 1.0.0 failed"),
+            "{error}"
+        );
+        assert!(error.contains("another twaco command"), "{error}");
+        assert!(std::fs::read_to_string(&metadata)
+            .unwrap()
+            .contains("\"1.0.1\""));
+    }
+
+    /// A widget project (package.json) with a built zip at version 1.0.0.
+    fn npm_setup() -> (tempfile::TempDir, Solution, PathBuf) {
+        let (guard, solution, extension) = setup("1.0.0", "1.0.0");
+        std::fs::remove_dir_all(extension.join("configfiles")).unwrap();
+        std::fs::remove_dir_all(extension.join("ui")).unwrap();
+        std::fs::remove_file(extension.join("extension.properties")).unwrap();
+        std::fs::write(
+            extension.join("package.json"),
+            r#"{"name":"acme","packageName":"Acme","version":"1.0.0","scripts":{"build":"true"}}"#,
+        )
+        .unwrap();
+        write_zip(&extension, "1.0.1");
+        (guard, solution, extension)
+    }
+
+    #[test]
+    fn a_failed_deploy_leaves_lock_files_and_names_them() {
+        let (_guard, solution, extension) = npm_setup();
+        let changed = extension.join("package-lock.json");
+        let created = extension.join("yarn.lock");
+        let untouched = extension.join("pnpm-lock.yaml");
+        std::fs::write(&changed, "before").unwrap();
+        std::fs::write(&untouched, "same").unwrap();
+        let mut server = fake(&[("Acme", "1.0.0")], &[]);
+        server.fail = Some(false);
+        server.touch = vec![(changed.clone(), "SECRET-after"), (created.clone(), "new")];
+        let error = run(&solution, &server, &request(Some(Bump::Patch), true)).unwrap_err();
+        assert!(error.contains("connection reset"), "{error}");
+        assert!(error.contains("changed package-lock.json"), "{error}");
+        assert!(error.contains("created yarn.lock"), "{error}");
+        assert!(!error.contains("pnpm-lock.yaml"), "{error}");
+        assert!(!error.contains("SECRET"), "names only: {error}");
+        assert_eq!(std::fs::read_to_string(&changed).unwrap(), "SECRET-after");
+        assert_eq!(std::fs::read_to_string(&created).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(&untouched).unwrap(), "same");
+        let package = std::fs::read_to_string(extension.join("package.json")).unwrap();
+        assert!(
+            package.contains("\"1.0.0\""),
+            "the version is put back: {package}"
+        );
+    }
+
+    #[test]
+    fn a_failed_show_after_install_names_the_lock_files() {
+        let (_guard, solution, extension) = npm_setup();
+        let created = extension.join("yarn.lock");
+        let mut server = fake(&[("Acme", "1.0.0")], &[]);
+        server.show_fails = true;
+        server.touch = vec![(created.clone(), "new")];
+        let error = run(&solution, &server, &request(Some(Bump::Patch), true)).unwrap_err();
+        assert!(error.contains("details unavailable"), "{error}");
+        assert!(error.contains("created yarn.lock"), "{error}");
+        let package = std::fs::read_to_string(extension.join("package.json")).unwrap();
+        assert!(
+            package.contains("\"1.0.1\""),
+            "installed version stays: {package}"
+        );
     }
 
     #[test]
