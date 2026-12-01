@@ -891,7 +891,7 @@ pub(super) fn plan_add_contained_loaded(
                 visible.join(", ")
             )));
         }
-        if super::parameter::container_property(name) {
+        if super::parameter::container_property("mashupcontainer", name) {
             return Err(AuthoringError::Invalid(format!(
                 "{}.{name} shares its name with a property of the container; twaco does not \
                  set it, because that would overwrite the container's {name}",

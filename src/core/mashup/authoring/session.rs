@@ -213,7 +213,8 @@ impl Session {
         definition.description = description.into();
         definition.default = default
             .map(|default| super::checked_default(&definition.base_type, default))
-            .transpose()?;
+            .transpose()?
+            .flatten();
         super::set_content_parameter(&mut self.document, &definition, false);
         self.sync()?;
         self.entity = super::splice_parameter_definition(&self.entity, &definition, None, false)?;

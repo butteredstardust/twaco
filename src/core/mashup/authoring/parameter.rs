@@ -9,7 +9,7 @@ use crate::core::mashup::edit::MashupDocument;
 use crate::core::transaction::Transaction;
 use crate::core::{mashup, scan, splice, workspace};
 use serde_json::{json, Map, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
 /// One edit to a mashup parameter definition.
@@ -190,8 +190,10 @@ fn known_base_type(name: &str) -> bool {
 ///
 /// Sources: the root widget keys of the embedded mashup templates, and the catalogue's
 /// properties for the widgets that show another mashup.
-fn colliding_properties() -> &'static (BTreeSet<String>, BTreeSet<String>) {
-    static NAMES: OnceLock<(BTreeSet<String>, BTreeSet<String>)> = OnceLock::new();
+type Collisions = (BTreeSet<String>, BTreeMap<String, BTreeSet<String>>);
+
+fn colliding_properties() -> &'static Collisions {
+    static NAMES: OnceLock<Collisions> = OnceLock::new();
     NAMES.get_or_init(|| {
         let keys = |value: &Value| -> Vec<String> {
             value["UI"]["Properties"]
@@ -211,23 +213,30 @@ fn colliding_properties() -> &'static (BTreeSet<String>, BTreeSet<String>) {
         root.extend(keys(&mashup::templates::master_root()));
         let catalog = crate::core::widgets::catalog();
         root.extend(catalog.base_properties.keys().cloned());
-        let mut container = BTreeSet::new();
+        let mut container: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         for widget in catalog.all().filter(|widget| {
             matches!(
                 widget.type_id.as_str(),
                 "mashupcontainer" | "pagemashupcontainer" | "navigationfunction"
             )
         }) {
-            container.extend(widget.defaults.keys().cloned());
-            container.extend(widget.properties.iter().flat_map(|p| p.keys().cloned()));
+            let names = container.entry(widget.type_id.clone()).or_default();
+            names.extend(widget.defaults.keys().cloned());
+            names.extend(widget.properties.iter().flat_map(|p| p.keys().cloned()));
         }
         (root, container)
     })
 }
 
-/// Whether a container or navigation function keeps a property of this name itself.
-pub(crate) fn container_property(name: &str) -> bool {
-    colliding_properties().1.contains(name)
+/// Whether a widget of type `kind` (`mashupcontainer`, `pagemashupcontainer` or
+/// `navigationfunction`) keeps a property of this name itself. An unknown type counts every
+/// type, so a parameter never overwrites a property of any of them.
+pub(crate) fn container_property(kind: &str, name: &str) -> bool {
+    let containers = &colliding_properties().1;
+    match containers.get(kind) {
+        Some(names) => names.contains(name),
+        None => containers.values().any(|names| names.contains(name)),
+    }
 }
 
 /// Whether the root widget keeps a property of this name itself, or Composer owns the name.
@@ -325,11 +334,16 @@ pub(super) fn default_value(base_type: &str, value: &str) -> Result<Value, Autho
 }
 
 /// A page spec's typed default, held to the check `mashup param --default` applies. A string is
-/// converted as that command converts it; a YAML bool, number or null is kept as written.
-pub(super) fn checked_default(base_type: &str, default: &Value) -> Result<Value, AuthoringError> {
+/// converted as that command converts it; a YAML bool or number is kept as written. A YAML null
+/// means no default.
+pub(super) fn checked_default(
+    base_type: &str,
+    default: &Value,
+) -> Result<Option<Value>, AuthoringError> {
     match default {
-        Value::String(text) => default_value(base_type, text),
-        other => default_value(base_type, &other.to_string()).map(|_| other.clone()),
+        Value::Null => Ok(None),
+        Value::String(text) => default_value(base_type, text).map(Some),
+        other => default_value(base_type, &other.to_string()).map(|_| Some(other.clone())),
     }
 }
 
@@ -462,23 +476,32 @@ pub(super) fn set_content_parameter(
         }
         return;
     }
+    // A name shared with a root property keeps its default where it is: the root property, or the
+    // `DefaultValue` of the definition. Writing the property here would replace the root widget's.
+    let shared = root_property(&def.name);
     if let Some(entry) = defs
         .iter_mut()
         .find(|entry| entry["ParameterName"] == def.name)
     {
-        let rewritten = parameter_entry(def, Some(&*entry));
+        let kept = entry.get("DefaultValue").cloned().filter(|_| shared);
+        let mut rewritten = parameter_entry(def, Some(&*entry));
+        if let (Some(kept), Some(item)) = (kept, rewritten.as_object_mut()) {
+            item.insert("DefaultValue".into(), kept);
+        }
         *entry = rewritten;
     } else {
         defs.push(parameter_entry(def, None));
+    }
+    if shared {
+        return;
     }
     match &def.default {
         Some(value) => {
             mashup::edit::insert_sorted(properties, &def.name, value.clone());
         }
-        None if !root_property(&def.name) => {
+        None => {
             properties.shift_remove(&def.name);
         }
-        None => {}
     }
 }
 
@@ -684,7 +707,11 @@ fn refresh_containers(
         let shows = widget
             .get("Properties")
             .is_some_and(|properties| shows_mashup(properties, child));
-        let navigation = widget["Properties"]["Type"] == "navigationfunction";
+        let kind = widget["Properties"]["Type"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let navigation = kind == "navigationfunction";
         let properties = widget.get_mut("Properties").and_then(Value::as_object_mut);
         if let Some(properties) = properties {
             if shows {
@@ -701,7 +728,7 @@ fn refresh_containers(
                 let mut rebuilt = Vec::new();
                 for def in definitions {
                     // A parameter named like a container property never reads or writes it.
-                    if container_property(&def.name) {
+                    if container_property(&kind, &def.name) {
                         let old = previous
                             .iter()
                             .find(|entry| entry["ParameterName"] == def.name);
@@ -736,7 +763,8 @@ fn refresh_containers(
                 }
                 for old in previous {
                     if let Some(name) = old["ParameterName"].as_str() {
-                        if !definitions.iter().any(|d| d.name == name) && !container_property(name)
+                        if !definitions.iter().any(|d| d.name == name)
+                            && !container_property(&kind, name)
                         {
                             properties.shift_remove(name);
                         }

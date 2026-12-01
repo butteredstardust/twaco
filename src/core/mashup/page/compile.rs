@@ -2691,7 +2691,9 @@ fn navigate_event(
         navigate.referenced,
     )?;
     for (name, value) in &nav.params {
-        if binding(&value.value).is_none() && authoring::container_property(name) {
+        if binding(&value.value).is_none()
+            && authoring::container_property("navigationfunction", name)
+        {
             return Err(Error::at(
                 navigate.referenced,
                 format!(

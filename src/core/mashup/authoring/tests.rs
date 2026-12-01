@@ -3695,6 +3695,37 @@ fn a_default_change_on_a_parameter_named_like_a_root_property_is_refused() {
 }
 
 #[test]
+fn a_description_change_keeps_the_default_of_a_root_named_parameter_where_it_is() {
+    let (dir, solution) = parent_and_child();
+    rewrite_mashup(dir.path(), "Acme.Card_MU", |value| {
+        let properties = value["UI"]["Properties"].as_object_mut().unwrap();
+        properties.shift_remove("Width");
+        properties["_currentParameterDefs"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "ParameterName": "Width", "BaseType": "STRING", "Description": "",
+                "DefaultValue": "10", "Aspects": {"bindingDirection": "BOTH"}
+            }));
+    });
+    declare_in_entity(dir.path(), "Width");
+    let mut set = param_request("Acme.Card_MU", ParameterAction::Set, "Width");
+    set.description = Some("Wide".into());
+    param(&solution, &set).unwrap();
+    let child = content_of(&solution, "Acme.Card_MU");
+    let properties = &child["UI"]["Properties"];
+    assert!(properties.get("Width").is_none(), "{properties}");
+    let entry = properties["_currentParameterDefs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["ParameterName"] == "Width")
+        .unwrap();
+    assert_eq!(entry["Description"], "Wide");
+    assert_eq!(entry["DefaultValue"], "10");
+}
+
+#[test]
 fn a_container_parameter_changing_type_drops_its_old_cached_value() {
     let (dir, solution) = parent_and_child();
     declare_parameter(dir.path(), "Name");

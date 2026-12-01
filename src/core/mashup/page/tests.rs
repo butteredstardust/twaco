@@ -2951,6 +2951,17 @@ fn page_parameter_defaults_follow_the_rules_of_mashup_param() {
 }
 
 #[test]
+fn a_null_page_parameter_default_means_no_default() {
+    let (_dir, solution) = element_solution();
+    let text = "version: 1\nrules: v1\npage:\n  name: Acme.Params_MU\n  template: blank\n  parameters: {Note: {type: STRING, default: null}, Count: {type: NUMBER, default: ~}}\n";
+    let built = compile(&solution, "Acme", text).unwrap();
+    let document = doc_of(&built);
+    let properties = &document.value()["UI"]["Properties"];
+    assert!(properties.get("Note").is_none(), "{properties}");
+    assert!(properties.get("Count").is_none(), "{properties}");
+}
+
+#[test]
 fn list_and_side_panel_match_equivalent_primitive_sequences() {
     use authoring::{session::Session, AddRequest, Recipe, SourceAddRequest};
     let (_dir, solution) = element_solution();
