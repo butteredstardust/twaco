@@ -168,7 +168,7 @@ where
     let sending = match wanted {
         Some(parts) if request.apply => {
             let version = show_version(parts);
-            write_version(solution, &root, &identity, &version)?;
+            write_version(solution, &root, &identity, &local, &version, key)?;
             version
         }
         _ => local.clone(),
@@ -368,13 +368,25 @@ fn show_version([major, minor, patch]: [u64; 3]) -> String {
 ///
 /// The workspace lock is held for the whole read-modify-write, so a locked `ext add` cannot
 /// replace metadata.xml between the read and the write. It is released before the caller goes on.
+///
+/// Refuses, and writes nothing, when the version on disk is not `read`. The bump was computed
+/// from `read`, so another writer's version must not be overwritten with a stale bump.
 fn write_version(
     solution: &Solution,
     root: &Path,
     identity: &Identity,
+    read: &str,
     version: &str,
+    key: &str,
 ) -> Result<(), String> {
     let _held = hold(solution, root)?;
+    let now = ext_build::identity(root)?.version;
+    if now != read {
+        return Err(format!(
+            "{key} changed from {read} to {now} during this run; twaco wrote nothing. \
+             Run the command again."
+        ));
+    }
     write_version_held(root, identity, version)
 }
 
@@ -530,6 +542,8 @@ mod tests {
         uploads: RefCell<Vec<bool>>,
         /// Files the install writes, as a package manager does during a run.
         touch: Vec<(PathBuf, &'static str)>,
+        /// Files written when the package list is read, before any bump.
+        touch_on_list: Vec<(PathBuf, &'static str)>,
         /// The package details call fails.
         show_fails: bool,
         /// The install takes this project's workspace lock, as a second writer would, and keeps it.
@@ -540,12 +554,16 @@ mod tests {
     impl Remote for &Fake {
         fn service(&self, service: &str, _: &Value) -> Result<Option<Value>, ServerError> {
             let rows: Vec<Value> = match service {
-                "GetExtensionPackageList" => self
-                    .installed
-                    .borrow()
-                    .iter()
-                    .map(|(n, v)| json!({ "name": n, "packageVersion": v }))
-                    .collect(),
+                "GetExtensionPackageList" => {
+                    for (path, text) in &self.touch_on_list {
+                        std::fs::write(path, text).unwrap();
+                    }
+                    self.installed
+                        .borrow()
+                        .iter()
+                        .map(|(n, v)| json!({ "name": n, "packageVersion": v }))
+                        .collect()
+                }
                 "GetExtensionPackageDetails" if self.show_fails => {
                     return Err(ServerError::Transport {
                         method: crate::core::server::Method::Get,
@@ -609,6 +627,7 @@ mod tests {
             fail: None,
             uploads: RefCell::new(Vec::new()),
             touch: Vec::new(),
+            touch_on_list: Vec::new(),
             show_fails: false,
             hold_during_install: None,
             held: RefCell::new(None),
@@ -817,6 +836,23 @@ mod tests {
         assert!(error.contains("packageVersion is 1.0.5 now"), "{error}");
         assert!(!error.contains("again"), "{error}");
         assert_eq!(std::fs::read_to_string(&metadata).unwrap(), edited);
+    }
+
+    #[test]
+    fn a_bump_is_refused_when_another_writer_changed_the_version_since_it_was_read() {
+        let (_guard, solution, extension) = setup("1.0.0", "1.0.1");
+        let metadata = extension.join("configfiles/metadata.xml");
+        // An editor raises the version after twaco read 1.0.0 and before the bump is written.
+        let edited: &'static str = Box::leak(METADATA.replace("VERSION", "1.0.5").into_boxed_str());
+        let mut server = fake(&[("Acme", "1.0.0")], &[]);
+        server.touch_on_list = vec![(metadata.clone(), edited)];
+        let error = run(&solution, &server, &request(Some(Bump::Patch), true)).unwrap_err();
+        assert!(
+            error.contains("1.0.0") && error.contains("1.0.5"),
+            "{error}"
+        );
+        assert_eq!(std::fs::read_to_string(&metadata).unwrap(), edited);
+        assert!(server.uploads.borrow().is_empty(), "nothing is sent");
     }
 
     #[test]

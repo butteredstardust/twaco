@@ -14,9 +14,9 @@ All notable changes to twaco are recorded here. The format follows
 - Strip `TWACO_` and `TWX_` variables from the extension build environment. Build errors redact
   known credential values, also when the output limit cuts a value.
 - Outputs are create-only unless `--force` is given: `export xml --out`, `repo get --out`,
-  `entity get --out`, `docs --out`, `mashup spec --out`, `bundle --out`, `init --write`,
-  `intellij install`, package output and extension scaffolds. The MCP `bundle` tool gets an
-  `overwrite` field.
+  `entity get --out`, `docs --out`, `mashup spec --out`, `bundle --out`, `init --write`, package
+  output and extension scaffolds. IntelliJ files are replaced atomically. The MCP `bundle` tool
+  gets an `overwrite` field.
 - Replace existing agent-file blocks and MCP configs with a whole-file atomic replace. An agent
   file that changed since planning is refused. MCP config backups are created with the config's
   permissions and never overwrite an earlier backup.

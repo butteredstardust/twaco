@@ -2249,12 +2249,14 @@ fn run_hook(solution: &Solution, hook: &super::config::Check) -> GateResult {
     };
     // Findings protocol: JSON Lines that parse become findings; anything else is kept as text
     // and attributed to the hook, so a check that prints its own summary is still readable.
-    let stdout = redact(&String::from_utf8_lossy(&finished.stdout), &secrets);
+    // Each raw line is parsed first. A short credential can match a number in a finding, and
+    // redacting first would turn that finding into prose that no longer parses.
+    let stdout = String::from_utf8_lossy(&finished.stdout);
     let mut prose = Vec::new();
     for line in stdout.lines() {
         result.examined += 1;
         match parse_finding(&hook.name, line) {
-            // Scrubbed again once decoded: JSON can spell a secret with escapes (`e` for
+            // Scrubbed after decoding: JSON can spell a secret with escapes (`e` for
             // `e`) that the raw line does not show.
             Some(finding) => result.findings.push(Finding {
                 gate: redact(&finding.gate, &secrets),
@@ -2263,7 +2265,7 @@ fn run_hook(solution: &Solution, hook: &super::config::Check) -> GateResult {
                 message: redact(&finding.message, &secrets),
                 ..finding
             }),
-            None if !line.trim().is_empty() => prose.push(sanitise(line)),
+            None if !line.trim().is_empty() => prose.push(sanitise(&redact(line, &secrets))),
             None => {}
         }
     }
@@ -3380,6 +3382,44 @@ name = \"P\"
         let finding = &result.findings[0];
         assert_eq!(finding.message, "leaked <redacted>");
         assert_eq!(finding.rule, "<redacted>");
+    }
+
+    #[test]
+    fn a_short_credential_inside_a_finding_does_not_turn_it_into_prose() {
+        let (_dir, root, solution) = live_solution();
+        // "427" is shorter than `SHORT_SECRET`, and it equals the finding's line number. An
+        // unusual number keeps it from matching text in other tests that run at the same time.
+        std::env::set_var("TWACO_SHORT_FINDING_PASSWORD", "427");
+        std::fs::write(
+            root.join("finding.json"),
+            "{\"message\":\"bad\",\"line\":427}\nnote 427 of 427\n",
+        )
+        .unwrap();
+        let printer: Vec<String> = if cfg!(windows) {
+            vec![
+                "cmd".into(),
+                "/C".into(),
+                "type".into(),
+                "finding.json".into(),
+            ]
+        } else {
+            vec!["cat".into(), "finding.json".into()]
+        };
+        let result = run_hook(
+            &solution,
+            &super::super::config::Check {
+                name: "short".to_string(),
+                command: printer,
+                gate: true,
+                needs_credentials: true,
+                timeout_seconds: 30,
+            },
+        );
+        std::env::remove_var("TWACO_SHORT_FINDING_PASSWORD");
+        assert_eq!(result.findings.len(), 1, "{result:?}");
+        assert_eq!(result.findings[0].message, "bad");
+        assert_eq!(result.findings[0].line, 427);
+        assert_eq!(result.prose, vec!["note <redacted> of <redacted>"]);
     }
 
     #[test]
