@@ -5934,6 +5934,37 @@ fn adopt_apply_lists_a_conflict_apart_from_what_it_applied() {
 }
 
 #[test]
+fn adopt_apply_returns_the_report_fields_beside_the_result() {
+    let (_dir, root) = solution_dir();
+    let thing = |name: &str, value: &str| {
+        format!("<Thing name=\"{name}\" projectName=\"P\"><value>{value}</value></Thing>")
+    };
+    std::fs::write(
+        root.join("Things/P.T.xml"),
+        format!(
+            "<Entities><Things>{}</Things></Entities>",
+            thing("P.T", "here")
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("export.xml"),
+        format!(
+            "<Entities><Things>{}{}</Things></Entities>",
+            thing("P.T", "there"),
+            thing("P.Fresh", "x")
+        ),
+    )
+    .unwrap();
+    let reply = call(&root, "adopt_apply", json!({ "export": "export.xml" }));
+    let body: Value = serde_json::from_str(reply["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert!(body["applied"].is_array(), "{body}");
+    assert_eq!(body["changed"][0]["entity"], "Things/P.T", "{body}");
+    assert_eq!(body["new"][0]["entity"], "Things/P.Fresh", "{body}");
+    assert!(body["reverts"].is_u64(), "{body}");
+}
+
+#[test]
 fn extension_import_refuses_a_zip_outside_the_solution() {
     let (_dir, root) = solution_dir();
     let outside = tempfile::tempdir().unwrap();

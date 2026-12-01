@@ -278,7 +278,10 @@ These differ on purpose:
 - **`call` plans by default** over MCP and acts on the command line: a person typing `twaco call`
   means it, and twaco cannot tell which services write.
 - **`adopt` is two tools.** `adopt_report` compares and writes nothing; `adopt_apply` writes
-  without a dry run, as one transaction. `reverts` in the report is what `--fail-on-revert` fails on.
+  without a dry run, as one transaction. `reverts` in the report is what `--fail-on-revert` fails
+  on.
+- **`adopt_report`, `adopt_apply` and `twaco adopt --json` share one report shape.** `changed` and
+  `new` are lists of objects. `--detail` or `detail: true` adds each differing node.
 - **A rename applies only with the plan's `plan_digest`**, so an agent cannot apply a plan the
   repository has moved on from.
 - **Files stay in the solution.** A file a tool writes (`export`, `package`, a `config_table`

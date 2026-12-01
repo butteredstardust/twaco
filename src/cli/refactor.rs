@@ -37,7 +37,7 @@ pub(crate) struct Adopt {
 /// Compare a designer's export with the solution: what it would revert, and what it would change.
 ///
 /// Read-only. Summary by default; `--detail` lists every differing node, and
-/// `--json` gives the same summary as JSON.
+/// `--json` gives the same report as the MCP `adopt_report` tool; `--detail` adds each differing node.
 pub(crate) fn adopt_cmd(solution: &Solution, args: &Adopt) -> u8 {
     if args.operands.len() != 1 {
         eprintln!(
@@ -144,32 +144,14 @@ pub(crate) fn adopt_cmd(solution: &Solution, args: &Adopt) -> u8 {
     let reverts = report.reverts().count();
 
     if args.json.json {
-        let services: Vec<serde_json::Value> = report
-            .services
-            .iter()
-            .map(|s| serde_json::json!({ "entity": s.entity, "service": s.service, "generated": s.generated, "change": s.change.as_str(), "kind": "backend" }))
-            .collect();
-        let changed: serde_json::Map<String, serde_json::Value> = report
-            .with_status(adopt::Status::Changed)
-            .map(|e| (e.entity.path(), serde_json::json!(e.differences.len())))
-            .collect();
-        let mut summary = serde_json::json!({
-            "services": services,
-            "new": report.with_status(adopt::Status::New).map(|e| e.entity.path()).collect::<Vec<_>>(),
-            "absent": report.absent.iter().map(adopt::EntityRef::path).collect::<Vec<_>>(),
-            "changed": changed,
-            "type_changes": report.type_changes().iter().map(|(entity, d)| serde_json::json!({ "entity": entity.path(), "path": d.path, "export": d.export, "repo": d.repo })).collect::<Vec<_>>(),
-            "retyped_arguments": report.retyped_arguments.iter().map(|a| serde_json::json!({ "service_entity": a.service_entity, "service": a.service, "parameter": a.parameter, "from": a.from, "to": a.to, "caller": a.caller, "file": solution.relative(&a.file), "line": a.line, "literal": a.literal, "mapped": a.mapped_source(), "why": a.unmappable_why() })).collect::<Vec<_>>(),
-            "retyped_defaults": report.retyped_defaults.iter().map(|d| serde_json::json!({ "entity": d.entity, "service": d.service, "parameter": d.parameter, "to": d.to, "default": d.default, "why": d.why })).collect::<Vec<_>>(),
-            "identical": report.with_status(adopt::Status::Identical).count(),
-            "base": report.base,
-            "notes": report.notes,
-            "entities": report.entities.iter().map(|e| serde_json::json!({ "entity": e.entity.path(), "change": e.change.as_str(), "kind": e.kind.as_str() })).collect::<Vec<_>>(),
-        });
+        let mut summary = report.json(args.detail.detail, &|path| solution.relative_dotted(path));
         // JSON mode prints one value: what was applied rides in the same object.
         if let Some(outcome) = applied.as_ref() {
-            let result =
-                outcome.result_json(&report, &|path| solution.relative(path), &next_step_text);
+            let result = outcome.result_json(
+                &report,
+                &|path| solution.relative_dotted(path),
+                &next_step_text,
+            );
             if let (Some(summary), Some(result)) = (summary.as_object_mut(), result.as_object()) {
                 summary.extend(result.clone());
             }

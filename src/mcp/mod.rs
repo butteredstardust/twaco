@@ -703,14 +703,7 @@ pub(crate) fn outcome_key(dry_run: bool) -> &'static str {
 }
 
 pub(crate) fn relative(solution: &Solution, path: &Path) -> String {
-    let text = solution.relative(path);
-    // A project at the solution root is `.`, as twaco.toml spells it, not an empty string.
-    let text = text.trim_start_matches("./").to_string();
-    if text.is_empty() || text == "." {
-        ".".to_string()
-    } else {
-        text
-    }
+    solution.relative_dotted(path)
 }
 
 fn projects(solution: &Solution) -> Result<Value, ToolError> {

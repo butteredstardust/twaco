@@ -380,7 +380,7 @@ fn adopting_our_own_files_finds_nothing_to_adopt() {
         let report = scratch.json(&["adopt", entity, "--json"]);
         assert_eq!(
             report["changed"],
-            serde_json::json!({}),
+            serde_json::json!([]),
             "{entity}: {report}"
         );
         assert_eq!(report["identical"], 1, "{entity}: {report}");

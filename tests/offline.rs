@@ -939,6 +939,59 @@ fn handoffs_are_recorded_selected_by_adopt_and_bundled() {
 }
 
 #[test]
+fn adopt_json_lists_changed_and_new_entities_as_objects() {
+    let root_guard = tempfile::tempdir().unwrap();
+    let root = root_guard.path();
+    std::fs::create_dir_all(root.join("Things")).unwrap();
+    std::fs::write(root.join("twaco.toml"), "[[project]]\nname = \"P\"\n").unwrap();
+    let thing = |name: &str, value: &str| {
+        format!("<Thing name=\"{name}\" projectName=\"P\"><value>{value}</value></Thing>")
+    };
+    std::fs::write(
+        root.join("Things/Acme.T.xml"),
+        format!(
+            "<Entities><Things>{}</Things></Entities>",
+            thing("Acme.T", "here")
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("export.xml"),
+        format!(
+            "<Entities><Things>{}{}</Things></Entities>",
+            thing("Acme.T", "there"),
+            thing("Acme.Fresh", "x")
+        ),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_twaco"))
+        .args(["adopt", "export.xml", "--json"])
+        .current_dir(root)
+        .env_clear()
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["changed"][0]["entity"], "Things/Acme.T", "{json}");
+    assert_eq!(json["changed"][0]["nodes"], 1, "{json}");
+    assert_eq!(json["new"][0]["entity"], "Things/Acme.Fresh", "{json}");
+    assert_eq!(json["new"][0]["project"], "P", "{json}");
+    assert_eq!(json["reverts"], 0, "{json}");
+    assert!(json["unmatched_services"].as_array().is_some(), "{json}");
+    assert!(json["changed"][0].get("differences").is_none(), "{json}");
+    let detailed = Command::new(env!("CARGO_BIN_EXE_twaco"))
+        .args(["adopt", "export.xml", "--json", "--detail"])
+        .current_dir(root)
+        .env_clear()
+        .output()
+        .unwrap();
+    let detailed: serde_json::Value = serde_json::from_slice(&detailed.stdout).unwrap();
+    assert!(
+        detailed["changed"][0]["differences"][0]["path"].is_string(),
+        "{detailed}"
+    );
+}
+
+#[test]
 fn adopt_apply_json_prints_one_json_value_with_the_outcome() {
     let root_guard = tempfile::tempdir().unwrap();
     let root = root_guard.path();
@@ -988,6 +1041,10 @@ fn adopt_apply_json_prints_one_json_value_with_the_outcome() {
     );
     assert!(json["not_applied"].as_array().is_some(), "{json}");
     assert!(json["unmapped"].as_array().is_some(), "{json}");
+    // The report keys ride in the same value as the result keys.
+    assert_eq!(json["changed"][0]["entity"], "Things/Acme.T", "{json}");
+    assert!(json["reverts"].is_u64(), "{json}");
+    assert!(json["new"].as_array().is_some(), "{json}");
     assert_eq!(
         json["next"], "Backend changes are already folded; run `twaco check`.",
         "{json}"
