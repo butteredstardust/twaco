@@ -107,6 +107,13 @@ It is most useful for two things: the Java methods of objects a script holds (`I
 `ascending`, not `isAscending`, and a call with the wrong name does not fail; the parameter
 simply never arrives.
 
+`twaco javadoc search`, `class` and `service` search the public API documentation. By default
+they use the cached public 10.1 documentation. To read the matching documentation shipped with a
+ThingWorx Extension SDK offline, pass `--sdk <path>`, set `TWACO_SDK`, or set `sdk = "..."` in the
+selected local server profile. A path may be the SDK zip, its extracted folder, or its
+`thingworx-javadocs-*.jar`; the jar is read in place and `--refresh` does not apply. JSON results
+keep a `jar:file:` URL and report the SDK version.
+
 ## Writing your own
 
 The most valuable knowledge about a solution is what only its people know: what it is for,

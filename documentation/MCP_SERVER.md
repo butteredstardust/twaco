@@ -297,6 +297,9 @@ These differ on purpose:
 - **No exit codes, `--json` or update notice.** Every result is JSON with `ok`, and an error has
   a stable `code`; stdout carries only the protocol.
 
+MCP `entity_new` refuses arguments outside the selected kind's CLI grammar, including
+explicit empty lists and false switches. Pass only options accepted by `twaco new <kind>`.
+
 ## The agent's instructions
 
 On connect, the server tells the agent what twaco is, that writes are dry runs, and where to
@@ -308,3 +311,10 @@ For an agent to work well on a solution, it also needs what the entities cannot 
 solution is for, where its data lives, and what is fragile. `twaco init --agents` writes an
 `AGENTS.md` for people to fill in, and a `CLAUDE.md` that points to it. `guide` searches both,
 together with `docs/`.
+
+`twaco init --agents` immediately adds or refreshes twaco guidance in AGENTS.md and
+CLAUDE.md and reports each file as created, appended, refreshed or unchanged. Existing
+files receive a block between `<!-- twaco:begin -->` and `<!-- twaco:end -->`; later runs
+replace only that block. Human text outside the markers, including project context and
+lessons learned, stays byte-for-byte intact; existing CRLF files keep CRLF. Doctor gives
+an info item when an existing file needs this guidance added or refreshed.

@@ -403,7 +403,7 @@ the gates have always run, and no comment rule.
 `platform-v1` keeps `format.will-not-parse` at error: a script that does not parse is broken,
 not unstyled. Script traps remain errors, except `traps.event-data`, which warns in every preset.
 To adopt the house style, change `extends` to `["house-v1"]`, run `twaco fmt --all`, and follow
-[the house-style adoption steps](USER_GUIDE.md#adopting-house-v1-in-an-existing-solution).
+[the house-style adoption steps](REPOSITORY.md#adopting-house-v1-in-an-existing-solution).
 
 `extends` is optional and defaults to `checks-v1`; when present it cannot be empty, and applies
 presets in order so later presets win.

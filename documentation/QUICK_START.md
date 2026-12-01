@@ -76,7 +76,7 @@ twaco check
 `check` runs every gate and exits 0 when no blocking gate fails (a `[[check]]` hook marked
 `gate = false` only reports). On an existing repository, the first run may report formatting
 and script-trap findings; fix them,
-or see [User guide: gates](USER_GUIDE.md#the-gates) for what each gate means.
+or see [Gates](GATES.md) for what each gate means.
 
 ## Build a page from a spec
 
@@ -181,6 +181,7 @@ The agent now has twaco's tools, and AGENTS.md points it at `twaco guide workflo
 
 ## Next
 
-- [User guide](USER_GUIDE.md): the change loop in depth, deploys, conflicts, adopting a
-  designer's Composer work, and releasing.
+- [Documentation index](README.md): every page, by role, by task and by type.
+- [Deploy](DEPLOY.md): the change loop, deploys and conflicts.
+- [Collaboration](COLLABORATION.md): adopting a designer's Composer work.
 - [Commands](COMMANDS.md): every command and flag.

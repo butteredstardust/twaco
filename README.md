@@ -34,7 +34,7 @@ to install.
   `entity diff` shows how the repository and the server differ.
 - **Take in a designer's work.** `adopt` compares a Composer export with the repository and its
   handoff base, and shows only what really changed on each side. See
-  [taking in someone else's work](documentation/USER_GUIDE.md#taking-in-a-designers-or-another-backend-developers-work).
+  [taking in someone else's work](documentation/COLLABORATION.md#taking-in-a-designers-or-another-backend-developers-work).
 - **Build without Composer.** `new` creates Things, templates, shapes, DataShapes, DataTables,
   timers, styles, menus, roles, networks and more; `thing` edits services, properties and
   subscriptions.
@@ -52,18 +52,18 @@ to install.
   sync, formatting, script traps, mashup bindings, localization tokens, structure against
   ThingWorx's export schema, and your own hooks. `types --check` type-checks scripts.
 - **Your house style, enforced.** `[lint]` sets each script rule to error, warn or off, per
-  solution or per entity, with [presets](documentation/USER_GUIDE.md#focused-script-lint) for
+  solution or per entity, with [presets](documentation/REPOSITORY.md#lint-your-scripts) for
   new and adopted code. `lint fix-headers` repairs service headers.
 - **Deploy without clobbering.** `deploy` has the server parse every script, refuses when
   someone changed an entity since your last deploy, and reads back what it imported. `bundle`
   writes one importable file, for a whole solution or only what changed since a revision.
 - **Use the server from the terminal.** `call` runs read services and plans writes until you
   give `--apply` (as a test user, with their logs); read logs, run SQL, copy DataTable rows, and
-  keep [permissions](documentation/USER_GUIDE.md#a-permission-policy), localization tables,
+  keep [permissions](documentation/PERMISSIONS.md#a-permission-policy), localization tables,
   users, application keys (`appkey`) and file repositories in step with Git.
 - **Build extensions and building blocks.** `ext new` starts a Java or widget extension that
   `ext` builds and deploys; `block` and `new building-block` work with the
-  [Solution Framework](documentation/USER_GUIDE.md#creating-a-building-block).
+  [Solution Framework](documentation/ENTITIES.md#creating-a-building-block).
 - **Work with an AI agent.** `mcp` serves the same tools over [MCP](documentation/MCP_SERVER.md).
 - **Look things up offline.** `guide` lists platform quirks verified on a live server; `help`
   and `javadoc` search the ThingWorx help center and Java API.
@@ -185,7 +185,7 @@ groups an agent needs. See [MCP server](documentation/MCP_SERVER.md).
 | Document | What it covers |
 | --- | --- |
 | [Quick start](documentation/QUICK_START.md) | From a folder of exports to a first deploy |
-| [User guide](documentation/USER_GUIDE.md) | How twaco works, and every part of the work with it |
+| [All documentation](documentation/README.md) | The index by role, by task and by type |
 | [Commands](documentation/COMMANDS.md) | Every command and flag |
 | [Configuration](documentation/CONFIGURATION.md) | `twaco.toml` and server profiles |
 | [MCP server](documentation/MCP_SERVER.md) | Setting up an agent, and the tools it gets |

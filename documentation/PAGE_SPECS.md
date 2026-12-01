@@ -1426,3 +1426,70 @@ with a grey-50 page and the Inter font stack. Optional `radius.card` and `shadow
 override card/section finishes; convergence retains its existing frames. The synthetic
 [clean A page](../tests/fixtures/mashup/pages/bench_clean/page.yaml) records the exact native
 styles offline. Widget internals still use the selected StyleTheme.
+
+## Feature notes
+
+Page specs support page headers with actions, grey toolbar bands and spacers, equal KPI rows,
+cards, filter panels with Apply/Reset footers, inline or contained tabs, line/bar/pie charts,
+date ranges, dropdowns, text fields, grids and local pagination. Grid columns can use bare
+field names (`columns: [Name, Count]`). See the [element reference](PAGE_SPECS.md#element-reference)
+for one example of each. These elements reuse the command recipes, templates and native
+widgets, with layout from the pinned v1 rules. Widget IDs keep stable hash suffixes in a readable
+four to six digit range; old ID-policy baselines require their compatible twaco version.
+
+
+Native page elements include `link`, `image`, `icon`, `divider`, `checkbox`, `radio`, `toggle`,
+`textarea`, single `date_picker`, `value_display` and parameterised `embed`. Charts support
+pie/combo/pareto/waterfall alongside line/bar. Expression data items provide typed inputs and
+bindable outputs; `events_router` merges typed input bindings; event `navigate` shares popup/page navigation recipes. Use `pagination` with
+`mode: server` to keep service-driven pagination wiring. Derivation recognises native collection
+bindings, unbound controls, Items-based tab labels and KPI dial layouts. See the
+[native controls and wiring reference](PAGE_SPECS.md#native-controls-media-and-wiring) for fields,
+command equivalents and deliberate raw-widget limitations. All observations are offline.
+
+Reusable page components live in the binary and in `twaco/components/*.yaml` in a solution.
+Use `twaco components list` / `show <name>` to inspect their kit source, typed props and tree.
+Specs use `component: {use: section_card, id: inputs, title: Inputs}`; commands use
+`twaco mashup recipe component Acme.Page_MU section_card center --set id=inputs --set title=Inputs`.
+Recipes plan by default. MCP exposes `components` and the same `mashup_recipe` path.
+
+`twaco mashup spec Acme.Page_MU --out adopted.page.yaml` writes a page spec offline. It refuses
+to replace the spec or the `page.css` beside it; `--force` replaces both. A mashup
+built from a spec returns its own `page.yaml` while it still matches its baseline, and with the
+hand-edited widgets named when it does not. Any other mashup gets a readable YAML spec of
+elements (rows and columns with sizes, grids with columns, charts, buttons, filter and side
+panels, tabs, collections, services with their bindings and triggers); widgets without an element
+become `widget:` nodes holding only the properties that differ from the catalogue. The report
+counts nodes written as elements against raw nodes by type and says what it left out (styles,
+custom CSS, bindings a spec cannot express). Build the result to review a plan before adopting
+it. MCP `mashup_spec` returns the same report. See [Page specs](PAGE_SPECS.md#deriving-a-spec)
+for the mapping and its limits.
+
+Building the derived spec adopts the mashup: `twaco mashup spec Acme.Page_MU --out
+src/Acme.Page_MU/page.yaml`, then `twaco mashup build Acme.Page_MU` plans no change, and
+`--apply` records the baseline (which keeps every widget id). If something still differs the plan
+lists each JSON path with the mashup's and the spec's value and the spec line to change. See
+[Adopting an existing mashup](PAGE_SPECS.md#adopting-an-existing-mashup).
+
+Master specs set `page.kind: master` and place exactly one `page_host: {id: host}` in a slot.
+`twaco new mashup Acme.Master_MM --spec master.page.yaml --apply` creates a target mashup
+with the same master-root defaults as `--master`. Native `menu_bar` represents `ptcsmenubar`;
+its properties and bindings use `props`. `page.props` carries mashup-root properties such as
+`WindowStyle`, `Favicon` and `Font`; `page.root.props` addresses the root container.
+`mashup spec` derives masters and an untouched spec adopts them without changing existing bytes.
+Ordinary pages still use `page.master: Acme.Master_MM` and `page.use_master_theme: true`.
+See [Master mashups](PAGE_SPECS.md#master-mashups-and-page-hosts). Coverage is offline.
+
+Page-spec side columns use full-bleed kit structure with the gutter on the content area.
+Filters share a title row, reserved collapse-tab space, grey background and vertical divider.
+Trend values sit together below their caption. V1 charts use compact top legends, hide
+single-series legends by default, and retain pie labels; filled grids omit the outer bottom
+frame. Explicit chart props and `legend:` override these defaults.
+
+Navigation accepts `selected: Details` and grouped items such as `{label: Details, indent: 1}`.
+Generated collection cells add `image: Image` and
+`status: {field: Status, state: Acme.Status_ST}` alongside title/dial roles. The built-in
+`nav_menu` and `collection` components expose the same options through `recipe component`.
+See [the page-spec examples](PAGE_SPECS.md#side-columns-navigation-and-generated-cell-roles).
+The clean preset's Acme A golden covers white rounded cards, soft shadows, a grey page and
+Inter. These checks are offline; visual rendering remains for live review.
