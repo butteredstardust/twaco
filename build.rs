@@ -1,6 +1,10 @@
 //! Stamp the build with the commit it came from, so `twaco --version` tells a stale binary from a
 //! current one. A build outside a git checkout (a published crate, a source archive) has no stamp
 //! and says only the version. A Windows build also embeds the icon in `twaco.exe`.
+#![allow(
+    clippy::disallowed_macros,
+    reason = "Cargo reads build script instructions from stdout"
+)]
 
 use std::process::Command;
 
