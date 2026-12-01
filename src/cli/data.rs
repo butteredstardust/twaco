@@ -442,7 +442,6 @@ pub(crate) fn call(solution: &Solution, args: &Call) -> u8 {
         },
         profile: args.profile.name().to_string(),
         with_logs: args.with_logs,
-        profile_before_target: true,
         as_user: args.user.clone(),
         lang: args.lang.clone(),
         run_if_read_only: true,

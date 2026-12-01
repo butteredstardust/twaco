@@ -5870,3 +5870,225 @@ fn network_list_reports_a_truncated_network_file() {
     assert_eq!(failures.len(), 1, "{listed}");
     assert!(failures[0]["path"].as_str().unwrap().ends_with("P.Cut.xml"));
 }
+
+#[test]
+fn adopt_handoff_and_widgets_refuse_paths_outside_the_solution() {
+    let (_dir, root) = solution_dir();
+    let outside = tempfile::tempdir().unwrap();
+    let export = outside.path().join("export.xml");
+    std::fs::write(
+        &export,
+        "<Entities><Things><Thing name=\"P.T\" projectName=\"P\"></Thing></Things></Entities>",
+    )
+    .unwrap();
+    let export = export.to_str().unwrap();
+    let refused = |name: &str, arguments: Value| {
+        let reply = call(&root, name, arguments);
+        assert_eq!(reply["isError"], true, "{name}: {reply}");
+        let text = reply["content"][0]["text"].as_str().unwrap().to_string();
+        assert!(text.contains("outside the solution"), "{name}: {text}");
+    };
+    refused("adopt_report", json!({ "export": export }));
+    refused("adopt_apply", json!({ "export": export }));
+    refused(
+        "handoff",
+        json!({"action":"record","name":"h1","files":[export],"dry_run":false}),
+    );
+    refused(
+        "widgets",
+        json!({"webapp": outside.path().to_str().unwrap()}),
+    );
+    assert!(!root.join(".twaco/handoffs/h1").exists());
+}
+
+#[test]
+fn adopt_apply_lists_a_conflict_apart_from_what_it_applied() {
+    let (_dir, root) = solution_dir();
+    let wrap = |value: &str| {
+        format!("<Entities><Things><Thing name=\"P.T\" projectName=\"P\"><value>{value}</value></Thing></Things></Entities>")
+    };
+    std::fs::write(root.join("Things/P.T.xml"), wrap("here")).unwrap();
+    std::fs::write(root.join("export.xml"), wrap("there")).unwrap();
+    let reply = call(&root, "adopt_apply", json!({ "export": "export.xml" }));
+    let body: Value = serde_json::from_str(reply["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(body["applied"], json!([]), "{body}");
+    assert_eq!(body["not_applied"][0]["outcome"], "conflict", "{body}");
+    // The same result as the command line gives: its keys and its next step.
+    assert_eq!(body["unmapped"], json!([]), "{body}");
+    assert_eq!(body["next"], "Nothing was adopted.", "{body}");
+}
+
+#[test]
+fn adopt_refuses_a_base_file_outside_the_solution() {
+    let (_dir, root) = solution_dir();
+    let outside = tempfile::tempdir().unwrap();
+    let base = outside.path().join("base.xml");
+    std::fs::write(
+        &base,
+        "<Entities><Things><Thing name=\"P.T\" projectName=\"P\"></Thing></Things></Entities>",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("export.xml"),
+        "<Entities><Things><Thing name=\"P.T\" projectName=\"P\"></Thing></Things></Entities>",
+    )
+    .unwrap();
+    for name in ["adopt_report", "adopt_apply"] {
+        let reply = call(
+            &root,
+            name,
+            json!({ "export": "export.xml", "base": base.to_str().unwrap() }),
+        );
+        assert_eq!(reply["isError"], true, "{name}: {reply}");
+        let text = reply["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("outside the solution"), "{name}: {text}");
+    }
+    // A base file inside the solution still works.
+    std::fs::copy(&base, root.join("base.xml")).unwrap();
+    let reply = call(
+        &root,
+        "adopt_report",
+        json!({ "export": "export.xml", "base": "base.xml" }),
+    );
+    assert_ne!(reply["isError"], true, "{reply}");
+}
+
+#[test]
+fn a_successful_deploy_still_names_the_backup_folder() {
+    use crate::core::commands::deploy::DeployOutcome;
+    use crate::core::commands::{Access, Effects};
+    let outcome = DeployOutcome::Complete {
+        report: Box::default(),
+        gates: None,
+        notes: Vec::new(),
+        backup: Some(".twaco/backups/y".to_string()),
+        localization: None,
+        effects: Effects::new(Access::Write, Access::Write),
+    };
+    let value = super::source::deploy_result(
+        Ok(outcome),
+        &crate::core::commands::Notices::default(),
+        false,
+        false,
+    )
+    .unwrap();
+    assert_eq!(value["ok"], true, "{value}");
+    assert_eq!(value["backup"], ".twaco/backups/y");
+}
+
+#[test]
+fn a_failed_forced_deploy_still_names_the_backup_folder() {
+    use crate::core::commands::deploy::DeployCommandError;
+    use crate::core::deploy::DeployError;
+    let failed = |why: DeployError| DeployCommandError::Deploy {
+        why: Box::new(why),
+        backup: Some(".twaco/backups/x".to_string()),
+        gates: None,
+        network_changes: Vec::new(),
+    };
+    let notices = crate::core::commands::Notices::default();
+    // A failure the result reports as a value.
+    let value = super::source::deploy_result(
+        Err(failed(DeployError::ParseFailed(Vec::new()))),
+        &notices,
+        false,
+        false,
+    )
+    .unwrap();
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["backup"], ".twaco/backups/x");
+    // A failure the result reports as a tool error.
+    let error = super::source::deploy_result(
+        Err(failed(DeployError::Working {
+            collection: "Things".to_string(),
+            name: "Acme.T".to_string(),
+            why: "unreadable".to_string(),
+        })),
+        &notices,
+        false,
+        false,
+    )
+    .unwrap_err();
+    assert!(
+        error.message.contains(".twaco/backups/x"),
+        "{}",
+        error.message
+    );
+}
+
+// The check hook runs `sh`, which Windows does not have. CI runs Windows too, so the clean
+// rename test below covers the `ok` field there.
+#[cfg(unix)]
+#[test]
+fn a_rename_whose_verification_fails_is_not_ok() {
+    let (_dir, root) = solution_dir();
+    // The rename is clean. A check hook that fails once the renamed file exists makes the
+    // verification after it fail.
+    let config = std::fs::read_to_string(root.join("twaco.toml")).unwrap();
+    std::fs::write(
+        root.join("twaco.toml"),
+        format!("{config}\n[[check]]\nname = \"no-renamed\"\ncommand = [\"sh\", \"-c\", \"test ! -f Things/P.U.xml\"]\n"),
+    )
+    .unwrap();
+    let result = call(
+        &root,
+        "rename",
+        json!({"kind":"entity","old":"P.T","new":"P.U","dry_run":false}),
+    );
+    let body = &result["structuredContent"];
+    assert_eq!(body["applied"], true, "{result}");
+    assert!(
+        !body["verification"]["sync_problems"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+            || !body["verification"]["blocking_gates"]
+                .as_array()
+                .unwrap()
+                .is_empty(),
+        "{result}"
+    );
+    assert_eq!(body["ok"], false, "{result}");
+}
+
+#[test]
+fn a_clean_mcp_rename_is_ok() {
+    let (_dir, root) = solution_dir();
+    let result = call(
+        &root,
+        "rename",
+        json!({"kind":"entity","old":"P.T","new":"P.U","dry_run":false}),
+    );
+    assert_eq!(result["structuredContent"]["ok"], true, "{result}");
+}
+
+#[test]
+fn a_delete_plan_with_a_refusal_is_not_ok_and_a_carry_plan_follows_the_same_rule() {
+    use crate::core::entity::carry;
+    // A Composer-only collection is refused without a request to the server.
+    let (_dir, root) = solution_with_unreachable_server();
+    let result = call(
+        &root,
+        "entity_delete",
+        json!({"entities": ["Authenticators/Acme.X"]}),
+    );
+    let body = &result["structuredContent"];
+    assert_eq!(body["plan"], true, "{result}");
+    assert_eq!(body["ok"], false, "{result}");
+    // The carry rule is core's: a failed entity is not ok in a plan either.
+    let entity = |status| carry::EntityResult {
+        collection: "Things".to_string(),
+        old: "A".to_string(),
+        new: "B".to_string(),
+        status,
+        kinds: Vec::new(),
+        differences: None,
+        error: None,
+    };
+    let report = |status| carry::Report {
+        entities: vec![entity(status)],
+        ledger_changed: false,
+    };
+    assert!(report(carry::Status::Differs).ok());
+    assert!(!report(carry::Status::Failed).ok());
+}

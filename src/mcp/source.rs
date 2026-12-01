@@ -445,6 +445,17 @@ pub(crate) fn deploy_tool(
         &mut notices,
         progress,
     );
+    deploy_result(outcome, &notices, dry_run, detail)
+}
+
+/// The MCP result of one deploy: a value for every outcome a caller can act on, and an error for
+/// the rest. Every result names the backup folder when one was written.
+pub(crate) fn deploy_result(
+    outcome: Result<commands::deploy::DeployOutcome, commands::deploy::DeployCommandError>,
+    notices: &commands::Notices,
+    dry_run: bool,
+    detail: bool,
+) -> Result<Value, ToolError> {
     let gates = match &outcome {
         Ok(commands::deploy::DeployOutcome::Complete { gates, .. }) => gates.as_ref(),
         Ok(commands::deploy::DeployOutcome::GatesBlocked { report, .. }) => Some(report),
@@ -456,14 +467,32 @@ pub(crate) fn deploy_tool(
             value["structure_findings"] = json!(findings);
         }
     };
-    let coded = |code, message| {
+    // Every result names the backup folder, so a failed forced deploy still says where the
+    // server's copies are.
+    let backup_dir: Option<String> = match &outcome {
+        Ok(commands::deploy::DeployOutcome::Complete { backup, .. }) => backup.clone(),
+        Ok(_) => None,
+        Err(error) => error.backup().map(str::to_string),
+    };
+    let add_backup = |value: &mut Value| {
+        if let Some(dir) = &backup_dir {
+            value["backup"] = json!(dir);
+        }
+    };
+    let coded = |code, message: String| {
+        let message = match &backup_dir {
+            Some(dir) => {
+                format!("{message}; the server's copy was saved to {dir} before the deploy")
+            }
+            None => message,
+        };
         if findings.is_empty() {
             ToolError::with(code, message)
         } else {
             ToolError::with(code, format!("{message}\n{}", findings.join("\n")))
         }
     };
-    let (result, notes, saved) = match outcome {
+    let (result, notes) = match outcome {
         Ok(commands::deploy::DeployOutcome::GatesBlocked { report, .. }) => {
             let failing = report.blocking(if detail { usize::MAX } else { 8 });
             let mut value = json!({
@@ -474,26 +503,24 @@ pub(crate) fn deploy_tool(
                 "note": "nothing was sent; fix these, or pass skip_checks: true",
             });
             add_structure(&mut value);
-            add_notices(&mut value, &notices);
+            add_notices(&mut value, notices);
             return Ok(value);
         }
         Ok(commands::deploy::DeployOutcome::Complete {
             report,
             notes,
-            backup,
             localization,
             ..
-        }) => (Ok((report, localization)), notes, backup),
+        }) => (Ok((report, localization)), notes),
         Err(commands::deploy::DeployCommandError::Deploy {
             why,
-            backup,
             network_changes,
             ..
-        }) => (Err((*why, network_changes)), Vec::new(), backup),
+        }) => (Err((*why, network_changes)), Vec::new()),
         Err(error @ commands::deploy::DeployCommandError::Localization { .. }) => {
             let mut value = localization_failure(&error);
             add_structure(&mut value);
-            add_notices(&mut value, &notices);
+            add_notices(&mut value, notices);
             return Ok(value);
         }
         Err(error) => return Err(coded(error.code(), error.to_string())),
@@ -538,9 +565,6 @@ pub(crate) fn deploy_tool(
                 if !values.is_empty() {
                     value[key] = json!(values);
                 }
-            }
-            if let Some(dir) = &saved {
-                value["backup"] = json!(dir);
             }
             if let Some(pushed) = &localization {
                 value["localization"] = json!(pushed
@@ -634,7 +658,8 @@ pub(crate) fn deploy_tool(
         Err((error, _)) => return Err(coded(error.code(), error.to_string())),
     };
     add_structure(&mut value);
-    add_notices(&mut value, &notices);
+    add_backup(&mut value);
+    add_notices(&mut value, notices);
     Ok(value)
 }
 

@@ -266,9 +266,77 @@ pub struct Take {
 
 /// The take target that resolves every UI conflict and unknown in favour of the export.
 pub(crate) const TAKE_ALL_UI: &str = "ui";
+/// What one apply step did with its entity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineOutcome {
+    /// The step wrote, created, replaced or mapped something.
+    Applied,
+    /// Both sides changed and no `--take` resolved it. Nothing was written.
+    Conflict,
+    /// A `--take ours` or a newer local copy won. Nothing was written.
+    Kept,
+    /// The step had nothing to adopt. Nothing was written.
+    Skipped,
+}
+
+impl LineOutcome {
+    /// True when the step wrote nothing.
+    pub fn is_left(self) -> bool {
+        self != Self::Applied
+    }
+
+    /// The word JSON output uses.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Applied => "applied",
+            Self::Conflict => "conflict",
+            Self::Kept => "kept",
+            Self::Skipped => "skipped",
+        }
+    }
+}
+
+/// One apply step and what it did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApplyLine {
+    pub outcome: LineOutcome,
+    pub text: String,
+}
+
+impl ApplyLine {
+    /// A step that wrote, created, replaced or mapped something.
+    pub(crate) fn applied(text: impl Into<String>) -> Self {
+        Self::with(LineOutcome::Applied, text)
+    }
+
+    /// A step that found both sides changed and wrote nothing.
+    pub(crate) fn conflict(text: impl Into<String>) -> Self {
+        Self::with(LineOutcome::Conflict, text)
+    }
+
+    /// A step that kept the local copy and wrote nothing.
+    pub(crate) fn kept(text: impl Into<String>) -> Self {
+        Self::with(LineOutcome::Kept, text)
+    }
+
+    /// A step with nothing to adopt.
+    pub(crate) fn skipped(text: impl Into<String>) -> Self {
+        Self::with(LineOutcome::Skipped, text)
+    }
+
+    fn with(outcome: LineOutcome, text: impl Into<String>) -> Self {
+        Self {
+            outcome,
+            text: text.into(),
+        }
+    }
+}
+
 /// What `apply` did: one line per step, in the report's order, and any declaration refresh.
 pub struct ApplyOutcome {
     pub lines: Vec<String>,
+    /// The same steps as `lines`, each with its typed outcome.
+    pub entries: Vec<ApplyLine>,
     pub types: super::types::Refresh,
     /// The retyped service parameters this apply adopted, as `(entity, service, parameter)`: only
     /// their arguments and defaults were mapped, or are left unmapped.
@@ -276,6 +344,68 @@ pub struct ApplyOutcome {
 }
 
 impl ApplyOutcome {
+    /// The steps that wrote something.
+    pub fn applied(&self) -> impl Iterator<Item = &ApplyLine> {
+        self.entries.iter().filter(|e| !e.outcome.is_left())
+    }
+
+    /// The conflict, kept and skipped steps. They wrote nothing.
+    pub fn not_applied(&self) -> impl Iterator<Item = &ApplyLine> {
+        self.entries.iter().filter(|e| e.outcome.is_left())
+    }
+
+    /// True when this apply wrote the sidecars of a mashup in the report.
+    pub fn mashup_written(&self, report: &Report) -> bool {
+        report.entities.iter().any(|entry| {
+            entry.entity.collection == "Mashups"
+                && self.applied().any(|line| {
+                    line.text.strip_prefix("sidecar  ") == Some(entry.entity.name.as_str())
+                })
+        })
+    }
+
+    /// The step to take after this apply.
+    pub fn next_step(&self, report: &Report) -> &'static str {
+        if self.applied().next().is_none() {
+            "Nothing was adopted."
+        } else if self.mashup_written(report) {
+            "Mashup sidecars may need `twaco sync --all`; backend changes are already folded. Then run `twaco check`."
+        } else {
+            "Backend changes are already folded; run `twaco check`."
+        }
+    }
+
+    /// The apply result both adapters print: what was applied, what was not, the retyped values
+    /// left unmapped, the declaration refresh and the next step. `relative` shortens file paths.
+    pub fn result_json(
+        &self,
+        report: &Report,
+        relative: &dyn Fn(&std::path::Path) -> String,
+    ) -> serde_json::Value {
+        use serde_json::json;
+        let mut result = json!({
+            "applied": self.applied().map(|line| line.text.as_str()).collect::<Vec<_>>(),
+            "not_applied": self
+                .not_applied()
+                .map(|line| json!({ "outcome": line.outcome.as_str(), "line": line.text }))
+                .collect::<Vec<_>>(),
+            "reverts_not_applied": report.reverts().count(),
+            "unmapped": self
+                .unmapped_arguments(report)
+                .map(|a| json!({ "caller": a.caller, "file": relative(&a.file), "line": a.line, "parameter": a.parameter, "literal": a.literal, "to": a.to, "why": a.unmappable_why() }))
+                .chain(self.unmapped_defaults(report).map(|d| json!({ "entity": d.entity, "service": d.service, "parameter": d.parameter, "default": d.default, "to": d.to, "why": d.why })))
+                .collect::<Vec<_>>(),
+            "next": self.next_step(report),
+        });
+        if let Some(files) = self.types.files_written {
+            result["types_refreshed"] = json!(files);
+        }
+        if let Some(warning) = &self.types.warning {
+            result["types_warning"] = json!(warning);
+        }
+        result
+    }
+
     /// The report's retyped arguments that this apply adopted but could not map.
     pub fn unmapped_arguments<'a>(
         &'a self,

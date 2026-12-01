@@ -883,3 +883,23 @@ fn a_get_named_resource_service_off_the_built_in_list_is_a_write() {
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["called"], false);
 }
+
+#[test]
+fn a_call_plan_needs_no_profile_but_a_bad_target_is_named_first() {
+    let (_guard, root) = temp("plan-no-profile");
+    // The temp solution has no profile file.
+    let plan = run(&root, &["call", "Acme.Thing", "DoWrite", "--json"]);
+    assert!(
+        plan.status.success(),
+        "{}",
+        String::from_utf8_lossy(&plan.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&plan.stdout).unwrap();
+    assert_eq!(value["dry_run"], true, "{value}");
+    assert_eq!(value["called"], false, "{value}");
+
+    let bad = run(&root, &["call", "Things/", "DoWrite", "--apply"]);
+    assert_eq!(bad.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&bad.stderr);
+    assert!(!stderr.contains("profile"), "{stderr}");
+}

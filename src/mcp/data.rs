@@ -476,7 +476,6 @@ pub(crate) fn call_service_tool(
         mode: if dry_run { Mode::Plan } else { Mode::Apply },
         profile: arguments.profile.clone(),
         with_logs: arguments.with_logs,
-        profile_before_target: false,
         as_user: arguments.as_user.as_ref().cloned(),
         lang: arguments.lang.as_ref().cloned(),
         run_if_read_only: arguments.dry_run.is_absent(),

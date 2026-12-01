@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 #[derive(Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AdoptReportRequest {
-    /// A designer's or backend collaborator's export, absolute or relative to the solution root.
+    /// A designer's or backend collaborator's export, a path inside the solution, relative to its root.
     pub(crate) export: String,
     /// The collaborator's starting export, recorded handoff, or git revision.
     #[serde(default, skip_serializing_if = "Absent::is_absent")]
@@ -28,7 +28,7 @@ pub(crate) struct AdoptReportRequest {
 #[derive(Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct AdoptApplyRequest {
-    /// A designer's or backend collaborator's export, absolute or relative to the solution root.
+    /// A designer's or backend collaborator's export, a path inside the solution, relative to its root.
     pub(crate) export: String,
     /// The collaborator's starting export, recorded handoff, or git revision.
     #[serde(default, skip_serializing_if = "Absent::is_absent")]
@@ -82,7 +82,7 @@ pub(crate) struct HandoffRequest {
     /// Required for action record.
     #[serde(default, skip_serializing_if = "Absent::is_absent")]
     pub(crate) name: Absent<String>,
-    /// Export paths required for action record, absolute or relative to the solution root.
+    /// Export paths required for action record, a path inside the solution, relative to its root.
     #[serde(default, skip_serializing_if = "Absent::is_absent")]
     pub(crate) files: Absent<Vec<String>>,
     /// Record only when false; record plans by default.

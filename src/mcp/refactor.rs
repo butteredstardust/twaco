@@ -12,10 +12,9 @@ use super::requests::refactor::{
     MoveMemberRequest, NewBuildingBlockRequest, RenameRequest, ReprojectRequest, RetemplateRequest,
     WidgetsRequest,
 };
-use super::source::add_types_refresh;
 use super::{
-    add_notices, adopt, commands, json, newblock, nonempty, outcome_key, relative, relocate,
-    rename, required_text, retemplate, Mode, PathBuf, Solution, ToolError, Value,
+    add_notices, adopt, commands, in_path, json, newblock, nonempty, outcome_key, relative,
+    relocate, rename, required_text, retemplate, Mode, Solution, ToolError, Value,
 };
 
 pub(crate) fn move_member_tool(
@@ -133,7 +132,7 @@ pub(crate) fn entity_new_tool(
         template: arguments.template.as_ref().cloned(),
         shapes: arguments.shape.items().to_vec(),
         value_stream: arguments.value_stream.as_ref().cloned(),
-        base: arguments.base.as_ref().cloned(),
+        base: base_argument(solution, arguments.base.as_ref().map(String::as_str))?,
         fields: arguments.field.items().to_vec(),
         members: arguments.member.items().to_vec(),
         contents: arguments.content.items().to_vec(),
@@ -1576,12 +1575,7 @@ pub(crate) fn widgets_tool(
         }
         let solution = Solution::discover(root).map_err(ToolError::coded)?;
         let source = if let Some(folder) = arguments.webapp.as_ref() {
-            let folder = std::path::PathBuf::from(folder);
-            commands::widgets::WidgetSource::Folder(if folder.is_absolute() {
-                folder
-            } else {
-                solution.root.join(folder)
-            })
+            commands::widgets::WidgetSource::Folder(in_path(&solution, folder)?)
         } else {
             commands::widgets::WidgetSource::Server {
                 profile: arguments
@@ -1630,24 +1624,29 @@ pub(crate) fn widgets_tool(
     }
 }
 
+/// The `base` argument: a handoff name or git revision stays as given. A name that is a file,
+/// whether found beside the server or inside the solution, must lie inside the solution.
+fn base_argument(solution: &Solution, base: Option<&str>) -> Result<Option<String>, ToolError> {
+    let Some(base) = base else {
+        return Ok(None);
+    };
+    if std::path::Path::new(base).is_file() || solution.root.join(base).is_file() {
+        return in_path(solution, base).map(|path| Some(path.to_string_lossy().into_owned()));
+    }
+    Ok(Some(base.to_string()))
+}
+
 pub(crate) fn adopt_apply_tool(
     solution: &Solution,
     arguments: AdoptApplyRequest,
 ) -> Result<Value, ToolError> {
     let export = nonempty(&arguments.export, "export")?;
-    let export = {
-        let path = PathBuf::from(export);
-        if path.is_absolute() {
-            path
-        } else {
-            solution.root.join(path)
-        }
-    };
+    let export = in_path(solution, export)?;
     let only = arguments.entity.items().to_vec();
     let request = commands::adopt::AdoptRequest {
         export,
         only,
-        base: arguments.base.as_ref().cloned(),
+        base: base_argument(solution, arguments.base.as_ref().map(String::as_str))?,
         only_kind: arguments.only.as_ref().map(adopt_kind),
         takes: arguments
             .take
@@ -1673,33 +1672,19 @@ pub(crate) fn adopt_apply_tool(
     else {
         unreachable!("an adopt apply request has an applied outcome")
     };
-    let mashup_written = report.entities.iter().any(|entry| {
-        entry.entity.collection == "Mashups"
-            && outcome
-                .lines
-                .iter()
-                .any(|line| line == &format!("sidecar  {}", entry.entity.name))
-    });
-    let next = if mashup_written {
-        "backend changes are already folded; sync mashup sidecars, then check"
-    } else {
-        "backend changes are already folded; then check"
-    };
-    let mut result = json!({
-        "applied": outcome.lines,
-        "reverts_not_applied": report.reverts().count(),
-        "unmapped": outcome
-            .unmapped_arguments(&report)
-            .map(|a| json!({ "caller": a.caller, "file": solution.relative(&a.file), "line": a.line, "parameter": a.parameter, "literal": a.literal, "to": a.to, "why": a.unmappable_why() }))
-            .chain(outcome.unmapped_defaults(&report).map(|d| json!({ "entity": d.entity, "service": d.service, "parameter": d.parameter, "default": d.default, "to": d.to, "why": d.why })))
-            .collect::<Vec<_>>(),
-        "base": report.base,
-        "notes": report.notes,
-        "entities": report.entities.iter().map(adopt_entity_json).collect::<Vec<_>>(),
-        "services": report.services.iter().map(adopt_service_json).collect::<Vec<_>>(),
-        "next": next,
-    });
-    add_types_refresh(&mut result, &outcome.types);
+    let mut result = outcome.result_json(&report, &|path| solution.relative(path));
+    result["base"] = json!(report.base);
+    result["notes"] = json!(report.notes);
+    result["entities"] = json!(report
+        .entities
+        .iter()
+        .map(adopt_entity_json)
+        .collect::<Vec<_>>());
+    result["services"] = json!(report
+        .services
+        .iter()
+        .map(adopt_service_json)
+        .collect::<Vec<_>>());
     add_notices(&mut result, &notices);
     Ok(result)
 }
@@ -1709,14 +1694,7 @@ pub(crate) fn adopt_tool(
     arguments: AdoptReportRequest,
 ) -> Result<Value, ToolError> {
     let export = nonempty(&arguments.export, "export")?;
-    let export = {
-        let path = PathBuf::from(export);
-        if path.is_absolute() {
-            path
-        } else {
-            solution.root.join(path)
-        }
-    };
+    let export = in_path(solution, export)?;
     let only = arguments.entity.items().to_vec();
     if arguments.suggest_base {
         let export_side = adopt::Side::from_export(&export).map_err(ToolError::coded)?;
@@ -1730,7 +1708,7 @@ pub(crate) fn adopt_tool(
     let request = commands::adopt::AdoptRequest {
         export,
         only,
-        base: arguments.base.as_ref().cloned(),
+        base: base_argument(solution, arguments.base.as_ref().map(String::as_str))?,
         only_kind: arguments.only.as_ref().map(adopt_kind),
         takes: Vec::new(),
         mode: Mode::Plan,
@@ -1834,15 +1812,8 @@ pub(crate) fn handoff_tool(
                 .files
                 .items()
                 .iter()
-                .map(|file| {
-                    let path = PathBuf::from(file);
-                    if path.is_absolute() {
-                        path
-                    } else {
-                        solution.root.join(path)
-                    }
-                })
-                .collect();
+                .map(|file| in_path(solution, file))
+                .collect::<Result<Vec<_>, _>>()?;
             commands::handoff::HandoffRequest::Record { name, files }
         }
     };

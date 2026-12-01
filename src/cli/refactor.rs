@@ -153,7 +153,7 @@ pub(crate) fn adopt_cmd(solution: &Solution, args: &Adopt) -> u8 {
             .with_status(adopt::Status::Changed)
             .map(|e| (e.entity.path(), serde_json::json!(e.differences.len())))
             .collect();
-        let summary = serde_json::json!({
+        let mut summary = serde_json::json!({
             "services": services,
             "new": report.with_status(adopt::Status::New).map(|e| e.entity.path()).collect::<Vec<_>>(),
             "absent": report.absent.iter().map(adopt::EntityRef::path).collect::<Vec<_>>(),
@@ -166,6 +166,13 @@ pub(crate) fn adopt_cmd(solution: &Solution, args: &Adopt) -> u8 {
             "notes": report.notes,
             "entities": report.entities.iter().map(|e| serde_json::json!({ "entity": e.entity.path(), "change": change_word(e.change), "kind": kind_word(e.kind) })).collect::<Vec<_>>(),
         });
+        // JSON mode prints one value: what was applied rides in the same object.
+        if let Some(outcome) = applied.as_ref() {
+            let result = outcome.result_json(&report, &|path| solution.relative(path));
+            if let (Some(summary), Some(result)) = (summary.as_object_mut(), result.as_object()) {
+                summary.extend(result.clone());
+            }
+        }
         println!(
             "{}",
             serde_json::to_string_pretty(&summary).expect("JSON values serialise")
@@ -173,40 +180,23 @@ pub(crate) fn adopt_cmd(solution: &Solution, args: &Adopt) -> u8 {
     } else {
         print_adopt_report(solution, &report, args.detail.detail);
     }
-    if let Some(outcome) = applied.as_ref() {
+    if let Some(outcome) = applied.as_ref().filter(|_| !args.json.json) {
         // A conflict, a kept or a skipped entity is reported beside what was written, not as
         // something that was.
-        let (left, written): (Vec<&String>, Vec<&String>) =
-            outcome.lines.iter().partition(|line| {
-                ["conflict ", "kept ", "skipped ", "not adopted "]
-                    .iter()
-                    .any(|word| line.starts_with(word))
-            });
-        println!("\n=== applied ({}) ===", written.len());
-        for line in &written {
-            println!("  {line}");
+        let written = outcome.applied().count();
+        println!("\n=== applied ({written}) ===");
+        for line in outcome.applied() {
+            println!("  {}", line.text);
         }
-        if !left.is_empty() {
-            println!("\n=== not applied ({}) ===", left.len());
-            for line in &left {
-                println!("  {line}");
+        let left = outcome.not_applied().count();
+        if left > 0 {
+            println!("\n=== not applied ({left}) ===");
+            for line in outcome.not_applied() {
+                println!("  {}", line.text);
             }
         }
         print_types_refresh(&outcome.types);
-        let mashup_written = report.entities.iter().any(|entry| {
-            entry.entity.collection == "Mashups"
-                && outcome
-                    .lines
-                    .iter()
-                    .any(|line| line == &format!("sidecar  {}", entry.entity.name))
-        });
-        if written.is_empty() {
-            println!("\nNothing was adopted.");
-        } else if mashup_written {
-            println!("\nMashup sidecars may need `twaco sync --all`; backend changes are already folded. Then run `twaco check`.");
-        } else {
-            println!("\nBackend changes are already folded; run `twaco check`.");
-        }
+        println!("\n{}", outcome.next_step(&report));
         if reverts > 0 {
             println!(
                 "The {reverts} service difference(s) above were not applied; they need a person."
@@ -493,27 +483,10 @@ pub(crate) fn rename_cmd(solution: &Solution, command: &Rename) -> u8 {
     } else {
         print_rename_outcome(solution, outcome, args.text, args.detail.detail);
     }
-    let verification_failed = outcome.verification.as_ref().is_some_and(|verification| {
-        !verification.sync_problems.is_empty() || !verification.blocking_gates.is_empty()
-    });
-    if verification_failed {
-        let verification = outcome.verification.as_ref().expect("just checked");
-        let failed = match (
-            !verification.sync_problems.is_empty(),
-            !verification.blocking_gates.is_empty(),
-        ) {
-            (true, true) => "sync entities and blocking gates",
-            (true, false) => "sync entities",
-            (false, true) => "blocking gates",
-            (false, false) => unreachable!(),
-        };
+    if let Some(failed) = outcome.verification_problems() {
         eprintln!("{} the rename is applied, but verification found problems; fix the {failed} listed above", style::prefix());
         FAILED
-    } else if outcome
-        .sql
-        .as_ref()
-        .is_some_and(|script| script.write_error.is_some())
-    {
+    } else if outcome.sql_write_failed() {
         FAILED
     } else {
         OK

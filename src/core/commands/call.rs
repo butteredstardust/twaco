@@ -21,8 +21,6 @@ pub struct CallRequest {
     pub mode: Mode,
     pub profile: String,
     pub with_logs: bool,
-    /// The command line historically reports a missing profile before resolving its target.
-    pub profile_before_target: bool,
     /// Call as this `[[test.user]]`, with the profile's `test_password`.
     pub as_user: Option<String>,
     /// Make the call in this language (`de`, or a preference list `fr,de`). Only with `as_user`:
@@ -219,11 +217,6 @@ where
         valid_language(lang)?;
     }
     valid_service_name(&request.target, &request.service)?;
-    let selected = if request.profile_before_target {
-        Some(profile::load(&solution.root, &request.profile).map_err(CallCommandError::Profile)?)
-    } else {
-        None
-    };
     let target = workspace::call_target(&workspace::discover(solution).entities, &request.target)
         .map_err(CallCommandError::Target)?;
     check_arguments(solution, &target, &request.service, &request.parameters)?;
@@ -263,12 +256,9 @@ where
             write,
         });
     }
-    let profile = match selected {
-        Some(profile) => profile,
-        None => {
-            profile::load(&solution.root, &request.profile).map_err(CallCommandError::Profile)?
-        }
-    };
+    // A plan sends nothing, so only a call needs the profile.
+    let profile =
+        profile::load(&solution.root, &request.profile).map_err(CallCommandError::Profile)?;
     let signed_in = match &request.as_user {
         None => profile.clone(),
         Some(user) => as_test_user(solution, &profile, user)?,
@@ -880,7 +870,6 @@ mod tests {
             mode: Mode::Plan,
             profile: "missing".to_string(),
             with_logs: false,
-            profile_before_target: false,
             as_user: None,
             lang: None,
             run_if_read_only: false,
@@ -898,17 +887,16 @@ mod tests {
     }
 
     #[test]
-    fn a_command_line_call_still_loads_its_profile_before_target_resolution() {
+    fn a_call_loads_its_profile_only_after_it_resolves_the_target() {
         let (_dir, _, solution) = solution();
         let request = CallRequest {
-            target: "not a target".to_string(),
+            target: "Things/".to_string(),
             service: "Read".to_string(),
             parameters: serde_json::json!({}),
             timeout: Duration::from_secs(1),
             mode: Mode::Apply,
             profile: "missing".to_string(),
             with_logs: false,
-            profile_before_target: true,
             as_user: None,
             lang: None,
             run_if_read_only: false,
@@ -917,12 +905,11 @@ mod tests {
         let error = execute::<server::Client, _>(
             &solution,
             &request,
-            |_| panic!("a missing profile must stop before opening a server"),
+            |_| panic!("a bad target must stop before opening a server"),
             &mut Notices::default(),
         )
         .unwrap_err();
-        assert!(matches!(error, CallCommandError::Profile(_)));
-        assert_eq!(error.code(), ErrorCode::InvalidData);
+        assert!(matches!(error, CallCommandError::Target(_)), "{error}");
     }
 
     /// A server that records each call as `account: Collection/Name.Service body`, failing the
@@ -1013,7 +1000,6 @@ mod tests {
             mode: Mode::Apply,
             profile: "test".to_string(),
             with_logs: false,
-            profile_before_target: false,
             as_user: as_user.map(str::to_string),
             lang: Some(lang.to_string()),
             run_if_read_only: false,

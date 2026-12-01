@@ -864,7 +864,7 @@
       "type": "object",
       "properties": {
         "export": {
-          "description": "A designer's or backend collaborator's export, absolute or relative to the solution root.",
+          "description": "A designer's or backend collaborator's export, a path inside the solution, relative to its root.",
           "type": "string"
         },
         "base": { "description": "The collaborator's starting export, recorded handoff, or git revision.", "type": "string" },
@@ -901,7 +901,7 @@
       "properties": {
         "export": {
           "type": "string",
-          "description": "A designer's or backend collaborator's export, absolute or relative to the solution root."
+          "description": "A designer's or backend collaborator's export, a path inside the solution, relative to its root."
         },
         "base": { "description": "The collaborator's starting export, recorded handoff, or git revision.", "type": "string" },
         "only": { "description": "Limit comparison to designer-owned UI or backend collections.", "type": "string", "enum": ["ui", "backend"] },
@@ -947,7 +947,7 @@
       "properties": {
         "action": { "type": "string", "enum": ["list", "record"] },
         "name": { "description": "Required for action record.", "type": "string" },
-        "files": { "description": "Export paths required for action record, absolute or relative to the solution root.", "type": "array", "items": { "type": "string" } },
+        "files": { "description": "Export paths required for action record, a path inside the solution, relative to its root.", "type": "array", "items": { "type": "string" } },
         "dry_run": { "description": "Record only when false; record plans by default.", "type": "boolean", "default": true }
       }
     },

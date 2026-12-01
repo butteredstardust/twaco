@@ -336,6 +336,17 @@ pub struct Report {
     pub ledger_changed: bool,
 }
 
+impl Report {
+    /// The one rule for success, in a plan and in an apply, shared by the CLI exit code and the
+    /// MCP result: no entity failed.
+    pub fn ok(&self) -> bool {
+        !self
+            .entities
+            .iter()
+            .any(|entity| entity.status == Status::Failed)
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Request {
     pub(crate) pairs: Vec<Pair>,

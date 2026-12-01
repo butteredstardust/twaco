@@ -1728,6 +1728,8 @@ pub(crate) struct HandoffResult {
 
 #[derive(Serialize, JsonSchema)]
 pub(crate) struct RenameResult {
+    /// False when the rename is applied but its verification found a problem.
+    ok: bool,
     spec: Value,
     /// Pass it back with dry_run false to apply exactly this plan.
     plan_digest: String,

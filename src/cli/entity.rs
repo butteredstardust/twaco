@@ -890,9 +890,8 @@ pub(crate) struct EntityDelete {
     pub(crate) operands: Vec<String>,
 }
 
-/// Delete server entities in dependency-safe order. Planning is read-only and always succeeds
-/// even when it reports guarded refusals; an apply reports any refusal or failed confirmation as
-/// exit 2 after attempting the rest.
+/// Delete server entities in dependency-safe order. Planning is read-only. A plan or an apply
+/// that holds a refusal or a failed confirmation exits 2; an apply attempts the rest first.
 pub(crate) fn entity_delete_cmd(solution: &Solution, args: &EntityDelete) -> u8 {
     let (acknowledged, force_used) = entity::delete::Acknowledged {
         repository_defined: args.allow_repository_defined,
@@ -934,7 +933,7 @@ pub(crate) fn entity_delete_cmd(solution: &Solution, args: &EntityDelete) -> u8 
     };
     if args.json.json {
         let key = if apply { "applied" } else { "plan" };
-        let value = serde_json::json!({ (key): true, "entities": report.entities, "backup": report.backup });
+        let value = serde_json::json!({ (key): true, "ok": report.ok(), "entities": report.entities, "dependency_limit": report.dependency_limit, "backup": report.backup });
         println!(
             "{}",
             serde_json::to_string_pretty(&value).expect("delete report serialises")
@@ -979,10 +978,10 @@ pub(crate) fn entity_delete_cmd(solution: &Solution, args: &EntityDelete) -> u8 
             );
         }
     }
-    if apply && report.failed() {
-        FAILED
-    } else {
+    if report.ok() {
         OK
+    } else {
+        FAILED
     }
 }
 
@@ -1146,7 +1145,8 @@ pub(crate) fn entity_carry_cmd(solution: &Solution, args: &EntityCarry) -> u8 {
     };
     if args.json.json {
         let key = if apply { "applied" } else { "plan" };
-        let value = serde_json::json!({ (key): true, "entities": report.entities });
+        let value =
+            serde_json::json!({ (key): true, "ok": report.ok(), "entities": report.entities });
         println!(
             "{}",
             serde_json::to_string_pretty(&value).expect("carry report serialises")
@@ -1179,15 +1179,10 @@ pub(crate) fn entity_carry_cmd(solution: &Solution, args: &EntityCarry) -> u8 {
             );
         }
     }
-    if report
-        .entities
-        .iter()
-        .any(|entity| entity.status == entity::carry::Status::Failed)
-        && apply
-    {
-        FAILED
-    } else {
+    if report.ok() {
         OK
+    } else {
+        FAILED
     }
 }
 

@@ -939,6 +939,65 @@ fn handoffs_are_recorded_selected_by_adopt_and_bundled() {
 }
 
 #[test]
+fn adopt_apply_json_prints_one_json_value_with_the_outcome() {
+    let root_guard = tempfile::tempdir().unwrap();
+    let root = root_guard.path();
+    std::fs::create_dir_all(root.join("Things")).unwrap();
+    std::fs::write(root.join("twaco.toml"), "[[project]]\nname = \"P\"\n").unwrap();
+    let wrap = |value: &str| {
+        format!("<Entities><Things><Thing name=\"Acme.T\" projectName=\"P\"><value>{value}</value></Thing></Things></Entities>")
+    };
+    std::fs::write(root.join("Things/Acme.T.xml"), wrap("here")).unwrap();
+    std::fs::write(root.join("base.xml"), wrap("here")).unwrap();
+    std::fs::write(root.join("export.xml"), wrap("there")).unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_twaco"))
+            .args(args)
+            .current_dir(root)
+            .env_clear()
+            .output()
+            .unwrap()
+    };
+    // With no base the difference is a conflict: it is listed apart from what was applied.
+    let refused = run(&["adopt", "export.xml", "--apply", "--json"]);
+    let refused: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(refused["applied"], serde_json::json!([]), "{refused}");
+    assert_eq!(
+        refused["not_applied"][0]["outcome"], "conflict",
+        "{refused}"
+    );
+    let applied = run(&[
+        "adopt",
+        "export.xml",
+        "--base",
+        "base.xml",
+        "--apply",
+        "--json",
+    ]);
+    assert!(
+        applied.status.success(),
+        "{}",
+        String::from_utf8_lossy(&applied.stderr)
+    );
+    // The whole of stdout must be one JSON value: prose after it fails the parse.
+    let json: serde_json::Value = serde_json::from_slice(&applied.stdout)
+        .unwrap_or_else(|e| panic!("{e}: {}", String::from_utf8_lossy(&applied.stdout)));
+    assert!(
+        json["applied"].as_array().is_some_and(|a| !a.is_empty()),
+        "{json}"
+    );
+    assert!(json["not_applied"].as_array().is_some(), "{json}");
+    assert!(json["unmapped"].as_array().is_some(), "{json}");
+    assert_eq!(
+        json["next"], "Backend changes are already folded; run `twaco check`.",
+        "{json}"
+    );
+    assert!(std::fs::read_to_string(root.join("Things/Acme.T.xml"))
+        .unwrap()
+        .contains("there"));
+}
+
+#[test]
 fn adopt_without_a_handoff_explains_how_to_choose_a_base() {
     let root_guard = tempfile::tempdir().unwrap();
     let root = root_guard.path();
@@ -3421,4 +3480,89 @@ fn repo_put_accepts_a_file_outside_the_solution() {
     assert!(!output.status.success(), "{error}");
     assert!(!error.contains("outside the solution"), "{error}");
     assert!(!error.contains("No such file"), "{error}");
+}
+
+#[test]
+fn a_delete_plan_with_a_refusal_exits_2_and_says_not_ok() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("twaco.toml"), "[[project]]\nname='Acme'\n").unwrap();
+    // Nothing listens on the port: a Composer-only collection is refused without a request.
+    std::fs::create_dir_all(root.join(".twaco/profiles")).unwrap();
+    std::fs::write(
+        root.join(".twaco/profiles/default.toml"),
+        "url = \"http://127.0.0.1:9/Thingworx/\"\nusername = \"u\"\npassword = \"p\"\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_twaco"))
+            .args(args)
+            .current_dir(root)
+            .env_clear()
+            .output()
+            .unwrap()
+    };
+    let plan = run(&["entity", "delete", "Authenticators/Acme.X", "--json"]);
+    assert_eq!(
+        plan.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&plan.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&plan.stdout).unwrap();
+    assert_eq!(value["plan"], true);
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["entities"][0]["status"], "refused");
+}
+
+#[test]
+fn a_carry_plan_with_a_failed_entity_exits_2_and_says_not_ok() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(root.join("twaco.toml"), "[[project]]\nname='Acme'\n").unwrap();
+    // Nothing listens on the port, so reading the permissions fails.
+    std::fs::create_dir_all(root.join(".twaco/profiles")).unwrap();
+    std::fs::write(
+        root.join(".twaco/profiles/default.toml"),
+        "url = \"http://127.0.0.1:9/Thingworx/\"\nusername = \"u\"\npassword = \"p\"\n",
+    )
+    .unwrap();
+    let plan = Command::new(env!("CARGO_BIN_EXE_twaco"))
+        .args([
+            "entity",
+            "carry",
+            "Things/Acme.A",
+            "Things/Acme.B",
+            "--json",
+        ])
+        .current_dir(root)
+        .env_clear()
+        .output()
+        .unwrap();
+    assert_eq!(
+        plan.status.code(),
+        Some(2),
+        "{}",
+        String::from_utf8_lossy(&plan.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&plan.stdout).unwrap();
+    assert_eq!(value["plan"], true);
+    assert_eq!(value["ok"], false);
+    assert_eq!(value["entities"][0]["status"], "failed");
+}
+
+#[test]
+fn a_rename_reports_ok_in_its_json() {
+    let fixture = rename_fixture("ok-field");
+    let plan = rename_twaco(&fixture.root, &["rename", "prefix", "A", "B", "--json"]);
+    let value: serde_json::Value = serde_json::from_slice(&plan.stdout).unwrap();
+    assert_eq!(value["ok"], true, "{value}");
+    let applied = rename_twaco(
+        &fixture.root,
+        &["rename", "prefix", "A", "B", "--apply", "--json"],
+    );
+    assert!(applied.status.success());
+    let value: serde_json::Value = serde_json::from_slice(&applied.stdout).unwrap();
+    assert_eq!(value["applied"], true, "{value}");
+    assert_eq!(value["ok"], true, "{value}");
 }

@@ -318,7 +318,7 @@ pub(crate) fn entity_delete_tool(
         } => (report, Some(date), legacy_force_used),
     };
     let mut result = json!({
-        "ok": !report.failed(),
+        "ok": report.ok(),
         "entities": report.entities,
         "dependency_limit": report.dependency_limit,
     });
@@ -396,12 +396,7 @@ pub(crate) fn entity_carry_tool(
         commands::carry::CarryOutcome::Plan { report, .. } => (report, None),
         commands::carry::CarryOutcome::Applied { report, date, .. } => (report, Some(date)),
     };
-    let failed = !dry_run
-        && report
-            .entities
-            .iter()
-            .any(|entity| entity.status == carry::Status::Failed);
-    let mut result = json!({ "ok": !failed, "entities": report.entities });
+    let mut result = json!({ "ok": report.ok(), "entities": report.entities });
     result[outcome_key(dry_run)] = json!(true);
     if report.ledger_changed {
         result["ledger_marked"] = json!(date.expect("an applied carry has a date"));
