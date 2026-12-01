@@ -5,3 +5,8 @@
 1052d4f1f2b10fa02a8276bfb14f9d6dc645c635:src/core/server.rs:generic-api-key:998
 1052d4f1f2b10fa02a8276bfb14f9d6dc645c635:src/core/server.rs:generic-api-key:999
 6cd349419dbfbb19d6cd2567f7459cf33f50be8e:src/core/server.rs:generic-api-key:1086
+# Synthetic passwords in server.rs and ext_build tests (PR #95). None are real.
+1f095ed623b88b0d44e805f5e0ba2694701a4681:src/core/server.rs:generic-api-key:1849
+1f095ed623b88b0d44e805f5e0ba2694701a4681:src/core/ext_build/tests.rs:generic-api-key:243
+f4446a1559a6c26691bf5df1a9af5791714c72d4:src/core/server.rs:generic-api-key:1883
+18369dc579c20fcd24399ea748c490dacdfd5291:src/core/server.rs:generic-api-key:1914

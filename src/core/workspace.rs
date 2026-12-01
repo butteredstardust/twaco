@@ -1010,6 +1010,8 @@ pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// The error for a system that cannot move a file without replacing: it names the way out.
+/// Windows always has `MoveFileExW`, so it never returns this error.
+#[cfg(not(windows))]
 fn unsupported_move() -> std::io::Error {
     std::io::Error::new(
         std::io::ErrorKind::Unsupported,
@@ -1345,6 +1347,7 @@ mod tests {
         assert_eq!(std::fs::read(&to).unwrap(), b"source");
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn a_missing_no_replace_rename_reports_unsupported_and_tells_the_user_what_to_do() {
         let error = unsupported_move();

@@ -122,7 +122,8 @@ impl Job {
                 job,
                 JobObjectExtendedLimitInformation,
                 std::ptr::addr_of!(limits).cast(),
-                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+                u32::try_from(std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>())
+                    .expect("a Win32 struct is smaller than 4 GiB"),
             );
             if configured == 0 || AssignProcessToJobObject(job, child.as_raw_handle().cast()) == 0 {
                 let error = std::io::Error::last_os_error();
@@ -171,7 +172,8 @@ fn resume_main_thread(pid: u32) -> std::io::Result<()> {
             return Err(std::io::Error::last_os_error());
         }
         let mut entry: THREADENTRY32 = std::mem::zeroed();
-        entry.dwSize = std::mem::size_of::<THREADENTRY32>() as u32;
+        entry.dwSize = u32::try_from(std::mem::size_of::<THREADENTRY32>())
+            .expect("a Win32 struct is smaller than 4 GiB");
         let mut thread_id = None;
         let mut more = Thread32First(snapshot, &mut entry) != 0;
         while more {
@@ -886,7 +888,8 @@ mod tests {
                 job.0,
                 JobObjectBasicAccountingInformation,
                 std::ptr::addr_of_mut!(info).cast(),
-                std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+                u32::try_from(std::mem::size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>())
+                    .expect("a Win32 struct is smaller than 4 GiB"),
                 std::ptr::null_mut(),
             );
             assert_ne!(ok, 0);
