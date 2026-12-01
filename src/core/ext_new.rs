@@ -76,20 +76,39 @@ pub(crate) fn lock_in(
     Ok(None)
 }
 
-/// `root` joined to `base` when relative, with `.` and `..` resolved by name. A folder that does
-/// not exist cannot be canonicalised, so the path is cleaned without touching the disk.
+/// `root` joined to `base` when relative, with `.` and `..` resolved and links followed.
+///
+/// A `..` that follows a link names the link target's parent, not the link's parent, so a lexical
+/// pop could select the lock of another folder. This resolves each `..` against the real path.
+/// A folder that does not exist cannot be canonicalised: its names stay as given, below the real
+/// path of the deepest folder that exists.
 fn absolute(base: &Path, root: &Path) -> PathBuf {
+    let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let mut clean = PathBuf::new();
     for component in base.join(root).components() {
         match component {
             std::path::Component::CurDir => {}
             std::path::Component::ParentDir => {
+                clean = real(&clean);
                 clean.pop();
             }
             other => clean.push(other),
         }
     }
-    clean
+    let mut tail = Vec::new();
+    let mut head = clean.as_path();
+    while !head.exists() {
+        match (head.file_name(), head.parent()) {
+            (Some(name), Some(parent)) => {
+                tail.push(name.to_os_string());
+                head = parent;
+            }
+            _ => return clean,
+        }
+    }
+    let mut found = real(head);
+    found.extend(tail.iter().rev());
+    found
 }
 
 /// One file a plan writes.
@@ -1476,6 +1495,22 @@ mod tests {
             let project = dir.path().join("Acme");
             let _held = lock::acquire(&project, "other", &[]).unwrap();
             assert!(held(lock_in(&project, Path::new("."), "test")));
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn a_dot_dot_after_a_link_takes_the_lock_of_the_real_parent() {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path().join("A");
+            std::fs::create_dir_all(home.join("inner/deep")).unwrap();
+            let solution = solution(&home);
+            let _held = lock::acquire_for(&solution, "other").unwrap();
+            std::fs::create_dir_all(dir.path().join("B")).unwrap();
+            std::os::unix::fs::symlink(home.join("inner/deep"), dir.path().join("B/link")).unwrap();
+            // Lexically `B/link/../x` is `B/x`, outside any solution. Really it is `A/inner/x`.
+            assert!(held(lock_in(dir.path(), Path::new("B/link/../x"), "test")));
+            // A new folder below the link is below the real folder.
+            assert!(held(lock_in(dir.path(), Path::new("B/link/x"), "test")));
         }
 
         #[test]

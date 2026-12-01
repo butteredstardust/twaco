@@ -188,6 +188,9 @@ pub struct RejectedFile {
 pub struct UnreadableFile {
     pub path: PathBuf,
     pub reason: String,
+    /// The collection folder, as the owning project configures it, under which discovery found
+    /// the file. Absent when the file belongs to no collection walk.
+    pub collection: Option<String>,
 }
 
 impl UnreadableFile {
@@ -195,7 +198,14 @@ impl UnreadableFile {
         Self {
             path: path.into(),
             reason: reason.to_string(),
+            collection: None,
         }
+    }
+
+    /// Record the collection folder the owning project found this file under.
+    pub fn under(mut self, collection: &str) -> Self {
+        self.collection = Some(collection.to_string());
+        self
     }
 
     /// The rendered `path: reason` lines, for output that carries plain text.
@@ -235,7 +245,9 @@ pub fn discover(solution: &Solution) -> Discovery {
             let bytes = match std::fs::read(&path) {
                 Ok(b) => b,
                 Err(e) => {
-                    found.unreadable.push(UnreadableFile::new(&path, e));
+                    found
+                        .unreadable
+                        .push(UnreadableFile::new(&path, e).under(&collection));
                     continue;
                 }
             };
@@ -250,7 +262,7 @@ pub fn discover(solution: &Solution) -> Discovery {
             {
                 found
                     .unreadable
-                    .push(UnreadableFile::new(&path, LEGACY_GADGET_DIAGNOSTIC));
+                    .push(UnreadableFile::new(&path, LEGACY_GADGET_DIAGNOSTIC).under(&collection));
             }
             match entity::parse(&bytes) {
                 Ok(info) => found
@@ -260,25 +272,27 @@ pub fn discover(solution: &Solution) -> Discovery {
                 // collection) still holds entities: skipping it would lose them quietly.
                 Err(entity::ParseFailureKind::NotAnEntity) if super::imports::entities_in_xml(&bytes).is_ok() => found
                     .unreadable
-                    .push(UnreadableFile::new(&path, "an export whose first collection holds no entity; keep one entity per file")),
+                    .push(UnreadableFile::new(&path, "an export whose first collection holds no entity; keep one entity per file").under(&collection)),
                 // Not an entity export: a sidecar fragment, a localization table, someone's
                 // notes. Expected, and not worth a word -- except for the REST read older
                 // versions of `entity get` wrote in place of an Importer export.
                 Err(entity::ParseFailureKind::NotAnEntity) => {
-                    if let Some((collection, element, name)) = bare_entity_read(&bytes) {
+                    if let Some((read_collection, element, name)) = bare_entity_read(&bytes) {
                         found.unreadable.push(UnreadableFile::new(
                             &path,
                             format!(
-                                "a bare <{element}> without the <Entities> export wrapper (a REST read, which the Importer ignores); fetch it again with `twaco entity get {collection}/{name} --out {}`",
+                                "a bare <{element}> without the <Entities> export wrapper (a REST read, which the Importer ignores); fetch it again with `twaco entity get {read_collection}/{name} --out {}`",
                                 path.display(),
                             ),
-                        ));
+                        ).under(&collection));
                     } else {
                         found.rejected.push(RejectedFile { path, collection });
                     }
                 }
                 Err(entity::ParseFailureKind::Scan(e)) => {
-                    found.unreadable.push(UnreadableFile::new(&path, e))
+                    found
+                        .unreadable
+                        .push(UnreadableFile::new(&path, e).under(&collection))
                 }
             }
         }
@@ -437,12 +451,14 @@ fn entity_paths(
         // Recursive: a project is free to file entities in subfolders of a collection, and a
         // flat read would make those invisible rather than reporting them.
         let mut paths = Vec::new();
-        collect_xml(&root.join(collection), &mut paths, &mut failures);
+        let mut walked = Vec::new();
+        collect_xml(&root.join(collection), &mut paths, &mut walked);
         out.extend(paths.into_iter().map(|path| (path, collection.to_string())));
+        failures.extend(walked.into_iter().map(|failure| failure.under(collection)));
     }
     // A project at `.` also sees every nested project folder while walking its collection
-    // trees. The more specific configured root owns those files.
-    out.retain(|(path, _)| {
+    // trees. The more specific configured root owns those files, and the failures to walk them.
+    let owned = |path: &Path| {
         !solution.projects.iter().any(|other| {
             if other.name == project.name {
                 return false;
@@ -450,7 +466,9 @@ fn entity_paths(
             let other_root = solution.project_root(other);
             other_root != root && other_root.starts_with(&root) && path.starts_with(other_root)
         })
-    });
+    };
+    out.retain(|(path, _)| owned(path));
+    failures.retain(|failure| owned(&failure.path));
     out.sort();
     (out, failures)
 }

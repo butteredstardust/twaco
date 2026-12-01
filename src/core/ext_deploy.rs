@@ -207,8 +207,12 @@ where
         if !bumped {
             return error;
         }
-        match write_version(solution, &root, &identity, &local) {
-            Ok(()) => format!("{error}\n({key} is {local} again)"),
+        match restore_version(solution, &root, &identity, &sending, &local) {
+            Ok(None) => format!("{error}\n({key} is {local} again)"),
+            Ok(Some(now)) => format!(
+                "{error}\n({key} is {now} now, not {sending}: something changed it during the \
+                 run, so twaco does not put it back to {local})"
+            ),
             Err(why) => {
                 format!("{error}\n(and putting {key} back to {local} failed: {why})")
             }
@@ -370,10 +374,39 @@ fn write_version(
     identity: &Identity,
     version: &str,
 ) -> Result<(), String> {
-    let _held = match super::ext_new::lock_for(root, "ext deploy").map_err(|e| e.to_string())? {
-        Some(held) => held,
-        None => super::lock::acquire_for(solution, "ext deploy").map_err(|e| e.to_string())?,
-    };
+    let _held = hold(solution, root)?;
+    write_version_held(root, identity, version)
+}
+
+/// Put the version back to `to`, unless it is no longer `bumped`.
+///
+/// Reads the current version under the workspace lock. A version that is not `bumped` belongs to
+/// another writer, so nothing is written and that version is returned.
+fn restore_version(
+    solution: &Solution,
+    root: &Path,
+    identity: &Identity,
+    bumped: &str,
+    to: &str,
+) -> Result<Option<String>, String> {
+    let _held = hold(solution, root)?;
+    let now = ext_build::identity(root)?.version;
+    if now != bumped {
+        return Ok(Some(now));
+    }
+    write_version_held(root, identity, to).map(|()| None)
+}
+
+/// The workspace lock that covers the extension folder.
+fn hold(solution: &Solution, root: &Path) -> Result<super::lock::WorkspaceLock, String> {
+    match super::ext_new::lock_for(root, "ext deploy").map_err(|e| e.to_string())? {
+        Some(held) => Ok(held),
+        None => super::lock::acquire_for(solution, "ext deploy").map_err(|e| e.to_string()),
+    }
+}
+
+/// Write the version while the caller holds the workspace lock.
+fn write_version_held(root: &Path, identity: &Identity, version: &str) -> Result<(), String> {
     match &identity.source {
         Source::Metadata(path) => set_version(root, path, version),
         Source::PackageJson => {
@@ -768,6 +801,22 @@ mod tests {
         assert!(std::fs::read_to_string(&metadata)
             .unwrap()
             .contains("\"1.0.1\""));
+    }
+
+    #[test]
+    fn a_failed_install_leaves_a_version_another_writer_set_during_the_run() {
+        let (_guard, solution, extension) = setup("1.0.0", "1.0.1");
+        let metadata = extension.join("configfiles/metadata.xml");
+        // An editor raises the version while the install runs, then the install fails.
+        let edited: &'static str = Box::leak(METADATA.replace("VERSION", "1.0.5").into_boxed_str());
+        let mut server = fake(&[("Acme", "1.0.0")], &[]);
+        server.fail = Some(false);
+        server.touch = vec![(metadata.clone(), edited)];
+        let error = run(&solution, &server, &request(Some(Bump::Patch), true)).unwrap_err();
+        assert!(error.contains("connection reset"), "{error}");
+        assert!(error.contains("packageVersion is 1.0.5 now"), "{error}");
+        assert!(!error.contains("again"), "{error}");
+        assert_eq!(std::fs::read_to_string(&metadata).unwrap(), edited);
     }
 
     #[test]

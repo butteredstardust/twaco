@@ -754,17 +754,14 @@ pub struct Listing {
 pub fn list(solution: &Solution) -> Listing {
     let mut listing = Listing::default();
     let discovery = workspace::discover(solution);
-    // Keep the entries whose path has a `Networks` folder below the solution root: a truncated
-    // Network never parses far enough to name its collection, so the folder is the only
-    // reliable marker.
+    // Keep the entries found under a `Networks` collection folder of the project that owns them:
+    // a truncated Network never parses far enough to name its collection, so the folder is the
+    // only reliable marker. A nested project owns its own files, whatever folder it sits in.
     for entry in &discovery.unreadable {
-        let relative = entry
-            .path
-            .strip_prefix(&solution.root)
-            .unwrap_or(&entry.path);
-        if relative
-            .components()
-            .any(|part| part.as_os_str().eq_ignore_ascii_case("Networks"))
+        if entry
+            .collection
+            .as_deref()
+            .is_some_and(|collection| collection.eq_ignore_ascii_case("Networks"))
         {
             listing.failures.push(Failure {
                 path: entry.path.display().to_string(),
@@ -784,10 +781,12 @@ pub fn list(solution: &Solution) -> Listing {
             Ok(_) => "not a Network export: the file holds no named Network".to_string(),
             Err(error) => error.to_string(),
         };
-        listing.failures.push(Failure {
-            path: rejected.path.display().to_string(),
-            reason,
-        });
+        // Projects that share a root each find the same file: report it once.
+        let path = rejected.path.display().to_string();
+        if listing.failures.iter().any(|failure| failure.path == path) {
+            continue;
+        }
+        listing.failures.push(Failure { path, reason });
     }
     for entry in discovery
         .entities
@@ -1439,6 +1438,73 @@ mod tests {
         let listing = list(&solution);
         assert!(listing.rows.is_empty(), "{listing:?}");
         assert!(listing.failures.is_empty(), "{listing:?}");
+    }
+
+    #[test]
+    fn list_ignores_a_malformed_file_that_a_nested_project_owns_under_another_collection() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("Networks/Child/Things")).unwrap();
+        std::fs::write(
+            root.join("twaco.toml"),
+            "[[project]]\nname = \"Parent\"\n\n[[project]]\nname = \"Child\"\nroot = \"Networks/Child\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("Networks/Child/Things/Bad.xml"),
+            "<Entities><Things><Thing name=\"Child.Bad\" projectName=\"Child\"",
+        )
+        .unwrap();
+        let solution = Solution::load(&root.join("twaco.toml")).unwrap();
+        // Discovery still reports the file; it is not a Network failure.
+        assert_eq!(discover_unreadable(&solution), 1);
+        let listing = list(&solution);
+        assert!(listing.failures.is_empty(), "{listing:?}");
+    }
+
+    fn discover_unreadable(solution: &Solution) -> usize {
+        workspace::discover(solution).unreadable.len()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn list_ignores_a_folder_walk_failure_that_a_nested_project_owns() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let locked = root.join("Networks/Child/Things");
+        std::fs::create_dir_all(&locked).unwrap();
+        std::fs::write(
+            root.join("twaco.toml"),
+            "[[project]]\nname = \"Parent\"\n\n[[project]]\nname = \"Child\"\nroot = \"Networks/Child\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let readable = std::fs::read_dir(&locked).is_ok();
+        let solution = Solution::load(&root.join("twaco.toml")).unwrap();
+        let listing = list(&solution);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if readable {
+            return;
+        }
+        assert!(listing.failures.is_empty(), "{listing:?}");
+    }
+
+    #[test]
+    fn list_reports_a_rejected_file_once_when_projects_share_a_root() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("Networks")).unwrap();
+        std::fs::write(
+            root.join("twaco.toml"),
+            "[[project]]\nname = \"A\"\n\n[[project]]\nname = \"B\"\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("Networks/Empty.xml"), "").unwrap();
+        let solution = Solution::load(&root.join("twaco.toml")).unwrap();
+        let listing = list(&solution);
+        assert_eq!(listing.failures.len(), 1, "{listing:?}");
+        assert!(listing.failures[0].path.ends_with("Empty.xml"));
     }
 
     #[test]

@@ -37,11 +37,11 @@ pub(crate) fn run_in(
     let mut agent_documents = Vec::new();
     let mut report = Report::default();
     for unreadable in &discovered.unreadable {
-        let ai = unreadable.path.components().any(|part| {
-            matches!(
-                part.as_os_str().to_str(),
-                Some("AIAgents" | "MCPNamespaces")
-            )
+        // The collection folder as the owning project configures it, in any letter case.
+        let ai = unreadable.collection.as_deref().is_some_and(|folder| {
+            ["AIAgents", "MCPNamespaces"]
+                .iter()
+                .any(|name| folder.eq_ignore_ascii_case(name))
         });
         if ai {
             report.examined += 1;
@@ -52,17 +52,17 @@ pub(crate) fn run_in(
             ));
         }
     }
-    for file in discovered
-        .entities
-        .iter()
-        .filter(|file| matches!(file.info.collection.as_str(), "MCPNamespaces" | "AIAgents"))
-    {
+    for file in discovered.entities.iter().filter(|file| {
+        ["MCPNamespaces", "AIAgents"]
+            .iter()
+            .any(|name| file.info.collection.eq_ignore_ascii_case(name))
+    }) {
         report.examined += 1;
         let relative = relative(solution, &file.path);
         let parsed = std::fs::read(&file.path)
             .map_err(|error| error.to_string())
             .and_then(|bytes| {
-                if file.info.collection == "MCPNamespaces" {
+                if file.info.collection.eq_ignore_ascii_case("MCPNamespaces") {
                     agents::namespace(&bytes).map(Parsed::Namespace)
                 } else {
                     agents::agent(&bytes).map(Parsed::Agent)
@@ -506,6 +506,38 @@ mod tests {
             .unwrap_or_else(|| panic!("{:?}", report.problems));
         assert_eq!(problem.file, "AIAgents/P.Cut: odd.xml");
         assert!(!problem.message.contains("odd.xml"), "{}", problem.message);
+    }
+
+    #[test]
+    fn a_malformed_agent_export_is_found_under_a_lowercase_configured_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("twaco.toml"),
+            "[[project]]\nname = 'P'\ncollections = ['aiagents', 'mcpnamespaces']\n",
+        )
+        .unwrap();
+        for path in ["aiagents/P.Cut.xml", "mcpnamespaces/P.Cut.xml"] {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, "<Entities><AIAgents><AIAgent name=\"P.A\"><Conf").unwrap();
+        }
+        let solution = Solution::load(&dir.path().join("twaco.toml")).unwrap();
+        let discovery = workspace::discover(&solution);
+        let (model, _) = types::load_model(&solution);
+        let report = run_in(&solution, &discovery, &model);
+        let files: Vec<&str> = report
+            .problems
+            .iter()
+            .filter(|problem| problem.rule == "unreadable")
+            .map(|problem| problem.file.as_str())
+            .collect();
+        assert_eq!(
+            files,
+            ["aiagents/P.Cut.xml", "mcpnamespaces/P.Cut.xml"],
+            "{:?}",
+            report.problems
+        );
+        assert_eq!(report.examined, 2);
     }
 
     #[test]

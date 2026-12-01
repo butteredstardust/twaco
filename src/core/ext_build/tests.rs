@@ -351,3 +351,35 @@ fn a_timed_out_build_kills_the_processes_it_started() {
     });
     assert!(gone, "build descendant {pid} survived");
 }
+
+#[test]
+fn a_relative_root_finds_the_twaco_toml_above_it() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("twaco.toml"),
+        "[[project]]\nname = \"P\"\n[package]\nbuild_timeout_seconds = 90\n",
+    )
+    .unwrap();
+    let sub = dir.path().join("ext");
+    std::fs::create_dir(&sub).unwrap();
+    assert_eq!(
+        build_timeout_from(&sub, Path::new(".")).unwrap(),
+        Duration::from_secs(90)
+    );
+    assert_eq!(
+        build_timeout_from(dir.path(), Path::new("ext")).unwrap(),
+        Duration::from_secs(90)
+    );
+}
+
+#[test]
+fn only_a_missing_twaco_toml_falls_back_to_the_default_deadline() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(
+        build_timeout_from(dir.path(), Path::new(".")).unwrap(),
+        Duration::from_secs(super::super::config::DEFAULT_BUILD_TIMEOUT_SECONDS)
+    );
+    std::fs::write(dir.path().join("twaco.toml"), "not [valid").unwrap();
+    let error = build_timeout_from(dir.path(), Path::new(".")).unwrap_err();
+    assert!(error.contains("twaco.toml"), "{error}");
+}

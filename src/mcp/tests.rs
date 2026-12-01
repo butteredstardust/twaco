@@ -1109,6 +1109,53 @@ fn bundle_out_keeps_an_existing_file_unless_overwrite() {
 }
 
 #[test]
+fn bundle_check_of_an_existing_out_succeeds() {
+    let (_directory, root) = solution_dir();
+    std::fs::write(root.join("mine.xml"), b"mine").unwrap();
+    let (failed, checked) = call_tool(&root, "bundle", json!({"out":"mine.xml", "dry_run":true}));
+    assert!(!failed, "{checked}");
+    assert_eq!(checked["state"], "out_of_date", "{checked}");
+    assert_eq!(std::fs::read(root.join("mine.xml")).unwrap(), b"mine");
+}
+
+#[cfg(unix)]
+#[test]
+fn bundle_check_refuses_an_out_link_that_leaves_the_solution_or_is_not_a_file() {
+    let (_directory, root) = solution_dir();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("far.xml"), b"far").unwrap();
+    std::os::unix::fs::symlink(outside.path().join("far.xml"), root.join("far.xml")).unwrap();
+    let (failed, refused) = call_tool(&root, "bundle", json!({"out":"far.xml", "dry_run":true}));
+    assert!(failed, "{refused}");
+    assert!(refused.to_string().contains("outside"), "{refused}");
+    // A link to a folder inside the solution resolves in, yet is not a regular file.
+    std::fs::create_dir(root.join("inside")).unwrap();
+    std::os::unix::fs::symlink(root.join("inside"), root.join("dir.xml")).unwrap();
+    let (failed, refused) = call_tool(&root, "bundle", json!({"out":"dir.xml", "dry_run":true}));
+    assert!(failed, "{refused}");
+    assert!(refused.to_string().contains("regular file"), "{refused}");
+    // A link to a device resolves outside the solution, so it is refused too.
+    std::os::unix::fs::symlink("/dev/zero", root.join("zero.xml")).unwrap();
+    let (failed, refused) = call_tool(&root, "bundle", json!({"out":"zero.xml", "dry_run":true}));
+    assert!(failed, "{refused}");
+}
+
+#[cfg(unix)]
+#[test]
+fn bundle_out_reached_through_core_names_overwrite_not_force() {
+    let (_directory, root) = solution_dir();
+    let elsewhere = root.join("elsewhere.xml");
+    std::os::unix::fs::symlink(&elsewhere, root.join("link.xml")).unwrap();
+    let (failed, refused) = call_tool(&root, "bundle", json!({"out":"link.xml", "dry_run":false}));
+    assert!(failed, "{refused}");
+    assert_eq!(refused["code"], "already_exists", "{refused}");
+    let text = refused.to_string();
+    assert!(text.contains("overwrite: true"), "{refused}");
+    assert!(!text.contains("--force"), "{refused}");
+    assert!(!elsewhere.exists());
+}
+
+#[test]
 fn adopt_suggest_base_returns_guidance_without_a_report_when_no_handoffs_exist() {
     let (_directory, root) = solution_dir();
     std::fs::write(

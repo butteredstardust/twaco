@@ -106,17 +106,14 @@ impl Builder<'_> {
             let content = match mashup::extract(&bytes) {
                 Ok(assets) => assets.content,
                 Err(error) => {
-                    self.note_unreadable(&format!("{}: {error}", file.display()));
+                    self.note_unreadable(&file, error);
                     continue;
                 }
             };
             let value: Value = match serde_json::from_str(&content) {
                 Ok(value) => value,
                 Err(error) => {
-                    self.note_unreadable(&format!(
-                        "{}: mashup content is not JSON: {error}",
-                        file.display()
-                    ));
+                    self.note_unreadable(&file, format!("mashup content is not JSON: {error}"));
                     continue;
                 }
             };

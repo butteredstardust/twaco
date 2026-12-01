@@ -51,7 +51,7 @@ impl Builder<'_> {
                             }
                         }
                     }
-                    Err(error) => self.note_unreadable(&format!("{}: {error}", file.display())),
+                    Err(error) => self.note_unreadable(&file, error),
                 },
                 "AIAgents" => match agents::agent(&bytes) {
                     Ok(agent) => {
@@ -98,7 +98,7 @@ impl Builder<'_> {
                             );
                         }
                     }
-                    Err(error) => self.note_unreadable(&format!("{}: {error}", file.display())),
+                    Err(error) => self.note_unreadable(&file, error),
                 },
                 _ => {}
             }

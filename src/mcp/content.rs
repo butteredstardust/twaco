@@ -710,7 +710,7 @@ pub(crate) fn bundle_tool(
         out: arguments
             .out
             .as_ref()
-            .map(|out| out_path(solution, out, arguments.overwrite))
+            .map(|out| bundle_out(solution, out, arguments.dry_run))
             .transpose()?,
         force: arguments.overwrite,
         profile: arguments.profile.as_ref().cloned(),
@@ -722,9 +722,42 @@ pub(crate) fn bundle_tool(
         lock_label: "mcp bundle",
     };
     let mut notices = commands::Notices::default();
-    let outcome =
-        commands::bundle::execute(solution, &request, &mut notices).map_err(ToolError::coded)?;
+    let outcome = commands::bundle::execute(solution, &request, &mut notices).map_err(|error| {
+        match error {
+            // Core names the CLI flag. An MCP caller needs the argument.
+            commands::bundle::BundleCommandError::Exists(path) => ToolError::with(
+                ErrorCode::AlreadyExists,
+                format!(
+                    "{} exists; pass overwrite: true to replace it",
+                    relative(solution, &path)
+                ),
+            ),
+            other => ToolError::coded(other),
+        }
+    })?;
     Ok(bundle_json(solution, &outcome, &notices))
+}
+
+/// The `out` target of a bundle call, given relative to the solution.
+///
+/// A dry run reads the target. An existing target must resolve inside the solution to a regular
+/// file, so a link to a FIFO or device is refused. A write keeps parent containment only: core
+/// decides whether an existing file is replaced.
+fn bundle_out(
+    solution: &Solution,
+    relative: &str,
+    dry_run: bool,
+) -> Result<std::path::PathBuf, ToolError> {
+    let target = out_path(solution, relative, true)?;
+    if dry_run && target.exists() {
+        let real = in_path(solution, relative)?;
+        if !real.is_file() {
+            return Err(ToolError::invalid(format!(
+                "{relative} is not a regular file"
+            )));
+        }
+    }
+    Ok(target)
 }
 
 /// A bundle build or check as `--json` and MCP report it.

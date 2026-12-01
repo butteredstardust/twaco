@@ -100,7 +100,7 @@ pub struct Built {
 /// Build the project at `root` and read back its zip. `shown_root` is how messages name it.
 pub fn build(root: &Path, shown_root: &str) -> Result<Built, String> {
     let identity = identity(root)?;
-    let build = make(root, &identity, build_timeout_near(root))?;
+    let build = make(root, &identity, build_timeout_near(root)?)?;
     let zip_path = package_zip(root, shown_root, &identity.package, &identity.version)?;
     let zip = std::fs::read(&zip_path)
         .map_err(|error| format!("cannot read {}: {error}", zip_path.display()))?;
@@ -123,12 +123,28 @@ pub fn build(root: &Path, shown_root: &str) -> Result<Built, String> {
 
 /// The build deadline from the `twaco.toml` at or above `root`, or the default without one.
 ///
-/// A project built outside any solution has no `twaco.toml`, so a missing or unreadable file is
-/// not an error here.
-fn build_timeout_near(root: &Path) -> Duration {
-    match super::config::Solution::discover(root) {
-        Ok(solution) => solution.package.build_timeout(),
-        Err(_) => Duration::from_secs(super::config::DEFAULT_BUILD_TIMEOUT_SECONDS),
+/// A project built outside any solution has no `twaco.toml`, so a missing file is not an error.
+/// An unreadable or invalid file is an error: a guess could drop the deadline the file sets.
+fn build_timeout_near(root: &Path) -> Result<Duration, String> {
+    let cwd = std::env::current_dir()
+        .map_err(|error| format!("cannot read the current directory: {error}"))?;
+    build_timeout_from(&cwd, root)
+}
+
+/// [`build_timeout_near`] with a relative `root` read against `cwd`.
+///
+/// A relative root is made absolute first. Searching upwards from `.` stops at the first parent
+/// and misses a `twaco.toml` above the current folder.
+fn build_timeout_from(cwd: &Path, root: &Path) -> Result<Duration, String> {
+    let root = cwd.join(root);
+    let root = std::fs::canonicalize(&root)
+        .map_err(|error| format!("cannot resolve {}: {error}", root.display()))?;
+    match super::config::Solution::discover(&root) {
+        Ok(solution) => Ok(solution.package.build_timeout()),
+        Err(super::config::ConfigError::NotFound { .. }) => Ok(Duration::from_secs(
+            super::config::DEFAULT_BUILD_TIMEOUT_SECONDS,
+        )),
+        Err(error) => Err(error.to_string()),
     }
 }
 
