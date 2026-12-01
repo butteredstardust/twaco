@@ -1215,6 +1215,7 @@ fn apply_types_each_step_and_reports_a_written_mashup() {
     assert_eq!(left.len(), 1, "{:?}", kept.lines);
     assert!(left[0].is_left());
     assert!(!kept.mashup_written(&report));
+    assert_eq!(kept.next_steps(&report), [NextStep::NothingAdopted]);
 
     let takes = [Take {
         side: TakeSide::Theirs,
@@ -1224,6 +1225,19 @@ fn apply_types_each_step_and_reports_a_written_mashup() {
     assert_eq!(written.not_applied().count(), 0);
     assert!(written.applied().count() > 0);
     assert!(written.mashup_written(&report), "{:?}", written.lines);
+    assert_eq!(
+        written.next_steps(&report),
+        [NextStep::SyncMashupSidecars, NextStep::Check]
+    );
+}
+
+#[test]
+fn a_backend_apply_leaves_only_the_check_step() {
+    let (_dir, solution, base, export) = backend_case("old();", "old();", "theirs();");
+    let report = compared(&solution, &base, &export);
+    let outcome = apply(&solution, &export, &report, &[], &locked(&solution)).unwrap();
+    assert!(outcome.applied().count() > 0, "{:?}", outcome.lines);
+    assert_eq!(outcome.next_steps(&report), [NextStep::Check]);
 }
 
 #[test]

@@ -765,7 +765,7 @@ pub(crate) fn deploy_cmd(solution: &Solution, args: &Deploy) -> u8 {
     if args.json.json {
         print_notices(&notices);
         let mut projection = commands::deploy::deploy_json(&result, !apply, true);
-        add_override_hint(&mut projection.value);
+        projection.add_override_hint(override_hint);
         println!(
             "{}",
             serde_json::to_string_pretty(&projection.value).expect("deploy result is JSON")
@@ -969,14 +969,10 @@ pub(crate) fn deploy_cmd(solution: &Solution, args: &Deploy) -> u8 {
 }
 
 /// Name the CLI flag that overrides the stage a deploy result stopped at.
-fn add_override_hint(value: &mut serde_json::Value) {
-    let hint = match value["stage"].as_str() {
-        Some("gates") => "; pass --skip-checks to skip the gates",
-        Some("conflict check") => "; --force overwrites all of these",
-        _ => return,
-    };
-    if let Some(note) = value["note"].as_str() {
-        value["note"] = serde_json::json!(format!("{note}{hint}"));
+fn override_hint(needed: commands::deploy::DeployOverride) -> &'static str {
+    match needed {
+        commands::deploy::DeployOverride::SkipChecks => "; pass --skip-checks to skip the gates",
+        commands::deploy::DeployOverride::Force => "; --force overwrites all of these",
     }
 }
 

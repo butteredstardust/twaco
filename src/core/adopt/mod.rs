@@ -332,6 +332,17 @@ impl ApplyLine {
     }
 }
 
+/// A step to take after an adopt apply. Backend changes are already folded in every case.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NextStep {
+    /// The apply wrote nothing, so no step follows.
+    NothingAdopted,
+    /// A mashup sidecar was written and may need a sync.
+    SyncMashupSidecars,
+    /// Run the checks.
+    Check,
+}
+
 /// What `apply` did: one line per step, in the report's order, and any declaration refresh.
 pub struct ApplyOutcome {
     pub lines: Vec<String>,
@@ -364,23 +375,26 @@ impl ApplyOutcome {
         })
     }
 
-    /// The step to take after this apply.
-    pub fn next_step(&self, report: &Report) -> &'static str {
+    /// The steps to take after this apply, in order. The adapter words them with its own
+    /// commands or tool names.
+    pub fn next_steps(&self, report: &Report) -> Vec<NextStep> {
         if self.applied().next().is_none() {
-            "Nothing was adopted."
+            vec![NextStep::NothingAdopted]
         } else if self.mashup_written(report) {
-            "Mashup sidecars may need `twaco sync --all`; backend changes are already folded. Then run `twaco check`."
+            vec![NextStep::SyncMashupSidecars, NextStep::Check]
         } else {
-            "Backend changes are already folded; run `twaco check`."
+            vec![NextStep::Check]
         }
     }
 
     /// The apply result both adapters print: what was applied, what was not, the retyped values
     /// left unmapped, the declaration refresh and the next step. `relative` shortens file paths.
+    /// `word` turns the next steps into the adapter's own sentence.
     pub fn result_json(
         &self,
         report: &Report,
         relative: &dyn Fn(&std::path::Path) -> String,
+        word: &dyn Fn(&[NextStep]) -> String,
     ) -> serde_json::Value {
         use serde_json::json;
         let mut result = json!({
@@ -395,7 +409,7 @@ impl ApplyOutcome {
                 .map(|a| json!({ "caller": a.caller, "file": relative(&a.file), "line": a.line, "parameter": a.parameter, "literal": a.literal, "to": a.to, "why": a.unmappable_why() }))
                 .chain(self.unmapped_defaults(report).map(|d| json!({ "entity": d.entity, "service": d.service, "parameter": d.parameter, "default": d.default, "to": d.to, "why": d.why })))
                 .collect::<Vec<_>>(),
-            "next": self.next_step(report),
+            "next": word(&self.next_steps(report)),
         });
         if let Some(files) = self.types.files_written {
             result["types_refreshed"] = json!(files);

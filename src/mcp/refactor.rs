@@ -16,6 +16,7 @@ use super::{
     add_notices, adopt, commands, in_path, json, newblock, nonempty, outcome_key, relative,
     relocate, rename, required_text, retemplate, Mode, Solution, ToolError, Value,
 };
+use crate::core::adopt::NextStep;
 
 pub(crate) fn move_member_tool(
     solution: &Solution,
@@ -1672,7 +1673,7 @@ pub(crate) fn adopt_apply_tool(
     else {
         unreachable!("an adopt apply request has an applied outcome")
     };
-    let mut result = outcome.result_json(&report, &|path| solution.relative(path));
+    let mut result = outcome.result_json(&report, &|path| solution.relative(path), &next_step_text);
     result["base"] = json!(report.base);
     result["notes"] = json!(report.notes);
     result["entities"] = json!(report
@@ -1960,6 +1961,25 @@ pub(crate) fn mashup_migrate_tool(
 }
 
 #[cfg(test)]
+mod next_step_text_tests {
+    use super::*;
+
+    /// The MCP wording names no CLI command: a caller has tools, not a shell.
+    #[test]
+    fn the_next_steps_name_no_cli_command() {
+        for steps in [
+            vec![NextStep::NothingAdopted],
+            vec![NextStep::Check],
+            vec![NextStep::SyncMashupSidecars, NextStep::Check],
+        ] {
+            let text = next_step_text(&steps);
+            assert!(!text.contains("twaco") && !text.contains('`'), "{text}");
+        }
+        assert!(next_step_text(&[NextStep::SyncMashupSidecars, NextStep::Check]).contains("sync"));
+    }
+}
+
+#[cfg(test)]
 mod entity_new_argument_tests {
     use super::*;
 
@@ -1986,4 +2006,16 @@ mod entity_new_argument_tests {
             assert!(!root.path().join("twaco.toml").exists());
         }
     }
+}
+
+/// Word the next steps of an adopt apply for an MCP caller.
+fn next_step_text(steps: &[NextStep]) -> String {
+    match steps {
+        [NextStep::NothingAdopted] => "Nothing was adopted.",
+        [NextStep::SyncMashupSidecars, ..] => {
+            "backend changes are already folded; sync mashup sidecars, then check"
+        }
+        _ => "backend changes are already folded; then check",
+    }
+    .to_string()
 }

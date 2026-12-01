@@ -408,14 +408,12 @@ pub(crate) fn deploy_tool(
 }
 
 /// Name the MCP parameter that overrides the stage a deploy result stopped at.
-fn add_override_hint(value: &mut Value) {
-    let hint = match value["stage"].as_str() {
-        Some("gates") => "; pass skip_checks: true to skip the gates",
-        Some("conflict check") => "; force: true overwrites all of these",
-        _ => return,
-    };
-    if let Some(note) = value["note"].as_str() {
-        value["note"] = json!(format!("{note}{hint}"));
+fn override_hint(needed: commands::deploy::DeployOverride) -> &'static str {
+    match needed {
+        commands::deploy::DeployOverride::SkipChecks => {
+            "; pass skip_checks: true to skip the gates"
+        }
+        commands::deploy::DeployOverride::Force => "; force: true overwrites all of these",
     }
 }
 
@@ -427,7 +425,7 @@ pub(crate) fn deploy_result(
     dry_run: bool,
     detail: bool,
 ) -> Result<Value, ToolError> {
-    let projection = commands::deploy::deploy_json(&outcome, dry_run, detail);
+    let mut projection = commands::deploy::deploy_json(&outcome, dry_run, detail);
     if let (commands::deploy::DeployJsonKind::Error, Err(error)) = (projection.kind, &outcome) {
         let code = error.code();
         let message = match error.backup() {
@@ -441,8 +439,8 @@ pub(crate) fn deploy_result(
             ToolError::with(code, format!("{message}\n{}", findings.join("\n")))
         });
     }
+    projection.add_override_hint(override_hint);
     let mut value = projection.value;
-    add_override_hint(&mut value);
     add_notices(&mut value, notices);
     Ok(value)
 }

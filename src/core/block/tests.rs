@@ -227,3 +227,27 @@ fn the_server_view_is_the_frameworks_list_in_its_deploy_order() {
         .unwrap_err()
         .starts_with("the server's Solution Framework could not list its building blocks"));
 }
+
+#[test]
+fn a_framework_reply_with_no_rows_is_an_error_not_an_empty_list() {
+    let remote = Fake {
+        replies: vec![
+            (
+                "PTC.SolutionFramework.Manager",
+                "GetBuildingBlockList",
+                json!({}),
+            ),
+            (
+                "PTC.Base.Manager",
+                "GetComponentDeploymentOrder",
+                json!({"array": []}),
+            ),
+        ],
+        calls: RefCell::new(Vec::new()),
+    };
+    let error = server_blocks(&remote).unwrap_err();
+    assert!(
+        error.contains("could not list its building blocks") && error.contains("no rows"),
+        "{error}"
+    );
+}

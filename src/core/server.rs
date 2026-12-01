@@ -828,24 +828,6 @@ fn checked(
     // Read the status before the charset: an error page in another encoding must still arrive
     // as `Http`, so callers can tell a 404 or a 406 from a body they cannot decode.
     if !(200..300).contains(&response.status) {
-        // A body in another charset (UTF-16 holds NUL bytes between letters) cannot be scrubbed
-        // by text match, so it is left out: say what it was instead.
-        if let Some(charset) = declared_charset(response.content_type.as_deref())
-            .filter(|charset| !is_utf8_name(charset))
-        {
-            return Err(ServerError::Http {
-                method,
-                status: response.status,
-                url: scrub(secrets, &url),
-                body: scrub(
-                    secrets,
-                    &format!(
-                        "body not shown: charset {charset}, {} bytes",
-                        response.body.len()
-                    ),
-                ),
-            });
-        }
         return checked_bytes(secrets, method, url, response);
     }
     validate_charset(response.content_type.as_deref(), &response.body)
@@ -854,7 +836,12 @@ fn checked(
 }
 
 /// `checked` for a file's bytes, which are not text whatever the response's charset says: the
-/// server labels a repository PNG `UTF-8`. Only an error body is read as (lossy) text.
+/// server labels a repository PNG `UTF-8`. Only an error body is read as text.
+///
+/// This is the one guard for an error body, so every caller gets it. A scrub finds a secret by
+/// text match, and a body in another encoding hides one: UTF-16 holds NUL bytes between letters.
+/// The body stays out of the error when it declares a charset other than UTF-8, holds a NUL byte
+/// or is not valid UTF-8. The error then names the byte count instead.
 fn checked_bytes(
     secrets: &[Secret],
     method: Method,
@@ -862,11 +849,25 @@ fn checked_bytes(
     response: Response,
 ) -> Result<Vec<u8>, ServerError> {
     if !(200..300).contains(&response.status) {
+        let declared = declared_charset(response.content_type.as_deref())
+            .filter(|charset| !is_utf8_name(charset));
+        let text = match (&declared, std::str::from_utf8(&response.body)) {
+            (None, Ok(text)) if !text.contains('\0') => excerpt(&scrub(secrets, text)),
+            _ => {
+                let charset = declared
+                    .map(|charset| format!("charset {charset}"))
+                    .unwrap_or_else(|| "not UTF-8 text".to_string());
+                scrub(
+                    secrets,
+                    &format!("body not shown: {charset}, {} bytes", response.body.len()),
+                )
+            }
+        };
         return Err(ServerError::Http {
             method,
             status: response.status,
             url: scrub(secrets, &url),
-            body: excerpt(&scrub(secrets, &String::from_utf8_lossy(&response.body))),
+            body: text,
         });
     }
     Ok(response.body)
@@ -2510,5 +2511,78 @@ Content-Type: text/xml\r\n\
             text.contains("utf-16le") && text.contains("16 bytes"),
             "{text}"
         );
+    }
+
+    /// An unlabelled UTF-16 error body holds the password with NUL bytes between its letters. The
+    /// scrub cannot see it, so the body stays out of the error.
+    #[test]
+    fn an_unlabelled_utf16_error_body_never_shows_the_password() {
+        let body = b"b\0a\0d\0 \0p\0a\0s\0s\0";
+        let (url, server) = serve_raw("401 Unauthorized", "text/plain", body);
+        let error = client_for(url)
+            .fetch_entity_json(&EntityKey::new("Things", "Acme.T").unwrap())
+            .unwrap_err();
+        server.join().unwrap();
+        let text = format!("{error} {error:?}");
+        assert!(!text.contains('\0') && !text.contains("p\0a"), "{text:?}");
+        // `client_for` registers "pass" as the profile password: no form of it may appear.
+        assert!(!text.contains("pass"), "{text:?}");
+        assert!(
+            text.contains("body not shown") && text.contains("16 bytes"),
+            "{text}"
+        );
+    }
+
+    /// A download calls `checked_bytes` directly, so it needs the same guard.
+    #[test]
+    fn a_download_error_body_in_utf16_never_shows_the_password() {
+        let body = b"p\0a\0s\0s\0";
+        let (url, server) = serve_raw("500 Error", "text/plain", body);
+        let error = client_for(url)
+            .download_file("Acme.Repo", "a/b.png")
+            .unwrap_err();
+        server.join().unwrap();
+        let text = format!("{error} {error:?}");
+        assert!(!text.contains('\0') && !text.contains("p\0a"), "{text:?}");
+        assert!(text.contains("body not shown"), "{text}");
+    }
+
+    /// A repository listing with no `rows` is an error. No body at all is an empty listing.
+    #[test]
+    fn a_repository_listing_without_rows_is_an_error_and_an_empty_reply_is_empty() {
+        use crate::core::repo::Remote;
+        let (url, server) = serve_once("200 OK", "{}");
+        let error = client_for(url).repositories().unwrap_err();
+        server.join().unwrap();
+        assert!(
+            matches!(error, ServerError::InvalidResponse { .. })
+                && error.to_string().contains("no rows"),
+            "{error}"
+        );
+        let (url, server) = serve_once("200 OK", "");
+        assert_eq!(
+            client_for(url).repositories().unwrap(),
+            Vec::<String>::new()
+        );
+        server.join().unwrap();
+        let (url, server) = serve_once("200 OK", r#"{"rows":[{"name":"B"},{"name":"A"}]}"#);
+        assert_eq!(client_for(url).repositories().unwrap(), ["A", "B"]);
+        server.join().unwrap();
+    }
+
+    /// An unlabelled Latin-1 error body is not UTF-8, so it is left out with its byte count.
+    #[test]
+    fn an_unlabelled_latin1_error_body_is_left_out_with_its_byte_count() {
+        let (url, server) = serve_raw("500 Error", "text/plain", b"caf\xE9 failed");
+        let error = client_for(url)
+            .fetch_entity_json(&EntityKey::new("Things", "Acme.T").unwrap())
+            .unwrap_err();
+        server.join().unwrap();
+        let text = error.to_string();
+        assert!(
+            text.contains("body not shown: not UTF-8 text, 11 bytes"),
+            "{text}"
+        );
+        assert!(!text.contains("caf"), "{text}");
     }
 }

@@ -1709,6 +1709,9 @@ pub(crate) struct AdoptReportResult {
 pub(crate) struct AdoptApplyResult {
     /// What was written, one line each.
     applied: Vec<String>,
+    /// The steps that wrote nothing: each has an `outcome` (conflict, kept or skipped) and the
+    /// `line` that says why.
+    not_applied: Vec<Value>,
     reverts_not_applied: u64,
     /// Literal arguments and defaults of retyped service parameters that the new base type does
     /// not take: left as written, for a person to change.

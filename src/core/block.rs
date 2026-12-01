@@ -322,11 +322,14 @@ pub fn server_blocks(remote: &dyn Remote) -> Result<Vec<ServerBlock>, String> {
             .unwrap_or_default()
             .to_string()
     };
-    let mut out: Vec<ServerBlock> = listed
-        .get("rows")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
+    // A reply with no rows is an error, not an empty list: it would make every block of the
+    // repository read as "not on the server".
+    let rows =
+        super::server::info_table_rows(Some(&listed), "GetBuildingBlockList").map_err(|why| {
+            format!("the server's Solution Framework could not list its building blocks: {why}")
+        })?;
+    let mut out: Vec<ServerBlock> = rows
+        .iter()
         .map(|row| {
             let name = text(row, "buildingBlockName");
             ServerBlock {

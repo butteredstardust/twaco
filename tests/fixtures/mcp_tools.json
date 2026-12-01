@@ -3466,6 +3466,7 @@
     "outputSchema": {
       "required": [
         "applied",
+        "not_applied",
         "reverts_not_applied",
         "unmapped",
         "base",
@@ -3480,6 +3481,11 @@
           "items": {
             "type": "string"
           }
+        },
+        "not_applied": {
+          "description": "The steps that wrote nothing: each has an `outcome` (conflict, kept or skipped) and the\n`line` that says why.",
+          "type": "array",
+          "items": true
         },
         "reverts_not_applied": {
           "type": "integer",

@@ -3450,14 +3450,21 @@ fn network_list_warns_about_an_unreadable_network_and_still_lists_the_rest() {
     );
 }
 
-/// A CLI upload may name a file outside the solution. With no profile the command stops later,
-/// so the error must be the missing profile and never a containment refusal.
+/// A CLI upload may name a file outside the solution. The profile points at a closed port, so
+/// the command reads the file first and then fails at the network step. A containment refusal or
+/// a read failure would stop it earlier, with another message.
 #[test]
 fn repo_put_accepts_a_file_outside_the_solution() {
     let solution = tempfile::tempdir().unwrap();
     std::fs::write(
         solution.path().join("twaco.toml"),
         "[[project]]\nname = \"Offline\"\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(solution.path().join(".twaco/profiles")).unwrap();
+    std::fs::write(
+        solution.path().join(".twaco/profiles/default.toml"),
+        "url = \"http://127.0.0.1:9/Thingworx/\"\nusername = \"u\"\npassword = \"p\"\n",
     )
     .unwrap();
     let elsewhere = tempfile::tempdir().unwrap();
@@ -3480,6 +3487,11 @@ fn repo_put_accepts_a_file_outside_the_solution() {
     assert!(!output.status.success(), "{error}");
     assert!(!error.contains("outside the solution"), "{error}");
     assert!(!error.contains("No such file"), "{error}");
+    // The file was read, so the command went on to ask the server about the target.
+    assert!(
+        error.contains("GetFileInfo") && error.contains("could not be reached"),
+        "{error}"
+    );
 }
 
 #[test]

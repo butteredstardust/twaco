@@ -168,7 +168,8 @@ pub(crate) fn adopt_cmd(solution: &Solution, args: &Adopt) -> u8 {
         });
         // JSON mode prints one value: what was applied rides in the same object.
         if let Some(outcome) = applied.as_ref() {
-            let result = outcome.result_json(&report, &|path| solution.relative(path));
+            let result =
+                outcome.result_json(&report, &|path| solution.relative(path), &next_step_text);
             if let (Some(summary), Some(result)) = (summary.as_object_mut(), result.as_object()) {
                 summary.extend(result.clone());
             }
@@ -196,7 +197,7 @@ pub(crate) fn adopt_cmd(solution: &Solution, args: &Adopt) -> u8 {
             }
         }
         print_types_refresh(&outcome.types);
-        println!("\n{}", outcome.next_step(&report));
+        println!("\n{}", next_step_text(&outcome.next_steps(&report)));
         if reverts > 0 {
             println!(
                 "The {reverts} service difference(s) above were not applied; they need a person."
@@ -1379,4 +1380,16 @@ fn display_relative(solution: &Solution, path: &Path) -> String {
         .unwrap_or(path)
         .display()
         .to_string()
+}
+
+/// Word the next steps of an adopt apply as CLI commands.
+fn next_step_text(steps: &[adopt::NextStep]) -> String {
+    match steps {
+        [adopt::NextStep::NothingAdopted] => "Nothing was adopted.",
+        [adopt::NextStep::SyncMashupSidecars, ..] => {
+            "Mashup sidecars may need `twaco sync --all`; backend changes are already folded. Then run `twaco check`."
+        }
+        _ => "Backend changes are already folded; run `twaco check`.",
+    }
+    .to_string()
 }

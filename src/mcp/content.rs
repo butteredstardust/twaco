@@ -1317,14 +1317,7 @@ pub(crate) fn extension_write_tool(
         tool::ExtensionWriteAction::Import => {
             let relative = required_text(&arguments.zip, "zip")?;
             // A zip of the solution, never one outside it.
-            let real = std::fs::canonicalize(solution.root.join(relative))
-                .map_err(|e| ToolError::with(ErrorCode::IoError, format!("{relative}: {e}")))?;
-            let root = std::fs::canonicalize(&solution.root).map_err(ToolError::io)?;
-            if !real.starts_with(&root) {
-                return Err(ToolError::invalid(format!(
-                    "{relative} is outside the solution"
-                )));
-            }
+            let real = super::in_path(solution, relative)?;
             let zip = std::fs::read(&real)
                 .map_err(|e| ToolError::with(ErrorCode::IoError, format!("{relative}: {e}")))?;
             let file_name = real

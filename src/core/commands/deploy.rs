@@ -587,6 +587,15 @@ pub enum DeployJsonKind {
     Error,
 }
 
+/// The override that lets a stopped deploy go on. Each adapter words it in its own flags.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeployOverride {
+    /// Skip the gates that blocked the deploy.
+    SkipChecks,
+    /// Overwrite the entities the conflict check refused.
+    Force,
+}
+
 /// One deploy result as JSON, and how it ended.
 #[derive(Clone, Debug)]
 pub struct DeployJson {
@@ -594,6 +603,28 @@ pub struct DeployJson {
     pub kind: DeployJsonKind,
     /// The structure gate's findings, also under `structure_findings` in `value`.
     pub structure_findings: Vec<String>,
+}
+
+impl DeployJson {
+    /// The override that applies to the stage this result stopped at, if any.
+    pub fn override_needed(&self) -> Option<DeployOverride> {
+        match self.value["stage"].as_str() {
+            Some("gates") => Some(DeployOverride::SkipChecks),
+            Some("conflict check") => Some(DeployOverride::Force),
+            _ => None,
+        }
+    }
+
+    /// Append the adapter's wording of the override to the note of a result that stopped at an
+    /// overridable stage. Any other result stays as it is.
+    pub fn add_override_hint(&mut self, word: impl FnOnce(DeployOverride) -> &'static str) {
+        let Some(needed) = self.override_needed() else {
+            return;
+        };
+        if let Some(note) = self.value["note"].as_str() {
+            self.value["note"] = serde_json::json!(format!("{note}{}", word(needed)));
+        }
+    }
 }
 
 /// Project one deploy result into JSON. The CLI and the MCP server both print this value.
@@ -2025,6 +2056,31 @@ minimum = \"1.0.0\"
             !note.contains("skip_checks") && !note.contains("--skip-checks"),
             "{note}"
         );
+    }
+
+    #[test]
+    fn a_result_names_the_override_for_the_stage_it_stopped_at() {
+        let result = |stage: &str| DeployJson {
+            value: serde_json::json!({"stage": stage, "note": "stopped"}),
+            kind: DeployJsonKind::Failed,
+            structure_findings: Vec::new(),
+        };
+        let word = |needed| match needed {
+            DeployOverride::SkipChecks => "; skip",
+            DeployOverride::Force => "; force",
+        };
+        let mut gates = result("gates");
+        assert_eq!(gates.override_needed(), Some(DeployOverride::SkipChecks));
+        gates.add_override_hint(word);
+        assert_eq!(gates.value["note"], "stopped; skip");
+        let mut conflict = result("conflict check");
+        assert_eq!(conflict.override_needed(), Some(DeployOverride::Force));
+        conflict.add_override_hint(word);
+        assert_eq!(conflict.value["note"], "stopped; force");
+        let mut other = result("import");
+        assert_eq!(other.override_needed(), None);
+        other.add_override_hint(word);
+        assert_eq!(other.value["note"], "stopped");
     }
 
     #[test]

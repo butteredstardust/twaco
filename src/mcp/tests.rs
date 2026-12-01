@@ -5919,6 +5919,22 @@ fn adopt_apply_lists_a_conflict_apart_from_what_it_applied() {
 }
 
 #[test]
+fn extension_import_refuses_a_zip_outside_the_solution() {
+    let (_dir, root) = solution_dir();
+    let outside = tempfile::tempdir().unwrap();
+    let zip = outside.path().join("pkg.zip");
+    std::fs::write(&zip, b"not a zip").unwrap();
+    let reply = call(
+        &root,
+        "extension_write",
+        json!({"action": "import", "zip": zip.to_str().unwrap()}),
+    );
+    assert_eq!(reply["isError"], true, "{reply}");
+    let text = reply["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("outside the solution"), "{text}");
+}
+
+#[test]
 fn adopt_refuses_a_base_file_outside_the_solution() {
     let (_dir, root) = solution_dir();
     let outside = tempfile::tempdir().unwrap();

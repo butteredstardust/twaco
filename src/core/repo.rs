@@ -57,12 +57,18 @@ impl Remote for Client {
             &json!({}),
             TIMEOUT,
         )?;
-        let mut names: Vec<String> = reply
-            .as_ref()
-            .and_then(|value| value.get("rows"))
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
+        // The platform answers an empty InfoTable with no body, so no reply is an empty listing.
+        // A reply that has a body but no `rows` is an error: it is not a listing.
+        let reply = reply.unwrap_or_else(|| json!({ "rows": [] }));
+        let rows = super::server::info_table_rows(Some(&reply), "GetImplementingThings").map_err(
+            |why| ServerError::InvalidResponse {
+                method: super::server::Method::Post,
+                url: "FileRepository/Services/GetImplementingThings".to_string(),
+                why,
+            },
+        )?;
+        let mut names: Vec<String> = rows
+            .iter()
             .filter_map(|row| row.get("name").and_then(Value::as_str).map(str::to_string))
             .collect();
         names.sort();
