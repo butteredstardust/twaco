@@ -1,22 +1,37 @@
 # Quick start
 
-From a folder of ThingWorx exports to a checked, deployed change. Allow ten minutes.
+For a new user with a folder of ThingWorx exports. Follow seven steps to go from the exports to a
+checked, deployed change and a connected AI agent. Allow ten minutes. The first four steps need no
+server.
 
-## 1. Install
+```mermaid
+flowchart LR
+    install["1. Install"] --> repo["2. Repository of exports"]
+    repo --> describe["3. twaco init"]
+    describe --> extract["4. twaco extract"]
+    extract --> profile["5. Connect a server"]
+    profile --> change["6. Edit, check, deploy"]
+    change --> agent["7. Connect an agent"]
+```
 
-Download the archive for your platform from the
-[latest release](https://github.com/butteredstardust/twaco/releases/latest), unpack it, and
-put `twaco` on your `PATH`. Or build it:
+## 1. Install twaco
+
+Install twaco with the installer for your platform. [Install](INSTALL.md) lists the installers and
+the build-from-source path. Then check the installation:
 
 ```sh
-cargo install --git https://github.com/butteredstardust/twaco
 twaco --version
 ```
 
+You see the version, the commit and the build date: `twaco <version> (<commit> <date>)`.
+
+If it fails with "command not found", open a new terminal. The installer changes `PATH` for new
+terminals only.
+
 ## 2. Start from a repository of exports
 
-twaco works on a git repository that holds a solution's entities as Composer exports them,
-one entity per file, in folders named after their collection:
+Use a Git repository that holds the solution's entities as Composer exports them. Keep one entity per
+file, in folders named after their collection:
 
 ```text
 my-solution/
@@ -29,36 +44,50 @@ my-solution/
 ```
 
 Composer's **Export > To Source Control** writes this layout, one folder per project
-(`<Project>/Things/...`); twaco takes either. The entities' own `projectName` decides which
+(`<Project>/Things/...`). twaco takes either layout. The entities' own `projectName` decides which
 project each belongs to, so several projects can share one repository.
 
 ## 3. Describe the solution
+
+Run this command in the repository root. It reads the entities, proposes a `twaco.toml` and writes
+nothing:
 
 ```sh
 cd my-solution
 twaco init
 ```
 
-`init` reads the entities and proposes a `twaco.toml`: the projects, where their folders are,
-and the script layout the files already use. Nothing is written. When it looks right:
+You see the proposed `twaco.toml` and a closing line: `nothing written; twaco init --write creates
+.../twaco.toml`. Read the proposal. When it looks right, write it:
 
 ```sh
 twaco init --write
 twaco projects
 ```
 
-`--write` creates `twaco.toml` and adds or refreshes marked AI guidance in `AGENTS.md` and
-`CLAUDE.md`, creating them when absent. Human text outside the markers stays intact.
-Add `depends_on` to a project in `twaco.toml` when it must deploy after another.
+`init --write` does this:
+
+- It creates `twaco.toml`.
+- It adds or refreshes marked AI guidance in `AGENTS.md` and `CLAUDE.md`, and creates them when
+  absent. Text outside the markers stays intact.
+- It adds twaco's local state to `.gitignore`: profiles, backups, the crash journal, locks and
+  generated declarations. [Configuration](CONFIGURATION.md#server-profiles) lists every line.
+
+You see `wrote .../twaco.toml with 1 project(s)`. `twaco projects` then lists the deploy order and the
+entity count.
+
+Add `depends_on` to a project in `twaco.toml` when it must deploy after another project.
 [Configuration](CONFIGURATION.md) lists every setting.
 
 ## 4. Put the scripts in files
 
 ```sh
 twaco extract --all
+twaco check
 ```
 
-Every service script is now a file under `src/`:
+You see one line per extracted part, then a total such as `31 part(s) from 8 entity file(s)`.
+Every service script is a file under `src/`:
 
 ```text
 src/Acme.Dashboards.Management_TS/services/GetDashboards/
@@ -66,76 +95,21 @@ src/Acme.Dashboards.Management_TS/services/GetDashboards/
   script.js          its code
 ```
 
-DataShapes, mashups and DataTable configuration get sidecars too. Commit the result: from
-now on, edit the sidecars, not the XML.
+DataShapes, mashups and DataTable configuration get sidecars too. Commit the result. From this point,
+edit the sidecars, not the XML.
 
-```sh
-twaco check
-```
+`twaco check` runs every gate. It exits 0 when no blocking gate fails. A `[[check]]` hook marked
+`gate = false` only reports.
 
-`check` runs every gate and exits 0 when no blocking gate fails (a `[[check]]` hook marked
-`gate = false` only reports). On an existing repository, the first run may report formatting
-and script-trap findings; fix them,
-or see [Gates](GATES.md) for what each gate means.
+You see one line per gate, each marked `ok`, `FAIL` or `skip`.
 
-## Build a page from a spec
-
-For a new page, start with the YAML wireframe tool. Save `orders.page.yaml`:
-
-```yaml
-version: 1
-rules: v1
-page:
-  name: Acme.Orders_MU
-  template: blank
-  data:
-    orders: {service: Acme.Manager.GetOrders, on: load}
-  slots:
-    center:
-      - toolbar: {id: tools, children: [{heading: {id: title, text: Orders}}]}
-      - row:
-          id: kpis
-          children: [{block: {id: count, caption: Orders, value: 84, color: lime}}]
-      - grid: {id: orders_grid, data: orders, columns: [{field: Name, title: Name}]}
-```
-
-The service must exist in the repository and return a `Name` field. Plan, then write:
-
-```sh
-twaco new mashup Acme.Orders_MU --spec orders.page.yaml
-twaco new mashup Acme.Orders_MU --spec orders.page.yaml --apply
-twaco mashup build Acme.Orders_MU --apply
-```
-
-Edit `src/Acme.Orders_MU/page.yaml` for later builds. See [Page specs](PAGE_SPECS.md)
-for elements, deriving a spec from an existing mashup, and tokens/theme presets.
+If it fails on an existing repository, the first run can report formatting and script-trap findings.
+Run `twaco check --detail` to list them. Fix them, or read [Gates](GATES.md) for what each gate
+means.
 
 ## 5. Connect a server
 
-First keep twaco's local files out of git. `twaco init --write` (or `twaco init --agents`, for a solution
-that already has its config) adds these lines to the solution's `.gitignore`, and `twaco doctor` warns
-when they are missing. By hand, they are:
-
-```gitignore
-.twaco/profiles/
-.twaco/lock
-.twaco/lock.holder
-.twaco/backups/
-.twaco/transactions/
-.twaco/types/
-.twaco/platform.json
-**/services/*/jsconfig.json
-**/services/*/twaco-globals.d.ts
-```
-
-Backups matter most: a server's copy of an entity, a database Thing's password included, is kept
-there as the server holds it.
-
-Commit `.twaco/baselines/` when it appears: it holds one file per server profile recording what was
-last deployed or pushed there (or adopted with `entity status --record`), so a teammate's deploy
-can tell your change from theirs.
-
-Then create `.twaco/profiles/default.toml` in the solution:
+Create `.twaco/profiles/default.toml` in the solution. Step 3 added this folder to `.gitignore`.
 
 ```toml
 url = "http://localhost:8080/Thingworx"
@@ -143,20 +117,34 @@ username = "Administrator"
 password = "..."
 ```
 
-Or put it in `~/.twaco/profiles/default.toml` to share it between solutions, or set
-`TWACO_URL`, `TWACO_USERNAME` and `TWACO_PASSWORD`. Then:
+Or put the file in `~/.twaco/profiles/default.toml` to share it between solutions. Or set `TWACO_URL`,
+`TWACO_USERNAME` and `TWACO_PASSWORD`. Then check the connection and compare every entity with the
+server:
 
 ```sh
 twaco doctor
 twaco entity status --all
 ```
 
-`doctor` shows what resolved, whether the server answers and which ThingWorx version it runs. `entity status` compares every
-entity with the server.
+`doctor` shows what resolved, whether the server answers and which ThingWorx version it runs.
+`entity status` compares every entity with the server and prints a count for each state. The
+[baseline states](HOW_TWACO_WORKS.md#the-three-way-baseline) explain each one.
+
+WARNING: Keep `.twaco/backups/` out of Git. A backup holds the server's copy of an entity as the
+server holds it, a database Thing's password included.
+
+Commit `.twaco/baselines/` when it appears. It holds one file per server profile. The file records
+what you last deployed or pushed there, or adopted with `entity status --record`. A teammate's
+deploy then tells your change from theirs.
+
+If `doctor` warns that other users can read the profile, run `chmod 600` on the file.
+
+If `doctor` reports `FAIL server`, check the URL, the port and the credentials. Offline commands
+keep working.
 
 ## 6. Make a change
 
-Edit `src/<Entity>/services/<Service>/script.js`, then:
+Edit `src/<Entity>/services/<Service>/script.js`. Then run:
 
 ```sh
 twaco sync <Entity>                     # write the script back into the entity's XML
@@ -166,22 +154,30 @@ twaco deploy --only <Entity> --apply    # import it
 twaco call <Thing> <Service> '{"name": "x"}' --with-logs
 ```
 
-`call --with-logs` prints the result, then what the call wrote to ScriptLog and
-ApplicationLog. The gates check structure, never behaviour: call the service, including the
-inputs that should fail.
+The deploy plan lists what twaco imports. `--apply` imports it and reads each entity back.
+`call --with-logs` prints the result, then what the call wrote to ScriptLog and ApplicationLog.
 
-## 7. Give it to an agent
+The gates check structure, never behaviour. Call the service, including the inputs that should fail.
+
+If `deploy` refuses with a conflict, someone changed the entity on the server since your last deploy.
+Run `twaco entity diff <Entity>` to see what differs. [Deploy](DEPLOY.md) explains how to recover.
+
+## 7. Connect an agent
+
+From the solution's root, run:
 
 ```sh
-claude mcp add twaco -- twaco mcp
+twaco mcp configure claude-code
+twaco mcp configure claude-code --apply
 ```
 
-The agent now has twaco's tools, and AGENTS.md points it at `twaco guide workflow`. See
-[MCP server](MCP_SERVER.md) for other clients.
+The first command shows the entry that twaco would add to the client's file. The second writes it.
+Use `codex` or `cursor` instead of `claude-code` for those clients. `AGENTS.md` points the agent at
+`twaco guide workflow`. [MCP server](MCP_SERVER.md) describes the other options.
 
 ## Next
 
-- [Documentation index](README.md): every page, by role, by task and by type.
+- [First page](FIRST_PAGE.md): build one mashup from a page spec, offline.
 - [Deploy](DEPLOY.md): the change loop, deploys and conflicts.
-- [Collaboration](COLLABORATION.md): adopting a designer's Composer work.
-- [Commands](COMMANDS.md): every command and flag.
+- [Collaboration](COLLABORATION.md): take in a designer's Composer work.
+- [Documentation index](README.md): every page, by role, by task and by type.

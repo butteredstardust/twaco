@@ -85,3 +85,11 @@ in step with that file. Tests use the fixtures in `tests/fixtures/update/`, neve
 
 `knowledge/*.md` is compiled into the binary and served by `twaco guide`. A quirk is one `##`
 section, verified on a live server, with neutral entity names (`Acme.*`).
+
+## Where to read more
+
+- [documentation/README.md](documentation/README.md): the index of every page, by role, task and type.
+- [documentation/ARCHITECTURE.md](documentation/ARCHITECTURE.md): principles, layers and "Adding a command".
+- [documentation/TESTING.md](documentation/TESTING.md): the test suites and how to run them.
+- [documentation/MUTATION_CLASSES.md](documentation/MUTATION_CLASSES.md): what a failure can leave behind, per command.
+- [documentation/TRANSACTIONS.md](documentation/TRANSACTIONS.md): crash-safe multi-file writes.
