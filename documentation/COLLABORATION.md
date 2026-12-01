@@ -64,7 +64,7 @@ skipped, since which Thing it calls cannot be told.
 | theirs | only the collaborator changed it | writes theirs |
 | conflict | both changed differently | reports it; use `--take` |
 | added | it did not exist at the handoff or here | writes theirs |
-| we removed | it was removed here | reports it |
+| we_removed | it was removed here | reports it |
 | unknown | no base can prove its origin | reports it as a conflict |
 
 Mashups, media, themes and configured UI collections are UI; everything else is backend. Use

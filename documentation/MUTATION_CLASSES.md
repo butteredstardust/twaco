@@ -8,14 +8,10 @@ classes are ordered from weakest to strongest: `server-partial`, `best-effort ba
   failure, retry freely.
 - **single-file atomic** writes at most one local file, replacing it atomically. After a
   failure, that file is entirely its old content or entirely its new content, so retry freely.
-- **multi-file atomic** writes several local files and undoes files already written if a later
-  write fails. That rollback is in-process only: a killed process or power loss between writes
-  cannot run it. A crash-recoverable journal now exists (see [TRANSACTIONS.md](TRANSACTIONS.md)) and
-  `new building-block`, `move`, `copy`, `adopt`, every `rename`, `repo pull` and the
-  `localization` file edits use it (and `extract`, for each entity's sidecars): the next command to take the
-  workspace lock finishes or undoes an interrupted run. The other multi-file commands still have
-  the in-process rollback only, so inspect the workspace after such an interruption before
-  retrying.
+- **multi-file atomic** writes several local files through a crash-recoverable journal (see
+  [TRANSACTIONS.md](TRANSACTIONS.md)). A failed write undoes the files already written. After a
+  crash, the next command to take the workspace lock finishes or undoes the interrupted run. If
+  that command refuses, follow its message.
 - **best-effort batch** handles items one after another with no rollback, so a failure can leave
   earlier items changed. Some commands continue past a failing item and some stop at the first
   one; either way the report names what was done and what failed. Retry only the failed or

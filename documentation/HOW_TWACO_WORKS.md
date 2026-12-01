@@ -48,6 +48,9 @@ own.
 | local-changed | you changed it since the baseline |
 | server-changed | someone changed it on the server since the baseline |
 | both-changed | both did: deploying would lose their change |
+| converged | both sides changed since the baseline, but they now hold the same normalised content |
 | not-on-server | the server does not have it: never deployed, or deleted there |
 | no-baseline-same | no baseline yet, and the repository and the server agree |
 | no-baseline-differs | no baseline yet, and they differ: twaco cannot tell whose change it is |
+
+The states `in-sync`, `converged` and `no-baseline-same` need no action. Every other state counts as drift.

@@ -381,7 +381,7 @@ fn family_listing(family: &str) -> String {
 #[cfg(test)]
 pub(crate) fn commands_md() -> String {
     let mut out = String::from(
-        "# Commands\n\nEvery twaco command and flag, from `twaco` run with no arguments. Commands that change a server\nprint a plan unless given `--apply`; `call` is the exception, because twaco cannot tell whether a\nservice writes. A server command takes `--profile <name>` (default: `default`); see\n[Configuration](CONFIGURATION.md#server-profiles). `twaco <command> --help` shows one command.\n\n",
+        "# Commands\n\nEvery twaco command and flag, from `twaco` run with no arguments. Commands that change a server\nprint a plan unless given `--apply`. `call` runs a service at once only when the service reads.\n`db query` always runs, and only reads. A server command takes `--profile <name>` (default: `default`); see\n[Configuration](CONFIGURATION.md#server-profiles). `twaco <command> --help` shows one command.\n\n",
     );
     for (group, (title, intro)) in GROUPS.iter().enumerate() {
         out.push_str(&format!("## {title}\n\n{intro}\n\n```text\n"));

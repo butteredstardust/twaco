@@ -2,7 +2,7 @@
 
 twaco changes several local files in one operation when it renames an entity, moves a service or
 creates a building block. The transaction module (`src/core/transaction/`) makes such an
-operation survive a crash: a killed process or a power cut between two writes no longer leaves the
+operation survive a crash: a killed process or a power cut between two writes does not leave the
 workspace half changed. The next twaco command that takes the workspace lock finishes the
 operation or undoes it.
 
@@ -10,12 +10,14 @@ Before any workspace write, the lock also refuses a `.twaco`, sidecar, project, 
 localization path that is a symbolic link or Windows junction, so twaco never writes outside the
 solution through one.
 
-`new building-block`, `move`, `copy`, `adopt` and every `rename` use it, one transaction for the
-whole operation. `extract` uses one per entity: an entity's sidecars change together, and entities
-stay independent, so one that fails is reported and the others are still extracted. `fmt` also
-uses one per entity, staging formatted scripts and the shared sync plan before writing either.
-A refused sync writes nothing for that entity; a failed write rolls its transaction back. A file that
-already holds what it should adds no step, so an extract that changes nothing writes nothing.
+Every command that writes more than one local file uses it, one transaction for the whole
+operation. Examples: `new building-block`, `move`, `copy`, `adopt`, every `rename`, `reproject`,
+`entity pull`, `repo pull`, `localization`, `mashup`, `permissions apply` and `network import`.
+`extract` uses one per entity: an entity's sidecars change together, and entities stay independent.
+A failing entity is reported, and twaco still extracts the others. `fmt` also uses one per entity.
+It stages formatted scripts and the shared sync plan before it writes either. A refused sync writes
+nothing for that entity. A failed write rolls its transaction back. A file that already holds what it
+should adds no step, so an extract that changes nothing writes nothing.
 `sync` needs none: it works out an entity file's new bytes in memory, every kind of sidecar in
 turn, and replaces the file once, so a crash leaves it as it was or as it should be. Each
 command's entry in [MUTATION_CLASSES.md](MUTATION_CLASSES.md) says what it guarantees.

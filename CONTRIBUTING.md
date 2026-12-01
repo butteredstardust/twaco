@@ -18,7 +18,8 @@ Report security issues privately instead; see [SECURITY.md](SECURITY.md).
 
 1. Fork the repository and create a branch: `git checkout -b fix/short-description`.
 2. Make the change, with tests (see below).
-3. Run `cargo test` and `cargo clippy --all-targets`. Neither may add a failure or warning.
+3. Run `cargo nextest run`, `cargo test --doc` and `cargo clippy --all-targets`. None may add a
+   failure or warning.
 4. Open a pull request that says what changed and why, and how you verified it.
 
 For anything larger than a fix, open an issue first, so the design can be agreed before the
@@ -41,8 +42,8 @@ add a command.
   (`src/mcp/`) only parse, call and print.
 - **Entities are never re-serialised.** Edit by span, through `scan` and `splice`.
 - **A server write plans by default,** on the CLI (`--apply`) and over MCP (`dry_run`). CLI
-  `call` is one exception: it invokes the service it is given. `db query` is the other: it runs
-  read-only SQL through a temporary Thing it deletes again, so there is nothing to plan.
+  `db query` is the one exception: it runs read-only SQL through a temporary Thing it deletes
+  again, so there is nothing to plan. `call` runs at once only when the service reads.
 - **Every behaviour has a test** that fails without it. Fake the server behind a trait.
 - **Errors say what to do.** A message names the file, the entity or the flag involved.
 - **Match the code around you:** its naming, its comment style (comments say why, not what),

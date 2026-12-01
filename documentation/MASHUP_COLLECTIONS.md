@@ -5,6 +5,8 @@ reads. It comes from 32 collections in 30 mashups of a published design kit, rea
 10.2, and a collection built with twaco and checked in Runtime. No kit content is in the repository;
 the test fixtures are synthetic.
 
+For the commands, see [Mashups](MASHUPS.md). For the `collection` recipe, see [Mashup recipes](MASHUP_RECIPES.md).
+
 ## What a collection stores
 
 A collection repeats one cell mashup, once per row of the infotable bound to its `Data`.
@@ -46,7 +48,7 @@ Data reaches the collection by an ordinary whole-result binding:
   it; validation may report it.
 - No `UIDField`: 15 of the 32 have none.
 
-## Verified in Runtime
+## A working example
 
 A parent mashup with a collection, built with existing commands only, rendered one cell per row
 with each row's values in the cell's labels (ThingWorx 10.2):

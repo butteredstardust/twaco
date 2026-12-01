@@ -38,7 +38,7 @@ These decide most design questions. A change that breaks one needs a very good r
    boundaries. Scripts follow the same rule: an ECMAScript parser (swc) reads them for byte
    spans only, and its output is never printed back.
 2. **The server is someone else's.** Every command that writes to a server plans unless told
-   to act; CLI `call` is the exception, since twaco cannot know whether a service writes. Deletes
+   to act; CLI `call` runs at once only for a service it can show reads. `db query` runs read-only SQL. Deletes
    are dependency-guarded and confirmed absent. Conflicts are refused rather than resolved. A gate that cannot run fails closed.
 3. **Summaries first.** Results, on the command line and over MCP, lead with counts and the
    first few items; detail is asked for. An agent's context is a budget.
@@ -113,7 +113,7 @@ item's signature needs it). An item that only unit tests use is `#[cfg(test)]`.
 | `package` | `package`: bundles, source-control zips, extension packages |
 | `commands` | One module per state-changing command that holds its policy (lock, profile, plan versus apply, backup) as a request, a typed outcome and an executor; the CLI and MCP adapters only parse and project. See [COMMAND_FACADE.md](COMMAND_FACADE.md). |
 | `mcp/requests`, `mcp/registry.rs`, `mcp/outputs.rs` | MCP boundary request objects, the one table that defines every tool, and the shape of each tool's result, published as its `outputSchema`. See [MCP schemas](MCP_SCHEMAS.md). |
-| `transaction` | Local file changes that survive a crash: a journal written before the first change, stages and backups beside each file, and recovery on the next workspace lock that finishes the operation, undoes it, or refuses and names every path when a person has edited something. Used by `new building-block`, `move`, `copy` and `rename`; the other multi-file commands follow. See [TRANSACTIONS.md](TRANSACTIONS.md). |
+| `transaction` | Local file changes that survive a crash: a journal written before the first change, stages and backups beside each file, and recovery on the next workspace lock that finishes the operation, undoes it, or refuses and names every path when a person has edited something. Used by every command that writes more than one local file. [MUTATION_CLASSES.md](MUTATION_CLASSES.md) names the guarantee per command. See [TRANSACTIONS.md](TRANSACTIONS.md). |
 | `docs` | `twaco docs`: the solution written down as deterministic Markdown or JSON, from the index, the catalog and the DataShape model; it says what it does not cover (permissions, run-time references). |
 | `catalog` | `catalog`, on the same model `types` builds |
 | `contract` | `contract diff`: offline public contract comparison against a git revision's own solution, ledger renames and current repository callers |
@@ -173,6 +173,6 @@ See [Testing](TESTING.md) for commands.
    `commands::lock_workspace`, so both front ends take it the same way (see
    [COMMAND_FACADE.md](COMMAND_FACADE.md)).
 5. Regenerate [Commands](COMMANDS.md) with `TWACO_BLESS=1 cargo test --bin twaco commands_md`, and document
-   the command wherever it belongs in the user guide.
+   the command wherever it belongs in [the documentation index](README.md).
 6. Classify the command in [Mutation classes](MUTATION_CLASSES.md); its coverage test fails
    until the CLI command and MCP tool each have a row.

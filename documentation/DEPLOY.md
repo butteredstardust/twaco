@@ -76,13 +76,11 @@ and the like. `entity status --record` records the current state as the baseline
 two sides already agree, for a repository adopting twaco. It reports how many baselines it
 recorded; counts, detail and the exit status reflect the updated baseline.
 
-After upgrading to a release that changes the comparison hash version (this release moves from
-v11 to v12), older baselines count as missing: run `twaco entity status --all --record`.
-It records baselines only where the repository and server already agree. The same applies
-to baselines from another ownership policy: `twaco entity status <entity> --record` or
-`twaco entity status --all --record` records matching current hashes. For example, 41
-outdated baselines need an explicit `--record`; neither status nor doctor migrates them
-automatically. Entities listed as
+When a twaco update changes the comparison hash, older baselines count as missing. Run
+`twaco entity status --all --record`. It records baselines only where the repository and server
+already agree. The same applies to baselines from another ownership policy:
+`twaco entity status <entity> --record` or `twaco entity status --all --record` records matching
+current hashes. Neither status nor doctor migrates outdated baselines automatically. Entities listed as
 `no-baseline-differs` need investigation with `entity diff`, pull or adopt; `--record` does
 not resolve their differences.
 A full `--all --record` also prunes baseline entries of entities that are in neither the
