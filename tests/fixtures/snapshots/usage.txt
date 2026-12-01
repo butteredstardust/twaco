@@ -915,12 +915,13 @@ The full listing follows.
       --map a=b,...           source field -> target field (same names and the rename ledger match otherwise)
       --drop-unmapped         leave behind source fields that have no target field
       --append                allow a target that already has rows
-  bundle [--backend-only] [--changed-since <git-rev>] [--exclude <entity-or-glob>] [--out <file>] [--profile <name>] [--handoff <name>] [--apply]  write one importable document
+  bundle [--backend-only] [--changed-since <git-rev>] [--exclude <entity-or-glob>] [--out <file>] [--force] [--profile <name>] [--handoff <name>] [--apply]  write one importable document
                               (always written: --apply is accepted and changes nothing)
       --check                 report whether the bundle is current, write nothing
       --changed-since <git-rev>  select changed entity files and sidecars since this revision
       --exclude <entity-or-glob> leave out this Collection/Name selector (repeatable)
       --out <file>            write or check this file instead of the configured dist bundle
+      --force                 with --out, replace an existing file (the configured bundle is always replaced)
       --profile <name>        apply this profile's mashup patches
       --json                  print the result as JSON
   deploy [--apply] [--force] [--json]

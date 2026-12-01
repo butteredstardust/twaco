@@ -882,6 +882,7 @@ fn additional_request_arguments(tool: &str) -> &'static [&'static str] {
         ],
         "mashup_add" => &["tabs", "tab_style", "tab_width"],
         "mashup_bind" | "mashup_set" => &["force"],
+        "bundle" => &["overwrite"],
         _ => &[],
     }
 }
@@ -1087,6 +1088,24 @@ fn bundle_handoff_is_recorded_only_when_mcp_applies() {
         crate::core::adopt::handoffs(&solution).unwrap()[0].name,
         "delivered"
     );
+}
+
+#[test]
+fn bundle_out_keeps_an_existing_file_unless_overwrite() {
+    let (_directory, root) = solution_dir();
+    std::fs::write(root.join("mine.xml"), b"mine").unwrap();
+    let (failed, refused) = call_tool(&root, "bundle", json!({"out":"mine.xml", "dry_run":false}));
+    assert!(failed, "{refused}");
+    assert!(refused.to_string().contains("overwrite: true"), "{refused}");
+    assert_eq!(refused["code"], "already_exists", "{refused}");
+    assert_eq!(std::fs::read(root.join("mine.xml")).unwrap(), b"mine");
+    let (failed, written) = call_tool(
+        &root,
+        "bundle",
+        json!({"out":"mine.xml", "dry_run":false, "overwrite":true}),
+    );
+    assert!(!failed, "{written}");
+    assert_ne!(std::fs::read(root.join("mine.xml")).unwrap(), b"mine");
 }
 
 #[test]

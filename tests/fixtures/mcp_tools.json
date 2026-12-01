@@ -11272,6 +11272,10 @@
           "description": "Write or check this bundle path inside the solution instead of [bundle]'s dist target.",
           "type": "string"
         },
+        "overwrite": {
+          "type": "boolean",
+          "default": false
+        },
         "profile": {
           "description": "Apply this profile's mashup patches from twaco.toml; without it, none apply.",
           "type": "string"

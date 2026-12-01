@@ -710,8 +710,9 @@ pub(crate) fn bundle_tool(
         out: arguments
             .out
             .as_ref()
-            .map(|out| in_path(solution, out))
+            .map(|out| out_path(solution, out, arguments.overwrite))
             .transpose()?,
+        force: arguments.overwrite,
         profile: arguments.profile.as_ref().cloned(),
         mode: if arguments.dry_run {
             Mode::Plan

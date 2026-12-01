@@ -439,6 +439,8 @@ pub(crate) struct BundleRequest {
     /// Write or check this bundle path inside the solution instead of [bundle]'s dist target.
     #[serde(default, skip_serializing_if = "Absent::is_absent")]
     pub(crate) out: Absent<String>,
+    #[serde(default)]
+    pub(crate) overwrite: bool,
     /// Apply this profile's mashup patches from twaco.toml; without it, none apply.
     #[serde(default, skip_serializing_if = "Absent::is_absent")]
     pub(crate) profile: Absent<String>,

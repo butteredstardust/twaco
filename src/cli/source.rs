@@ -621,6 +621,8 @@ pub(crate) struct Bundle {
     pub(crate) exclude: Vec<String>,
     #[arg(long = "out", value_name = "path", value_parser = super::flags::path())]
     pub(crate) out: Option<std::path::PathBuf>,
+    #[arg(long = "force")]
+    pub(crate) force: bool,
     #[command(flatten)]
     pub(crate) profile: Profile,
     /// Accepted, and changes nothing: the bundle is a local file, written unless `--check`.
@@ -639,6 +641,7 @@ pub(crate) fn bundle(solution: &Solution, args: &Bundle) -> u8 {
         changed_since: args.changed_since.clone(),
         exclude: args.exclude.clone(),
         out: args.out.clone(),
+        force: args.force,
         profile: args.profile.profile.clone(),
         mode: if args.check { Mode::Plan } else { Mode::Apply },
         lock_label: "bundle",

@@ -592,7 +592,7 @@ the plan names those referrers (transitively), and `--apply` refuses before impo
 `deploy --with-dependents` leaves them out too; MCP deploy follows the same rules.
 These are typed structural references, including configuration-table CDATA;
 prose and service scripts are ignored, and equal names in different collections stay distinct.
-`bundle --out <file>` chooses its target (and `--check` reads it); `bundle --profile <name>`
+`bundle --out <file>` chooses its target (and `--check` reads it). An explicit `--out` never replaces an existing file unless you add `--force`; the configured dist bundle is always replaced. MCP `bundle` takes `overwrite: true` for the same. `bundle --profile <name>`
 applies that profile's mashup patches (without it none apply), but a hand-imported bundle cannot
 preserve server-owned parts. `bundle --handoff` records the whole repository, so it is refused
 with any of these.

@@ -238,7 +238,7 @@ in its text block. It has no `structuredContent`, which is kept for results that
 | `ext_add` | extension folder | Add a template, shape, resource, widget or jar with its metadata.xml entry; dry run by default |
 | `ext_deploy` | server | Build an [[extension]], validate its package, install it with a version bump; dry run by default |
 | `extension_write` | server | Validate, install or remove an extension package |
-| `bundle` | workspace, with `dry_run: false` | Whether the configured bundle is current, or rebuild it |
+| `bundle` | workspace, with `dry_run: false` | Whether the configured bundle is current, or rebuild it; an explicit `out` is create-only unless `overwrite: true` |
 | `search` | no | Find server entities by text in a name or description, type, project and when they last changed |
 | `entity_get` | no | One entity's XML as the server has it, returned rather than written |
 | `model_resolve` | no | How many Things implement a ThingTemplate or ThingShape on the server, and the first of them |
