@@ -64,7 +64,13 @@ impl<T: push::Remote + backup::Remote + crate::core::check::ScriptChecker + ?Siz
 pub enum PushCommandError {
     Lock(lock::LockError),
     Gates(String),
+    /// A referenced entity cannot be checked on the server.
     Dependency(String),
+    /// A referenced entity is absent from the server.
+    DependencyAbsent {
+        label: String,
+        dependency: String,
+    },
     Resolve(workspace::WorkspaceError),
     Unreadable(Vec<String>),
     Read {
@@ -95,6 +101,7 @@ impl PushCommandError {
             }
             Self::Gates(_)
             | Self::Dependency(_)
+            | Self::DependencyAbsent { .. }
             | Self::Lock(_)
             | Self::Resolve(_)
             | Self::Unreadable(_)
@@ -112,29 +119,66 @@ impl PushCommandError {
     }
 }
 
-impl fmt::Display for PushCommandError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+impl PushCommandError {
+    /// State the failure. With `word`, add the recovery steps it words; without it, state the
+    /// failure only. `Display` is the form without steps.
+    pub fn describe(&self, word: Option<push::WordStep<'_>>) -> String {
+        let step = |step: push::RecoveryStep| word.map(|word| word(&step));
         match self {
-            Self::Gates(why) | Self::Dependency(why) => f.write_str(why),
-            Self::Lock(why) => why.fmt(f),
-            Self::Resolve(why) => why.fmt(f),
-            Self::Unreadable(unreadable) => write!(f, "{}", unreadable.join("\n")),
-            Self::Read { path, why } => write!(f, "{}: {why}", path.display()),
-            Self::Profile(why) => why.fmt(f),
-            Self::Key { label, why } => write!(f, "{label}: {why}"),
-            Self::Backup { label, why } => write!(f, "{label}: {why}"),
+            Self::Gates(why) | Self::Dependency(why) => why.clone(),
+            Self::DependencyAbsent { label, dependency } => {
+                let mut text =
+                    format!("{label}: referenced {dependency} is absent from the server");
+                text.push_str(&Self::dependency_steps(dependency, word));
+                text
+            }
+            Self::Lock(why) => why.to_string(),
+            Self::Resolve(why) => why.to_string(),
+            Self::Unreadable(unreadable) => unreadable.join("\n"),
+            Self::Read { path, why } => format!("{}: {why}", path.display()),
+            Self::Profile(why) => why.to_string(),
+            Self::Key { label, why } => format!("{label}: {why}"),
+            Self::Backup { label, why } => format!("{label}: {why}"),
             Self::Push { label, why, .. } => {
-                write!(f, "{label}: {why}")?;
+                let mut text = format!("{label}: {}", why.describe(word));
                 if matches!(why, push::PushError::NotKept { .. }) {
-                    write!(f, "; inspect `twaco entity diff {label}`, then export the server copy and adopt it with `twaco adopt <export.xml> --apply`, or retry the reviewed repository copy with `twaco entity push {label} --force --apply`")?;
+                    if let (Some(diff), Some(adopt), Some(force)) = (
+                        step(push::RecoveryStep::InspectDiff {
+                            entity: label.clone(),
+                        }),
+                        step(push::RecoveryStep::AdoptServerExport),
+                        step(push::RecoveryStep::ForcePush {
+                            entity: label.clone(),
+                        }),
+                    ) {
+                        text.push_str(&format!("; inspect {diff}, then export the server copy and adopt it with {adopt}, or retry the reviewed repository copy with {force}"));
+                    }
                 } else if matches!(why, push::PushError::Remote(_)) {
-                    if let Some(hint) = missing_dependency_hint(&why.to_string()) {
-                        write!(f, "; {hint}")?;
+                    if let Some(dependency) = missing_dependency(&why.to_string()) {
+                        text.push_str(&Self::dependency_steps(&dependency, word));
                     }
                 }
-                Ok(())
+                text
             }
         }
+    }
+
+    /// The steps that settle a dependency the server lacks, as "; run A first, or B".
+    fn dependency_steps(dependency: &str, word: Option<push::WordStep<'_>>) -> String {
+        let Some(word) = word else {
+            return String::new();
+        };
+        let push = word(&push::RecoveryStep::PushEntity {
+            entity: dependency.to_string(),
+        });
+        let deploy = word(&push::RecoveryStep::Deploy);
+        format!("; run {push} first, or {deploy}")
+    }
+}
+
+impl fmt::Display for PushCommandError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.describe(None))
     }
 }
 
@@ -143,7 +187,9 @@ impl std::error::Error for PushCommandError {}
 impl Coded for PushCommandError {
     fn code(&self) -> ErrorCode {
         match self {
-            Self::Gates(_) | Self::Dependency(_) => ErrorCode::InvalidData,
+            Self::Gates(_) | Self::Dependency(_) | Self::DependencyAbsent { .. } => {
+                ErrorCode::InvalidData
+            }
             Self::Lock(why) => why.code(),
             Self::Resolve(why) => why.code(),
             Self::Unreadable(_) => ErrorCode::InvalidData,
@@ -311,7 +357,10 @@ where
             })?
             .is_none()
         {
-            return Err(PushCommandError::Dependency(format!("{label}: referenced {dependency} is absent from the server; run `twaco entity push {dependency} --apply` first, or `twaco deploy --apply`")));
+            return Err(PushCommandError::DependencyAbsent {
+                label: label.clone(),
+                dependency: dependency.to_string(),
+            });
         }
     }
     let backup = if matches!(request.mode, Mode::Apply) && request.force && request.backup {
@@ -397,7 +446,8 @@ where
     }
 }
 
-fn missing_dependency_hint(message: &str) -> Option<String> {
+/// The `Collection/Name` of the entity a server error says is missing.
+fn missing_dependency(message: &str) -> Option<String> {
     if !["not found", "does not exist", "missing", "unknown"]
         .iter()
         .any(|word| message.to_ascii_lowercase().contains(word))
@@ -414,10 +464,7 @@ fn missing_dependency_hint(message: &str) -> Option<String> {
         "valuestream" => "ValueStreams",
         _ => "Things",
     };
-    Some(format!(
-        "run `twaco entity push {collection}/{} --apply` first, or `twaco deploy --apply`",
-        &captures[2]
-    ))
+    Some(format!("{collection}/{}", &captures[2]))
 }
 
 fn report_gates(
@@ -806,18 +853,37 @@ mod tests {
         })
         .unwrap_err();
         assert!(
-            error
-                .to_string()
-                .contains("entity push DataShapes/Acme.Rows --apply` first"),
+            matches!(&error, PushCommandError::DependencyAbsent { dependency, .. }
+                if dependency == "DataShapes/Acme.Rows"),
             "{error}"
+        );
+        assert_no_adapter_words(&error.to_string());
+        let described = error.describe(Some(&spell));
+        assert!(
+            described.ends_with(
+                "; run PushEntity { entity: \"DataShapes/Acme.Rows\" } first, or Deploy"
+            ),
+            "{described}"
         );
         assert_eq!(fake.imports(), 0);
         assert!(
-            missing_dependency_hint("DataShape [Acme.External] does not exist")
-                .unwrap()
-                .contains("DataShapes/Acme.External")
+            missing_dependency("DataShape [Acme.External] does not exist").as_deref()
+                == Some("DataShapes/Acme.External")
         );
-        assert!(missing_dependency_hint("connection reset").is_none());
+        assert!(missing_dependency("connection reset").is_none());
+        let refused = PushCommandError::Push {
+            label: "Things/Acme.T".into(),
+            backup: None,
+            why: push::PushError::Remote(ServerError::Rejected {
+                method: crate::core::server::Method::Post,
+                url: "http://localhost/x".into(),
+                body: "DataShape [Acme.External] does not exist".into(),
+            }),
+        };
+        assert_no_adapter_words(&refused.to_string());
+        assert!(refused.describe(Some(&spell)).ends_with(
+            "; run PushEntity { entity: \"DataShapes/Acme.External\" } first, or Deploy"
+        ));
     }
 
     #[test]
@@ -1188,14 +1254,27 @@ mod tests {
                 read_back: Some("back".into()),
                 differences: vec!["Thing/ThingProperties/Acme.T: missing".into()],
             },
+        };
+        assert_no_adapter_words(&error.to_string());
+        let described = error.describe(Some(&spell));
+        for step in [
+            "InspectDiff { entity: \"Things/Acme.T\" }",
+            "AdoptServerExport",
+            "ForcePush { entity: \"Things/Acme.T\" }",
+        ] {
+            assert!(described.contains(step), "{described}");
         }
-        .to_string();
-        assert!(error.contains("twaco entity diff Things/Acme.T"), "{error}");
-        assert!(
-            error.contains("twaco entity push Things/Acme.T --force --apply"),
-            "{error}"
-        );
-        assert!(!error.contains("--apply` first"), "{error}");
+        assert!(!described.contains("Deploy"), "{described}");
+    }
+
+    /// Spells a step as its Rust name, so a test sees which steps core asks for.
+    fn spell(step: &push::RecoveryStep) -> String {
+        format!("{step:?}")
+    }
+
+    fn assert_no_adapter_words(text: &str) {
+        assert!(!text.contains("twaco "), "{text}");
+        assert!(!text.contains(" --"), "{text}");
     }
 
     #[test]

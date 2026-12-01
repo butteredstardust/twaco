@@ -19,7 +19,7 @@ mod remote;
 mod run;
 
 pub use ai_order::{AgentNarrowing, DroppedItems};
-pub use error::DeployError;
+pub use error::{DeployError, DeployStep, WordDeployStep};
 pub use framework::BlockStep;
 pub(crate) use model::{
     Entity, NotKept, ParseFailure, PlanOptions, PlannedCall, ProjectBundle, Script, ServiceCall,

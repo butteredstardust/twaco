@@ -214,6 +214,85 @@ impl Report {
             .collect()
     }
 
+    /// The report both adapters print. `detail` adds each differing node to a changed entity.
+    /// `relative` shortens file paths to the solution root.
+    pub fn json(
+        &self,
+        detail: bool,
+        relative: &dyn Fn(&std::path::Path) -> String,
+    ) -> serde_json::Value {
+        use serde_json::json;
+        let services: Vec<_> = self
+            .services
+            .iter()
+            .map(|service| {
+                json!({
+                    "entity": service.entity,
+                    "service": service.service,
+                    "generated": service.generated,
+                    "change": service.change.as_str(),
+                    "kind": "backend",
+                    "compared_with": relative(&service.source),
+                })
+            })
+            .collect();
+        let changed: Vec<_> = self
+            .with_status(Status::Changed)
+            .map(|entry| {
+                let mut item = json!({
+                    "entity": entry.entity.path(),
+                    "nodes": entry.differences.len(),
+                    "regenerated_ids": entry.volatile_ids,
+                    "ignored": entry.ignored,
+                    "change": entry.change.as_str(),
+                    "kind": entry.kind.as_str(),
+                });
+                if detail {
+                    item["differences"] = json!(entry
+                        .differences
+                        .iter()
+                        .map(|d| json!({ "path": d.path, "export": d.export, "repo": d.repo }))
+                        .collect::<Vec<_>>());
+                }
+                item
+            })
+            .collect();
+        json!({
+            "reverts": self.reverts().count(),
+            "services": services,
+            "unmatched_services": self.unmatched_services,
+            "new": self
+                .with_status(Status::New)
+                .map(|e| json!({ "entity": e.entity.path(), "project": e.project }))
+                .collect::<Vec<_>>(),
+            "absent": self.absent.iter().map(EntityRef::path).collect::<Vec<_>>(),
+            "changed": changed,
+            "type_changes": self
+                .type_changes()
+                .iter()
+                .map(|(entity, d)| json!({ "entity": entity.path(), "path": d.path, "export": d.export, "repo": d.repo }))
+                .collect::<Vec<_>>(),
+            "retyped_arguments": self
+                .retyped_arguments
+                .iter()
+                .map(|a| json!({ "service_entity": a.service_entity, "service": a.service, "parameter": a.parameter, "from": a.from, "to": a.to, "caller": a.caller, "file": relative(&a.file), "line": a.line, "literal": a.literal, "mapped": a.mapped_source(), "why": a.unmappable_why() }))
+                .collect::<Vec<_>>(),
+            "retyped_defaults": self
+                .retyped_defaults
+                .iter()
+                .map(|d| json!({ "entity": d.entity, "service": d.service, "parameter": d.parameter, "to": d.to, "default": d.default, "why": d.why }))
+                .collect::<Vec<_>>(),
+            "identical": self.with_status(Status::Identical).count(),
+            "base": self.base,
+            "notes": self.notes,
+            "entities": self
+                .entities
+                .iter()
+                .map(|e| json!({ "entity": e.entity.path(), "change": e.change.as_str(), "kind": e.kind.as_str() }))
+                .collect::<Vec<_>>(),
+        })
+    }
+
     pub fn with_status(&self, status: Status) -> impl Iterator<Item = &EntityReport> {
         self.entities
             .iter()
@@ -1078,5 +1157,69 @@ mod tests {
         );
         let bodies = service_bodies(&e);
         assert_eq!(bodies.get("S").map(String::as_str), Some("result = 1;"));
+    }
+
+    #[test]
+    fn the_report_json_has_one_shape_for_both_adapters() {
+        let entry = |name: &str, status: Status, differences: Vec<Difference>| EntityReport {
+            entity: EntityRef {
+                collection: "Things".into(),
+                name: name.into(),
+            },
+            project: "Acme".into(),
+            status,
+            differences,
+            volatile_ids: 2,
+            ignored: 1,
+            kind: classify::Kind::Backend,
+            change: classify::Change::Theirs,
+        };
+        let report = Report {
+            entities: vec![
+                entry(
+                    "Acme.Changed_T",
+                    Status::Changed,
+                    vec![Difference {
+                        path: "/value".into(),
+                        export: Some("b".into()),
+                        repo: Some("a".into()),
+                    }],
+                ),
+                entry("Acme.Fresh_T", Status::New, Vec::new()),
+            ],
+            services: vec![ServiceReport {
+                entity: "Acme.Changed_T".into(),
+                service: "Run".into(),
+                source: PathBuf::from("/root/Things/Acme.Changed_T/Run.js"),
+                generated: false,
+                sidecar: true,
+                change: classify::Change::Stale,
+            }],
+            unmatched_services: vec!["Acme.Other_T.Run".into()],
+            ..Report::default()
+        };
+        let relative = |path: &std::path::Path| {
+            path.strip_prefix("/root")
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        };
+        let summary = report.json(false, &relative);
+        assert_eq!(summary["reverts"], 1);
+        assert_eq!(summary["unmatched_services"][0], "Acme.Other_T.Run");
+        assert_eq!(
+            summary["services"][0]["compared_with"],
+            "Things/Acme.Changed_T/Run.js"
+        );
+        assert_eq!(summary["new"][0]["entity"], "Things/Acme.Fresh_T");
+        assert_eq!(summary["new"][0]["project"], "Acme");
+        let changed = &summary["changed"][0];
+        assert_eq!(changed["entity"], "Things/Acme.Changed_T");
+        assert_eq!(changed["nodes"], 1);
+        assert_eq!(changed["regenerated_ids"], 2);
+        assert_eq!(changed["ignored"], 1);
+        assert!(changed.get("differences").is_none());
+        let detailed = report.json(true, &relative);
+        assert_eq!(detailed["changed"][0]["differences"][0]["path"], "/value");
     }
 }

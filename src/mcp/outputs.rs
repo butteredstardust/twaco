@@ -1716,9 +1716,19 @@ pub(crate) struct AdoptApplyResult {
     /// Literal arguments and defaults of retyped service parameters that the new base type does
     /// not take: left as written, for a person to change.
     unmapped: Vec<Value>,
+    /// The report this apply started from, in the shape `adopt_report` returns.
+    reverts: u64,
+    services: Vec<Value>,
+    unmatched_services: Vec<Value>,
+    new: Vec<Value>,
+    absent: Vec<String>,
+    changed: Vec<Value>,
+    type_changes: Vec<Value>,
+    retyped_arguments: Vec<Value>,
+    retyped_defaults: Vec<Value>,
+    identical: u64,
     base: Value,
     entities: Vec<Value>,
-    services: Vec<Value>,
     next: String,
     types_refreshed: Option<u64>,
     types_warning: Option<String>,

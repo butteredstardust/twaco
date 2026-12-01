@@ -45,7 +45,7 @@ pub(crate) fn config_table(solution: &Solution, args: &ConfigTable) -> u8 {
         &args.operands[..]
     };
     if (!setting && !args.rows.is_empty()) || (setting && args.rows.is_empty()) {
-        eprintln!(
+        errln!(
             "{} config-table set needs --row k=v[,k=v...]",
             style::prefix()
         );
@@ -53,13 +53,13 @@ pub(crate) fn config_table(solution: &Solution, args: &ConfigTable) -> u8 {
     }
     let listing = operands.len() == 1 && !setting;
     if !listing && operands.len() != 2 {
-        eprintln!("{} config-table needs <thing> [<table>]", style::prefix());
+        errln!("{} config-table needs <thing> [<table>]", style::prefix());
         return FAILED;
     }
     if listing
         && (args.backup.is_some() || args.restore.is_some() || args.compare.is_some() || args.diff)
     {
-        eprintln!(
+        errln!(
             "{} --backup, --restore, --compare and --diff need a <table>; `twaco config-table {}` lists them",
             style::prefix(),
             operands[0]
@@ -74,14 +74,14 @@ pub(crate) fn config_table(solution: &Solution, args: &ConfigTable) -> u8 {
         setting,
     ];
     if modes.iter().filter(|m| **m).count() > 1 {
-        eprintln!(
+        errln!(
             "{} --backup, --restore, --compare and --diff are separate actions; pass one",
             style::prefix()
         );
         return FAILED;
     }
     if args.apply.apply && args.restore.is_none() && !setting {
-        eprintln!(
+        errln!(
             "{} --apply only means something with --restore",
             style::prefix()
         );
@@ -95,7 +95,7 @@ pub(crate) fn config_table(solution: &Solution, args: &ConfigTable) -> u8 {
             (entity.info.name.clone(), Some(entity.path.clone()))
         }
         Ok(entity) => {
-            eprintln!(
+            errln!(
                 "{} {} is a {}, and only a Thing has configuration tables here",
                 style::prefix(),
                 entity.info.name,
@@ -107,7 +107,7 @@ pub(crate) fn config_table(solution: &Solution, args: &ConfigTable) -> u8 {
             (operands[0].clone(), None)
         }
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -168,9 +168,9 @@ pub(crate) fn config_table(solution: &Solution, args: &ConfigTable) -> u8 {
                 error,
                 commands::config_table::ConfigTableCommandError::Backup(_)
             ) {
-                eprintln!("{} {error}", style::prefix());
+                errln!("{} {error}", style::prefix());
             } else {
-                eprintln!("{} {label}: {error}", style::prefix());
+                errln!("{} {label}: {error}", style::prefix());
             }
             return FAILED;
         }
@@ -179,33 +179,33 @@ pub(crate) fn config_table(solution: &Solution, args: &ConfigTable) -> u8 {
     match outcome {
         commands::config_table::ConfigTableOutcome::Set { report, .. } => {
             if args.json.json {
-                println!("{}", serde_json::to_string_pretty(&report).unwrap());
+                outln!("{}", serde_json::to_string_pretty(&report).unwrap());
             } else {
-                println!(
+                outln!(
                     "{label}: {} row(s) via {}; {}",
                     report["rows_written"],
                     report["service"].as_str().unwrap(),
                     report["note"].as_str().unwrap()
                 );
                 for warning in report["warnings"].as_array().into_iter().flatten() {
-                    println!("warning: {}", warning.as_str().unwrap());
+                    outln!("warning: {}", warning.as_str().unwrap());
                 }
             }
             OK
         }
         commands::config_table::ConfigTableOutcome::Listed { tables, .. } => {
             if tables.is_empty() {
-                println!("{label} has no configuration tables");
+                outln!("{label} has no configuration tables");
             }
             for (name, description) in &tables {
                 if description.is_empty() {
-                    println!("{name}");
+                    outln!("{name}");
                 } else {
-                    println!("{name}  {description}");
+                    outln!("{name}  {description}");
                 }
             }
             if !tables.is_empty() {
-                println!("read one: twaco config-table {label} \"<table>\"");
+                outln!("read one: twaco config-table {label} \"<table>\"");
             }
             OK
         }
@@ -213,7 +213,7 @@ pub(crate) fn config_table(solution: &Solution, args: &ConfigTable) -> u8 {
             let apply = args.apply.apply;
             match Ok::<_, config_table::TableError>(plan) {
                 Ok(plan) if plan.writes == 0 && plan.deletes.is_empty() => {
-                    println!("{label}: already matches the backup; nothing to restore");
+                    outln!("{label}: already matches the backup; nothing to restore");
                     OK
                 }
                 Ok(plan) => {
@@ -222,7 +222,7 @@ pub(crate) fn config_table(solution: &Solution, args: &ConfigTable) -> u8 {
                     } else {
                         ("would restore", "remove")
                     };
-                    println!(
+                    outln!(
                         "{label}: {verb} {} row(s) and {removal} {} added since the backup{}",
                         plan.writes,
                         plan.deletes.len(),
@@ -232,11 +232,11 @@ pub(crate) fn config_table(solution: &Solution, args: &ConfigTable) -> u8 {
                             format!(" ({})", plan.deletes.join(", "))
                         }
                     );
-                    println!("restore service: {}", plan.service);
+                    outln!("restore service: {}", plan.service);
                     if apply {
-                        println!("read back and matching the backup");
+                        outln!("read back and matching the backup");
                     } else {
-                        println!("dry run: nothing was written; pass --apply to restore");
+                        outln!("dry run: nothing was written; pass --apply to restore");
                     }
                     OK
                 }
@@ -244,7 +244,7 @@ pub(crate) fn config_table(solution: &Solution, args: &ConfigTable) -> u8 {
             }
         }
         commands::config_table::ConfigTableOutcome::BackedUp { table: live, .. } => {
-            println!(
+            outln!(
                 "backed up {} row(s) of {label} to {}",
                 live.rows.len(),
                 args.backup
@@ -266,24 +266,24 @@ pub(crate) fn config_table(solution: &Solution, args: &ConfigTable) -> u8 {
                 "source control"
             };
             if let Some(reason) = matching.reason() {
-                println!("{label}: matching rows by position ({reason})");
+                outln!("{label}: matching rows by position ({reason})");
             }
             if found.is_empty() {
-                println!(
+                outln!(
                     "{label}: {} row(s), identical to {compared}",
                     live.rows.len()
                 );
                 return OK;
             }
-            println!("{label}: {} difference(s) from {compared}", found.len());
+            outln!("{label}: {} difference(s) from {compared}", found.len());
             for line in found {
-                println!("  {line}");
+                outln!("  {line}");
             }
             DRIFT
         }
         commands::config_table::ConfigTableOutcome::Read { table: live, .. } => {
             let key = config_table::primary_key(&live.data_shape);
-            println!(
+            outln!(
                 "{label}: {} row(s); primary key {}",
                 live.rows.len(),
                 if key.is_empty() {
@@ -293,12 +293,12 @@ pub(crate) fn config_table(solution: &Solution, args: &ConfigTable) -> u8 {
                 }
             );
             if args.detail.detail {
-                println!(
+                outln!(
                     "{}",
                     serde_json::to_string_pretty(&live.rows).expect("JSON values serialise")
                 );
             } else if let Some(first) = live.rows.first() {
-                println!(
+                outln!(
                     "first row: {}",
                     serde_json::to_string(first).expect("JSON values serialise")
                 );
@@ -386,7 +386,7 @@ fn call_inputs<'a>(rest: &'a [String], params: &[String]) -> Result<CallInputs<'
 /// nothing, as every other writing command does.
 pub(crate) fn call(solution: &Solution, args: &Call) -> u8 {
     let Some(operands) = call_operands(&args.operands) else {
-        eprintln!(
+        errln!(
             "{} call needs <target> <service> or <target>.<service>, and an optional JSON object",
             style::prefix()
         );
@@ -395,7 +395,7 @@ pub(crate) fn call(solution: &Solution, args: &Call) -> u8 {
     let inputs = match call_inputs(operands.2, &args.params) {
         Ok(inputs) => inputs,
         Err(message) => {
-            eprintln!("{} {message}", style::prefix());
+            errln!("{} {message}", style::prefix());
             return FAILED;
         }
     };
@@ -404,12 +404,12 @@ pub(crate) fn call(solution: &Solution, args: &Call) -> u8 {
             match commands::call::parameter_pairs(solution, &operands.0, &operands.1, &pairs) {
                 Ok((value, note)) => {
                     if let Some(note) = note {
-                        eprintln!("{} {note}", style::prefix());
+                        errln!("{} {note}", style::prefix());
                     }
                     value
                 }
                 Err(error) => {
-                    eprintln!("{} {error}", style::prefix());
+                    errln!("{} {error}", style::prefix());
                     return FAILED;
                 }
             }
@@ -418,11 +418,11 @@ pub(crate) fn call(solution: &Solution, args: &Call) -> u8 {
         CallInputs::Json(text) => match serde_json::from_str::<serde_json::Value>(text) {
             Ok(value) if value.is_object() => value,
             Ok(_) => {
-                eprintln!("{} call parameters must be a JSON object", style::prefix());
+                errln!("{} call parameters must be a JSON object", style::prefix());
                 return FAILED;
             }
             Err(error) => {
-                eprintln!(
+                errln!(
                     "{} call parameters are not valid JSON: {error}",
                     style::prefix()
                 );
@@ -461,16 +461,16 @@ pub(crate) fn call(solution: &Solution, args: &Call) -> u8 {
                 {
                     if let Some(logged) = &**logs {
                         if target.to_string() != args.operands[0] {
-                            eprintln!("{} calling {target}", style::prefix());
+                            errln!("{} calling {target}", style::prefix());
                         }
                         use twaco::core::logs;
                         match logged {
                             Ok(entries) => {
                                 let print = |line: String| {
                                     if args.json.json {
-                                        eprintln!("{line}");
+                                        errln!("{line}");
                                     } else {
-                                        println!("{line}");
+                                        outln!("{line}");
                                     }
                                 };
                                 print(format!(
@@ -484,17 +484,17 @@ pub(crate) fn call(solution: &Solution, args: &Call) -> u8 {
                                 print("---".to_string());
                             }
                             Err(log_error) => {
-                                eprintln!(
+                                errln!(
                                     "{} the call's logs could not be read: {log_error}",
                                     style::prefix()
                                 )
                             }
                         }
-                        eprintln!("{} {call_error}", style::prefix());
+                        errln!("{} {call_error}", style::prefix());
                         return FAILED;
                     }
                 }
-                eprintln!("{} {error}", style::prefix());
+                errln!("{} {error}", style::prefix());
                 return FAILED;
             }
         };
@@ -516,7 +516,7 @@ pub(crate) fn call(solution: &Solution, args: &Call) -> u8 {
             unreachable!("an outcome is a plan or a call")
         };
         if args.json.json {
-            println!(
+            outln!(
                 "{}",
                 serde_json::to_string_pretty(&serde_json::json!({
                     "called": false,
@@ -528,13 +528,13 @@ pub(crate) fn call(solution: &Solution, args: &Call) -> u8 {
                 .expect("JSON value serialises")
             );
         } else {
-            println!(
+            outln!(
                 "not called (dry run); pass --apply to call {target}.{}",
                 request.service
             );
-            println!("{reason}");
-            println!("would call: {would_call}");
-            println!(
+            outln!("{reason}");
+            outln!("would call: {would_call}");
+            outln!(
                 "params: {}",
                 serde_json::to_string(&request.parameters).expect("JSON value serialises")
             );
@@ -542,7 +542,7 @@ pub(crate) fn call(solution: &Solution, args: &Call) -> u8 {
         return OK;
     };
     if target.to_string() != args.operands[0] {
-        eprintln!("{} calling {target}", style::prefix());
+        errln!("{} calling {target}", style::prefix());
     }
     if let Some(logged) = logs {
         use twaco::core::logs;
@@ -550,9 +550,9 @@ pub(crate) fn call(solution: &Solution, args: &Call) -> u8 {
             Ok(entries) => {
                 let print = |line: String| {
                     if args.json.json {
-                        eprintln!("{line}");
+                        errln!("{line}");
                     } else {
-                        println!("{line}");
+                        outln!("{line}");
                     }
                 };
                 print(format!(
@@ -565,23 +565,23 @@ pub(crate) fn call(solution: &Solution, args: &Call) -> u8 {
                 }
                 print("---".to_string());
             }
-            Err(error) => eprintln!(
+            Err(error) => errln!(
                 "{} the call's logs could not be read: {error}",
                 style::prefix()
             ),
         }
     }
     if args.json.json {
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&reply).expect("JSON value serialises")
         );
         return OK;
     }
     match reply {
-        None => println!("done"),
+        None => outln!("done"),
         Some(value) if args.detail.detail || !is_info_table(&value) => {
-            println!(
+            outln!(
                 "{}",
                 serde_json::to_string_pretty(&value).expect("JSON value serialises")
             );
@@ -659,7 +659,7 @@ pub(crate) fn logs_cmd(solution: &Solution, args: &Logs) -> u8 {
     }
     // After a reading option `level` is not the subcommand but a log name, and no log has it.
     if args.operands.first().map(String::as_str) == Some("level") {
-        eprintln!(
+        errln!(
             "{} logs: `level` comes straight after `logs`; it takes none of the reading options",
             style::prefix()
         );
@@ -733,7 +733,7 @@ pub(crate) fn logs_cmd(solution: &Solution, args: &Logs) -> u8 {
     let query = match built {
         Ok(query) => query,
         Err(why) => {
-            eprintln!("{} logs: {why}", style::prefix());
+            errln!("{} logs: {why}", style::prefix());
             return FAILED;
         }
     };
@@ -741,17 +741,17 @@ pub(crate) fn logs_cmd(solution: &Solution, args: &Logs) -> u8 {
     let client = match profile::load(&solution.root, profile_name) {
         Ok(profile) => server::Client::new(profile),
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
     let outcome = match logs::query(&client, &query) {
         Ok(outcome) => outcome,
         Err(error) => {
-            eprintln!("{} logs: {error}", style::prefix());
+            errln!("{} logs: {error}", style::prefix());
             // A name the platform does not ship is the likely cause of a missing log.
             if error.to_string().contains("404") && !logs::LOGS.contains(&query.log.as_str()) {
-                eprintln!(
+                errln!(
                     "{} the platform's logs are {}",
                     style::prefix(),
                     logs::LOGS.join(", ")
@@ -762,9 +762,9 @@ pub(crate) fn logs_cmd(solution: &Solution, args: &Logs) -> u8 {
     };
     for entry in &outcome.entries {
         if args.json.json {
-            println!("{}", logs::entry_json(entry));
+            outln!("{}", logs::entry_json(entry));
         } else {
-            println!("{}", logs::line(entry));
+            outln!("{}", logs::line(entry));
         }
     }
     let count = outcome.entries.len();
@@ -782,9 +782,9 @@ pub(crate) fn logs_cmd(solution: &Solution, args: &Logs) -> u8 {
         summary.push_str(" (limit reached; there may be more)");
     }
     if args.json.json {
-        eprintln!("{summary}");
+        errln!("{summary}");
     } else {
-        println!("{summary}");
+        outln!("{summary}");
     }
     OK
 }
@@ -820,7 +820,7 @@ fn log_level_cmd(solution: &Solution, args: &LogLevel) -> u8 {
     let (log, change) = match request {
         Ok(request) => request,
         Err(why) => {
-            eprintln!("{} logs level: {why}", style::prefix());
+            errln!("{} logs level: {why}", style::prefix());
             return FAILED;
         }
     };
@@ -840,16 +840,16 @@ fn log_level_cmd(solution: &Solution, args: &LogLevel) -> u8 {
             Ok(outcome) => outcome,
             Err(error) => {
                 print_notices(&notices);
-                eprintln!("{} logs level: {error}", style::prefix());
+                errln!("{} logs level: {error}", style::prefix());
                 return FAILED;
             }
         };
     print_notices(&notices);
     match outcome {
         commands::logs::LogLevelOutcome::Levels { levels, .. } => {
-            println!("{log}: {}", levels.level);
+            outln!("{log}: {}", levels.level);
             for (name, level) in &levels.subloggers {
-                println!("  {name}: {level}");
+                outln!("  {name}: {level}");
             }
             OK
         }
@@ -857,15 +857,15 @@ fn log_level_cmd(solution: &Solution, args: &LogLevel) -> u8 {
         | commands::logs::LogLevelOutcome::Applied { report, .. } => {
             let apply = args.apply.apply;
             if apply {
-                println!("changed {}", report.plan);
+                outln!("changed {}", report.plan);
             } else {
-                println!(
+                outln!(
                     "would change {}; nothing sent (pass --apply; the level is the whole server's)",
                     report.plan
                 );
             }
             for undo in &report.undo {
-                println!("to put it back: {undo}");
+                outln!("to put it back: {undo}");
             }
             OK
         }
@@ -904,7 +904,7 @@ pub(crate) struct DatatableCopy {
 /// reads the target back and compares.
 pub(crate) fn datatable_copy_cmd(solution: &Solution, args: &DatatableCopy) -> u8 {
     let [old, new] = args.operands.as_slice() else {
-        eprintln!(
+        errln!(
             "{} datatable copy needs <old> <new> DataTable names",
             style::prefix()
         );
@@ -918,7 +918,7 @@ pub(crate) fn datatable_copy_cmd(solution: &Solution, args: &DatatableCopy) -> u
     {
         Ok(map) => map.unwrap_or_default(),
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -926,7 +926,7 @@ pub(crate) fn datatable_copy_cmd(solution: &Solution, args: &DatatableCopy) -> u
         None => 100_000,
         Some(Ok(value)) if value > 0 => value,
         Some(_) => {
-            eprintln!(
+            errln!(
                 "{} --max-rows needs a positive whole number",
                 style::prefix()
             );
@@ -957,7 +957,7 @@ pub(crate) fn datatable_copy_cmd(solution: &Solution, args: &DatatableCopy) -> u
         Ok(outcome) => outcome,
         Err(error) => {
             print_notices(&notices);
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -968,39 +968,41 @@ pub(crate) fn datatable_copy_cmd(solution: &Solution, args: &DatatableCopy) -> u
     };
     if args.json.json {
         let value = serde_json::to_value(&report).expect("copy report serialises");
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&value).expect("copy report serialises")
         );
         return OK;
     }
-    println!(
+    outln!(
         "{}: {} -> {}",
         if apply { "applied" } else { "plan" },
         report.old,
         report.new
     );
-    println!(
+    outln!(
         "  rows: {} to copy, {} already in the target",
-        report.source_rows, report.target_rows_before
+        report.source_rows,
+        report.target_rows_before
     );
     for field in &report.fields {
-        println!("  field {} -> {}  ({})", field.from, field.to, field.by);
+        outln!("  field {} -> {}  ({})", field.from, field.to, field.by);
     }
     for field in &report.dropped {
-        println!("  field {field} left behind");
+        outln!("  field {field} left behind");
     }
     for field in &report.unfilled {
-        println!("  field {field} of the target is not filled");
+        outln!("  field {field} of the target is not filled");
     }
     if apply {
-        println!(
+        outln!(
             "  wrote {} row(s); read back equal: {}",
-            report.written, report.verified
+            report.written,
+            report.verified
         );
-        println!("  not carried: each row's source, tags and timestamp (the write stamps the caller and the time)");
+        outln!("  not carried: each row's source, tags and timestamp (the write stamps the caller and the time)");
     } else {
-        println!("dry run: nothing was written; pass --apply to copy");
+        outln!("dry run: nothing was written; pass --apply to copy");
     }
     OK
 }
@@ -1146,7 +1148,7 @@ pub(crate) fn db_clean_cmd(solution: &Solution, args: &DbClean) -> u8 {
         Ok(commands::db::DbOutcome::Executed { .. }) => unreachable!(),
         Err(error) => {
             print_notices(&notices);
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -1154,24 +1156,24 @@ pub(crate) fn db_clean_cmd(solution: &Solution, args: &DbClean) -> u8 {
     if args.json.json {
         let key = if apply { "applied" } else { "plan" };
         let value = serde_json::json!({ (key): true, "things": swept });
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&value).expect("sweep report serialises")
         );
     } else {
-        println!("{}:", if apply { "applied" } else { "plan" });
+        outln!("{}:", if apply { "applied" } else { "plan" });
         for thing in &swept {
             let why = thing
                 .why
                 .as_ref()
                 .map(|why| format!("  ({why})"))
                 .unwrap_or_default();
-            println!("  {}  {:?}{why}", thing.name, thing.status);
+            outln!("  {}  {:?}{why}", thing.name, thing.status);
         }
         if swept.is_empty() {
-            println!("  no temporary Things on the server");
+            outln!("  no temporary Things on the server");
         } else if !apply {
-            println!("dry run: nothing was deleted; pass --apply to delete the stale ones");
+            outln!("dry run: nothing was deleted; pass --apply to delete the stale ones");
         }
     }
     if swept
@@ -1192,28 +1194,28 @@ pub(crate) fn db_cmd(solution: &Solution, args: &DbLine) -> u8 {
             match std::fs::read_to_string(file) {
                 Ok(sql) => sql,
                 Err(error) => {
-                    eprintln!("{} cannot read SQL file {file}: {error}", style::prefix());
+                    errln!("{} cannot read SQL file {file}: {error}", style::prefix());
                     return FAILED;
                 }
             }
         }
         (db::Mode::Query, [], Some(sql)) => sql.clone(),
         (db::Mode::Run, _, Some(_)) => {
-            eprintln!(
+            errln!(
                 "{} db run needs one <file.sql>; -q belongs to db query",
                 style::prefix()
             );
             return FAILED;
         }
         (db::Mode::Query, _, _) => {
-            eprintln!(
+            errln!(
                 "{} db query needs one <file.sql>, or -q <sql>, but not both",
                 style::prefix()
             );
             return FAILED;
         }
         _ => {
-            eprintln!("{} db run needs one <file.sql>", style::prefix());
+            errln!("{} db run needs one <file.sql>", style::prefix());
             return FAILED;
         }
     };
@@ -1221,7 +1223,7 @@ pub(crate) fn db_cmd(solution: &Solution, args: &DbLine) -> u8 {
         Some(value) => match value.parse::<u64>() {
             Ok(value) if value > 0 => value,
             _ => {
-                eprintln!(
+                errln!(
                     "{} --max-rows needs a positive whole number",
                     style::prefix()
                 );
@@ -1250,7 +1252,7 @@ pub(crate) fn db_cmd(solution: &Solution, args: &DbLine) -> u8 {
         Ok(commands::db::DbOutcome::Cleaned { .. }) => unreachable!(),
         Err(error) => {
             print_notices(&notices);
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -1260,22 +1262,22 @@ pub(crate) fn db_cmd(solution: &Solution, args: &DbLine) -> u8 {
         if mode == db::Mode::Query {
             commands::db::summarise(&mut value, args.detail);
         }
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&value).expect("db report serialises")
         );
         return OK;
     }
     if !report.applied {
-        println!("target Thing: {}", report.thing);
-        println!("JDBC URL: {}", report.jdbc_url);
-        println!("user: {}", report.user);
-        println!("SQL: {} bytes", report.bytes);
-        println!("{}", report.sql);
-        println!("dry run: nothing was sent; pass --apply to run it");
+        outln!("target Thing: {}", report.thing);
+        outln!("JDBC URL: {}", report.jdbc_url);
+        outln!("user: {}", report.user);
+        outln!("SQL: {} bytes", report.bytes);
+        outln!("{}", report.sql);
+        outln!("dry run: nothing was sent; pass --apply to run it");
         return OK;
     }
-    println!(
+    outln!(
         "{} through {}: {} SQL bytes",
         if mode == db::Mode::Run {
             "ran"
@@ -1286,9 +1288,9 @@ pub(crate) fn db_cmd(solution: &Solution, args: &DbLine) -> u8 {
         report.bytes
     );
     match report.result {
-        None => println!("done"),
+        None => outln!("done"),
         Some(value) if mode == db::Mode::Query => print_db_rows(&value, args.detail),
-        Some(value) => println!(
+        Some(value) => outln!(
             "{}",
             serde_json::to_string_pretty(&value).expect("db result serialises")
         ),
@@ -1312,18 +1314,18 @@ fn print_db_rows(value: &serde_json::Value, detail: bool) {
                 .map(|row| row.keys().map(String::as_str).collect())
         })
         .unwrap_or_default();
-    println!("{} column(s): {}", columns.len(), columns.join(", "));
-    println!("{} row(s)", rows.len());
+    outln!("{} column(s): {}", columns.len(), columns.join(", "));
+    outln!("{} row(s)", rows.len());
     let shown = if detail {
         rows.len()
     } else {
         rows.len().min(20)
     };
     for row in &rows[..shown] {
-        println!("{}", serde_json::to_string(row).expect("db row serialises"));
+        outln!("{}", serde_json::to_string(row).expect("db row serialises"));
     }
     if shown < rows.len() {
-        println!("... {} more; pass --detail for all", rows.len() - shown);
+        outln!("... {} more; pass --detail for all", rows.len() - shown);
     }
 }
 
@@ -1345,11 +1347,11 @@ fn print_info_table_summary(value: &serde_json::Value) {
                 .map(|row| row.keys().map(String::as_str).collect())
         })
         .unwrap_or_default();
-    println!("{} row(s)", rows.len());
-    println!("fields: {}", fields.join(", "));
+    outln!("{} row(s)", rows.len());
+    outln!("fields: {}", fields.join(", "));
     if let Some(first) = rows.first() {
-        println!("first row:");
-        println!(
+        outln!("first row:");
+        outln!(
             "{}",
             serde_json::to_string_pretty(first).expect("JSON value serialises")
         );

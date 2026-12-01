@@ -939,6 +939,59 @@ fn handoffs_are_recorded_selected_by_adopt_and_bundled() {
 }
 
 #[test]
+fn adopt_json_lists_changed_and_new_entities_as_objects() {
+    let root_guard = tempfile::tempdir().unwrap();
+    let root = root_guard.path();
+    std::fs::create_dir_all(root.join("Things")).unwrap();
+    std::fs::write(root.join("twaco.toml"), "[[project]]\nname = \"P\"\n").unwrap();
+    let thing = |name: &str, value: &str| {
+        format!("<Thing name=\"{name}\" projectName=\"P\"><value>{value}</value></Thing>")
+    };
+    std::fs::write(
+        root.join("Things/Acme.T.xml"),
+        format!(
+            "<Entities><Things>{}</Things></Entities>",
+            thing("Acme.T", "here")
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("export.xml"),
+        format!(
+            "<Entities><Things>{}{}</Things></Entities>",
+            thing("Acme.T", "there"),
+            thing("Acme.Fresh", "x")
+        ),
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_twaco"))
+        .args(["adopt", "export.xml", "--json"])
+        .current_dir(root)
+        .env_clear()
+        .output()
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(json["changed"][0]["entity"], "Things/Acme.T", "{json}");
+    assert_eq!(json["changed"][0]["nodes"], 1, "{json}");
+    assert_eq!(json["new"][0]["entity"], "Things/Acme.Fresh", "{json}");
+    assert_eq!(json["new"][0]["project"], "P", "{json}");
+    assert_eq!(json["reverts"], 0, "{json}");
+    assert!(json["unmatched_services"].as_array().is_some(), "{json}");
+    assert!(json["changed"][0].get("differences").is_none(), "{json}");
+    let detailed = Command::new(env!("CARGO_BIN_EXE_twaco"))
+        .args(["adopt", "export.xml", "--json", "--detail"])
+        .current_dir(root)
+        .env_clear()
+        .output()
+        .unwrap();
+    let detailed: serde_json::Value = serde_json::from_slice(&detailed.stdout).unwrap();
+    assert!(
+        detailed["changed"][0]["differences"][0]["path"].is_string(),
+        "{detailed}"
+    );
+}
+
+#[test]
 fn adopt_apply_json_prints_one_json_value_with_the_outcome() {
     let root_guard = tempfile::tempdir().unwrap();
     let root = root_guard.path();
@@ -988,6 +1041,10 @@ fn adopt_apply_json_prints_one_json_value_with_the_outcome() {
     );
     assert!(json["not_applied"].as_array().is_some(), "{json}");
     assert!(json["unmapped"].as_array().is_some(), "{json}");
+    // The report keys ride in the same value as the result keys.
+    assert_eq!(json["changed"][0]["entity"], "Things/Acme.T", "{json}");
+    assert!(json["reverts"].is_u64(), "{json}");
+    assert!(json["new"].as_array().is_some(), "{json}");
     assert_eq!(
         json["next"], "Backend changes are already folded; run `twaco check`.",
         "{json}"
@@ -2873,6 +2930,36 @@ fn legacy_gadget_files_are_reported_by_check_and_status_offline() {
 }
 
 #[test]
+fn entity_status_refuses_an_unreadable_file_with_exit_code_two_with_or_without_record() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("twaco.toml"), "[[project]]\nname='Acme'\n").unwrap();
+    std::fs::create_dir(dir.path().join("MashupGadgets")).unwrap();
+    std::fs::write(
+        dir.path().join("MashupGadgets/Acme.Gadget.xml"),
+        include_bytes!("fixtures/gadget.xml"),
+    )
+    .unwrap();
+    for args in [
+        vec!["entity", "status", "--all"],
+        vec!["entity", "status", "--all", "--record"],
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_twaco"))
+            .current_dir(dir.path())
+            .env_clear()
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(2), "{args:?}");
+        assert!(result.stdout.is_empty(), "{args:?}");
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(
+            stderr.contains("move the file under Mashups with a <Mashups> wrapper"),
+            "{args:?}: {stderr}"
+        );
+    }
+}
+
+#[test]
 fn a_checkout_under_a_folder_named_mashupgadgets_is_not_legacy() {
     let outer = tempfile::tempdir().unwrap();
     let root = outer.path().join("MashupGadgets").join("repo");
@@ -3577,4 +3664,187 @@ fn a_rename_reports_ok_in_its_json() {
     let value: serde_json::Value = serde_json::from_slice(&applied.stdout).unwrap();
     assert_eq!(value["applied"], true, "{value}");
     assert_eq!(value["ok"], true, "{value}");
+}
+
+/// Run twaco in `root` with an empty environment and return the output.
+fn run_failing(root: &Path, args: &[&str]) -> std::process::Output {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_twaco"));
+    command.current_dir(root).args(args).env_clear();
+    for key in ["PATH", "SystemRoot", "TEMP", "TMP"] {
+        if let Some(value) = std::env::var_os(key) {
+            command.env(key, value);
+        }
+    }
+    command.output().unwrap()
+}
+
+/// A solution with one Thing and a profile whose password is `password`.
+fn envelope_solution(password: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join("Things")).unwrap();
+    std::fs::create_dir_all(root.join(".twaco/profiles")).unwrap();
+    std::fs::write(root.join("twaco.toml"), "[[project]]\nname='Acme.App'\n").unwrap();
+    std::fs::write(root.join("Things/Acme.Thing.xml"), r#"<Entities><Things><Thing name="Acme.Thing" projectName="Acme.App"/></Things></Entities>"#).unwrap();
+    std::fs::write(
+        root.join(".twaco/profiles/default.toml"),
+        format!("url='http://127.0.0.1:9/Thingworx/'\nusername='u'\npassword='{password}'\n"),
+    )
+    .unwrap();
+    dir
+}
+
+/// Assert the failure envelope: one JSON value on stdout, `ok` false, the exit code, an error.
+fn assert_envelope(output: &std::process::Output) -> serde_json::Value {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let value: serde_json::Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|e| panic!("stdout is not one JSON value ({e}): {stdout:?}"));
+    assert_eq!(value["ok"], false, "{stdout}");
+    assert_eq!(
+        value["exit"].as_i64(),
+        i64::from(output.status.code().unwrap()).into(),
+        "{stdout}"
+    );
+    assert_ne!(output.status.code(), Some(0));
+    assert!(value["error"].as_str().is_some_and(|e| !e.is_empty()));
+    assert!(!value["error"].as_str().unwrap().starts_with("twaco:"));
+    value
+}
+
+#[test]
+fn a_failed_json_command_outside_a_solution_prints_the_envelope() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = run_failing(dir.path(), &["projects", "--json"]);
+    let value = assert_envelope(&output);
+    assert!(value["error"]
+        .as_str()
+        .unwrap()
+        .contains("no twaco.toml found"));
+}
+
+#[test]
+fn a_json_command_that_fails_after_discovery_prints_the_envelope() {
+    let dir = envelope_solution("p");
+    for args in [
+        ["url", "Nope.Thing", "--json"],
+        ["catalog", "Nope", "--json"],
+    ] {
+        let output = run_failing(dir.path(), &args);
+        let value = assert_envelope(&output);
+        assert!(
+            value["error"].as_str().unwrap().contains("Nope"),
+            "{args:?}: {value}"
+        );
+    }
+}
+
+#[test]
+fn a_command_with_its_own_failure_json_prints_exactly_one_value() {
+    let dir = envelope_solution("p");
+    let output = run_failing(dir.path(), &["entity", "push", "Nope", "--json"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let value: serde_json::Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|e| panic!("stdout is not one JSON value ({e}): {stdout:?}"));
+    // The command's own shape stays; the envelope adds no second value.
+    assert_eq!(value["ok"], false);
+    assert!(value.get("backup").is_some(), "{stdout}");
+    assert_eq!(output.status.code(), Some(2));
+}
+
+#[test]
+fn a_json_usage_error_prints_the_envelope() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = run_failing(dir.path(), &["projects", "--bogus", "--json"]);
+    let value = assert_envelope(&output);
+    assert!(value["error"].as_str().unwrap().contains("--bogus"));
+}
+
+#[test]
+fn a_failure_without_json_leaves_stdout_empty() {
+    let dir = envelope_solution("p");
+    for args in [["projects"], ["url"]] {
+        let outside = tempfile::tempdir().unwrap();
+        let output = run_failing(outside.path(), &args);
+        assert_ne!(output.status.code(), Some(0));
+        assert!(output.stdout.is_empty(), "{args:?}");
+    }
+    let output = run_failing(dir.path(), &["url", "Nope.Thing"]);
+    assert_ne!(output.status.code(), Some(0));
+    assert!(output.stdout.is_empty());
+    assert!(!output.stderr.is_empty());
+}
+
+#[test]
+fn a_failed_server_call_in_json_mode_never_shows_the_password() {
+    use base64::Engine;
+    use std::io::{Read, Write};
+    let password = "hunter2-unique-pw";
+    let dir = envelope_solution(password);
+    // A server that fails and echoes the password it was given in the error body.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut bytes = [0; 8192];
+            let read = stream.read(&mut bytes).unwrap_or(0);
+            let request = String::from_utf8_lossy(&bytes[..read]).to_string();
+            let body = format!(
+                "denied; request was: {request}; password {}",
+                "hunter2-unique-pw"
+            );
+            let reply = format!(
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(reply.as_bytes());
+        }
+    });
+    std::fs::write(
+        dir.path().join(".twaco/profiles/default.toml"),
+        format!("url='http://{address}/Thingworx/'\nusername='u'\npassword='{password}'\n"),
+    )
+    .unwrap();
+    let output = run_failing(
+        dir.path(),
+        &["entity", "pull", "Acme.Thing", "--apply", "--json"],
+    );
+    assert_envelope(&output);
+    // Positive control: the echoed body reaches the output, so the absence checks prove something.
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(combined.contains("denied"), "{combined}");
+    // The Authorization header carries `user:password` in base64; the echo must not show it either.
+    let basic = base64::engine::general_purpose::STANDARD.encode(format!("u:{password}"));
+    for (name, text) in [
+        ("stdout", String::from_utf8_lossy(&output.stdout)),
+        ("stderr", String::from_utf8_lossy(&output.stderr)),
+    ] {
+        assert!(!text.contains(password), "{name}: {text}");
+        assert!(!text.contains(&basic), "{name}: {text}");
+    }
+}
+
+#[test]
+fn a_command_without_a_json_flag_gets_no_envelope_for_a_literal_json_flag_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = run_failing(dir.path(), &["sync", "--project", "--json"]);
+    assert_ne!(output.status.code(), Some(0));
+    assert!(output.stdout.is_empty(), "{:?}", output.stdout);
+    assert!(!output.stderr.is_empty());
+}
+
+#[test]
+fn a_group_without_a_command_and_with_json_prints_the_envelope() {
+    let dir = tempfile::tempdir().unwrap();
+    for args in [["entity", "--json"], ["mashup", "--json"]] {
+        let output = run_failing(dir.path(), &args);
+        assert_envelope(&output);
+    }
+    // Without --json the listing stays on stderr and stdout stays empty.
+    let output = run_failing(dir.path(), &["entity"]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
 }

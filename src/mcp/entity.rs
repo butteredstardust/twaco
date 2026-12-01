@@ -65,8 +65,6 @@ pub(crate) fn status_tool(
         record,
         profile: request.profile.as_deref().unwrap_or("default").to_string(),
         lock_label: "mcp status --record",
-        refuse_unreadable: record,
-        refuse_record_failures: record,
         ancestor,
     };
     let mut notices = commands::Notices::default();
@@ -90,6 +88,17 @@ pub(crate) fn status_tool(
         }
         Err(error) => return Err(ToolError::coded(error)),
     };
+    // Core records nothing from a partial read; MCP reports that as one error.
+    if record && !outcome.failures.is_empty() {
+        return Err(ToolError::with(
+            ErrorCode::Unclassified,
+            format!(
+                "nothing was recorded: {} entity read(s) failed: {}",
+                outcome.failures.len(),
+                outcome.failures.join("; ")
+            ),
+        ));
+    }
     let mut result = outcome.json(request.detail);
     if let (Some(file), Some(entities)) = (request.ancestor.as_deref(), outcome.ancestor) {
         result["ancestor"] = json!({ "file": file, "entities": entities });
@@ -173,12 +182,7 @@ pub(crate) fn push_tool(
     )
     .map_err(|error| ToolError {
         code: error.code(),
-        message: match error.backup() {
-            Some(dir) => {
-                format!("{error}; the server's copy was saved to {dir} before the push")
-            }
-            None => error.to_string(),
-        },
+        message: push_failure_text(&error),
     })?;
     let label = match &outcome {
         commands::push::PushOutcome::Plan { entity, .. }
@@ -194,6 +198,109 @@ pub(crate) fn push_tool(
     }
     add_notices(&mut result, &notices);
     Ok(result)
+}
+
+/// Word a push refusal for MCP: the reason from core, then the tools and arguments that settle it.
+pub(crate) fn refusal_text(refusal: &push::Refusal, entity: &str) -> String {
+    let advice = refusal_advice(&refusal.next_steps(), entity);
+    if advice.is_empty() {
+        refusal.reason_text()
+    } else {
+        format!("{}; {advice}", refusal.reason_text())
+    }
+}
+
+/// Word the next steps of a push refusal with MCP tool names and arguments. Each step has its
+/// own wording; a step no sequence uses yet still appears in the text.
+pub(crate) fn refusal_advice(steps: &[push::PushStep], entity: &str) -> String {
+    let mut text = String::new();
+    for (at, step) in steps.iter().enumerate() {
+        let (glue, words) = refusal_step_text(step, &steps[..at], &steps[at + 1..], entity);
+        if at > 0 {
+            text.push_str(glue);
+        }
+        text.push_str(&words);
+    }
+    text
+}
+
+/// Word one step of a push refusal. `before` and `after` are the steps around it, which fix the
+/// connecting words. Returns the glue that joins the step to the one before it, and the words.
+fn refusal_step_text(
+    step: &push::PushStep,
+    before: &[push::PushStep],
+    after: &[push::PushStep],
+    entity: &str,
+) -> (&'static str, String) {
+    use push::PushStep::*;
+    match step {
+        InspectServerCopy if before.contains(&RecordBaseline) => {
+            (" ", "look at the server's copy with the entity_diff tool,".to_string())
+        }
+        InspectServerCopy if after.contains(&RecordBaseline) => (
+            " ",
+            format!("inspect the entity_diff tool (or the entity_get tool) for \"{entity}\","),
+        ),
+        InspectServerCopy => (" ", format!("inspect the entity_diff tool for \"{entity}\",")),
+        PullServerCopy => (
+            " ",
+            format!(
+                "then use the entity_pull tool with entities: [\"{entity}\"] and dry_run: false,"
+            ),
+        ),
+        ForceOverwrite if before.contains(&DeploySetsEncryptedValue) => {
+            (", ", "or pass force: true and set it again yourself".to_string())
+        }
+        ForceOverwrite => (" ", "or overwrite it with the push tool and force: true".to_string()),
+        RecordBaseline if before.is_empty() => (
+            " ",
+            format!(
+                "if the repository and the server agree, the status tool with entity: \"{entity}\" and \
+                 record: true records a baseline under the current policy; otherwise"
+            ),
+        ),
+        RecordBaseline => (
+            "; ",
+            format!(
+                "once both sides agree, the status tool with entity: \"{entity}\" and record: true \
+                 records the baseline"
+            ),
+        ),
+        DeploySetsEncryptedValue => (
+            " ",
+            "the deploy tool sets it again through its deploy hook".to_string(),
+        ),
+    }
+}
+
+/// Word a failed push for MCP: the failure from core, then the tools and arguments that settle it.
+pub(crate) fn push_failure_text(error: &commands::push::PushCommandError) -> String {
+    let text = error.describe(Some(&recovery_step_text));
+    match error.backup() {
+        Some(dir) => format!("{text}; the server's copy was saved to {dir} before the push"),
+        None => text,
+    }
+}
+
+/// Word one recovery step of a failed push with MCP tool names and arguments.
+pub(crate) fn recovery_step_text(step: &push::RecoveryStep) -> String {
+    use push::RecoveryStep::*;
+    match step {
+        PushEntity { entity } => {
+            format!("the push tool with entity: \"{entity}\" and dry_run: false")
+        }
+        Deploy => "the deploy tool with dry_run: false".to_string(),
+        CheckStatus { entity } => format!("the status tool with entity: \"{entity}\""),
+        CheckStatusAndDiff { entity } => {
+            format!("the status tool and the entity_diff tool with entity: \"{entity}\"")
+        }
+        ShowKeptCopy { entity } => format!("The entity_diff tool with entity: \"{entity}\""),
+        InspectDiff { entity } => format!("the entity_diff tool with entity: \"{entity}\""),
+        AdoptServerExport => "the adopt_apply tool with export set to that file".to_string(),
+        ForcePush { entity } => {
+            format!("the push tool with entity: \"{entity}\", force: true and dry_run: false")
+        }
+    }
 }
 
 /// What taking the workspace lock did (files swept, interrupted operations recovered), when it
@@ -231,7 +338,7 @@ pub(crate) fn push_outcome_json(
                 push::Decision::Refuse(refusal) => (
                     "refuse",
                     Some((
-                        refusal.for_entity(label),
+                        refusal_text(refusal, label),
                         refusal.code().as_str(),
                         refusal.reason(),
                     )),
@@ -262,7 +369,7 @@ pub(crate) fn push_outcome_json(
             result: push::Outcome::Refused(refusal),
             ..
         } => {
-            json!({ "entity": label, "dry_run": dry_run, "pushed": false, "refusal": refusal.for_entity(label), "code": refusal.code().as_str(), "reason": refusal.reason(), "note": "nothing was sent; force: true pushes anyway" })
+            json!({ "entity": label, "dry_run": dry_run, "pushed": false, "refusal": refusal_text(&refusal, label), "code": refusal.code().as_str(), "reason": refusal.reason(), "note": "nothing was sent; force: true pushes anyway" })
         }
         commands::push::PushOutcome::Applied {
             result: push::Outcome::WouldDo(_),

@@ -78,12 +78,12 @@ fn client(solution: &Solution, profile: &Profile) -> Result<server::Client, Stri
 }
 
 fn fail(command: &str, why: impl std::fmt::Display) -> u8 {
-    eprintln!("{} {command}: {why}", style::prefix());
+    errln!("{} {command}: {why}", style::prefix());
     FAILED
 }
 
 fn print_json(value: &impl serde::Serialize) {
-    println!(
+    outln!(
         "{}",
         serde_json::to_string_pretty(value).expect("JSON values serialise")
     );
@@ -109,7 +109,7 @@ pub(crate) fn access_cmd(solution: &Solution, args: &Access) -> u8 {
     if args.json.json {
         print_json(&explanation);
     } else {
-        println!(
+        outln!(
             "{}: {} may{} invoke {} on {}",
             explanation.verdict.word(),
             explanation.user,
@@ -122,7 +122,7 @@ pub(crate) fn access_cmd(solution: &Solution, args: &Access) -> u8 {
             explanation.entity
         );
         for reason in &explanation.reasons {
-            println!("  {reason}");
+            outln!("  {reason}");
         }
     }
     // An answer, whatever it is, is a success; only a failure to get one is not.
@@ -155,12 +155,12 @@ pub(crate) fn model_cmd(solution: &Solution, args: &Model) -> u8 {
         print_json(&found);
         return OK;
     }
-    println!("{}: {} Thing(s) on the server", found.entity, found.total);
+    outln!("{}: {} Thing(s) on the server", found.entity, found.total);
     for thing in &found.things {
-        println!("  {thing}");
+        outln!("  {thing}");
     }
     if found.truncated {
-        println!(
+        outln!(
             "  ... {} more; --limit <n> lists more",
             found.total - found.things.len() as u64
         );
@@ -194,13 +194,13 @@ pub(crate) fn entity_inspect_cmd(solution: &Solution, args: &EntityInspect) -> u
         print_json(&found);
         return OK;
     }
-    println!(
+    outln!(
         "{} on the server: {} member(s)",
         found.entity,
         found.members.len()
     );
     for (source, count) in &found.sources {
-        println!("  {count:>4} from {source}");
+        outln!("  {count:>4} from {source}");
     }
     let width = found
         .members
@@ -221,7 +221,7 @@ pub(crate) fn entity_inspect_cmd(solution: &Solution, args: &EntityInspect) -> u
                 }
             })
             .unwrap_or_default();
-        println!(
+        outln!(
             "  {:<8} {:<width$}  {} {}{}{value}",
             member.kind,
             member.name,
@@ -250,17 +250,17 @@ pub(crate) fn entity_inspect_cmd(solution: &Solution, args: &EntityInspect) -> u
         } else {
             ""
         };
-        println!(
+        outln!(
             "  subscription {}{stateful}{distributed} listens to {}",
             subscription.name,
             events.join(", ")
         );
     }
     if let Some(note) = found.subscription_note {
-        println!("  {note}");
+        outln!("  {note}");
     }
     if !found.unreadable.is_empty() {
-        println!(
+        outln!(
             "  not readable with this profile's rights: {}",
             found.unreadable.join(", ")
         );
@@ -345,21 +345,21 @@ pub(crate) fn mcp_configure_cmd(
         return if refused { FAILED } else { OK };
     }
     if let Some(command) = &plan.command {
-        println!(
+        outln!(
             "{} keeps its user-wide servers itself; register twaco with:",
             client.word()
         );
-        println!("  {command}");
+        outln!("  {command}");
         return OK;
     }
     let file = file.unwrap_or_default();
     match &plan.change {
         mcp_config::Change::Same => {
-            println!("{file} already registers twaco as it would be; nothing to do");
+            outln!("{file} already registers twaco as it would be; nothing to do");
             return OK;
         }
         mcp_config::Change::Differs { current } if !replace => {
-            eprintln!(
+            errln!(
                 "{} mcp configure: {file} registers twaco differently (an MCP gateway may have wrapped it); --replace puts this entry in its place:\n{current}",
                 style::prefix()
             );
@@ -369,7 +369,7 @@ pub(crate) fn mcp_configure_cmd(
     }
     match applied {
         Some(backup) => {
-            println!(
+            outln!(
                 "{} twaco in {file}",
                 if state == "add" {
                     "registered"
@@ -378,12 +378,12 @@ pub(crate) fn mcp_configure_cmd(
                 }
             );
             if let Some(backup) = backup {
-                println!("  the old file is saved as {}", backup.display());
+                outln!("  the old file is saved as {}", backup.display());
             }
-            println!("  restart {} so it starts the server", client.word());
+            outln!("  restart {} so it starts the server", client.word());
         }
         None => {
-            println!(
+            outln!(
                 "would {} twaco in {file}:",
                 if state == "add" {
                     "register"
@@ -392,9 +392,9 @@ pub(crate) fn mcp_configure_cmd(
                 }
             );
             for line in plan.entry_text.lines() {
-                println!("  {line}");
+                outln!("  {line}");
             }
-            println!("run again with --apply to write it; the old file is saved beside it first");
+            outln!("run again with --apply to write it; the old file is saved beside it first");
         }
     }
     OK

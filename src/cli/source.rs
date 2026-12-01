@@ -52,9 +52,9 @@ pub(crate) fn types_cmd(solution: &Solution, args: &Types) -> u8 {
     match result {
         Ok(commands::types::TypesOutcome::Platform(outcome)) => {
             for skipped in outcome.skipped.iter().chain(&outcome.types.skipped) {
-                eprintln!("{} skipped {skipped}", style::prefix());
+                errln!("{} skipped {skipped}", style::prefix());
             }
-            println!(
+            outln!(
                 "fetched {} templates, {} shapes and {} resources from the server into .twaco/platform.json",
                 outcome.templates, outcome.shapes, outcome.resources
             );
@@ -62,22 +62,26 @@ pub(crate) fn types_cmd(solution: &Solution, args: &Types) -> u8 {
         }
         Ok(commands::types::TypesOutcome::Checked(outcome)) => {
             for skipped in &outcome.declarations.skipped {
-                eprintln!("{} skipped {skipped}", style::prefix());
+                errln!("{} skipped {skipped}", style::prefix());
             }
             for finding in &outcome.findings {
                 if args.json.json {
-                    println!("{}", types::finding_json(finding));
+                    outln!("{}", types::finding_json(finding));
                 } else {
-                    println!(
+                    outln!(
                         "{}:{}:{}: TS{} {}",
-                        finding.file, finding.line, finding.column, finding.code, finding.message
+                        finding.file,
+                        finding.line,
+                        finding.column,
+                        finding.code,
+                        finding.message
                     );
                 }
             }
             if args.json.json {
-                eprintln!("{}", types::check_summary(&outcome));
+                errln!("{}", types::check_summary(&outcome));
             } else {
-                println!("{}", types::check_summary(&outcome));
+                outln!("{}", types::check_summary(&outcome));
             }
             if outcome.findings.is_empty() {
                 OK
@@ -87,14 +91,17 @@ pub(crate) fn types_cmd(solution: &Solution, args: &Types) -> u8 {
         }
         Ok(commands::types::TypesOutcome::Generated(outcome)) => {
             for skipped in &outcome.skipped {
-                eprintln!("{} skipped {skipped}", style::prefix());
+                errln!("{} skipped {skipped}", style::prefix());
             }
-            println!(
+            outln!(
                 "typed {} entities, {} DataShapes and {} services ({} files written)",
-                outcome.entities, outcome.data_shapes, outcome.services, outcome.files_written
+                outcome.entities,
+                outcome.data_shapes,
+                outcome.services,
+                outcome.files_written
             );
             if !outcome.gitignore_covers_types {
-                eprintln!(
+                errln!(
                     "{} note: add `.twaco/types/`, `**/services/*/jsconfig.json`, and \
                      `**/services/*/twaco-globals.d.ts` to the solution root's .gitignore",
                     style::prefix()
@@ -103,7 +110,7 @@ pub(crate) fn types_cmd(solution: &Solution, args: &Types) -> u8 {
             OK
         }
         Err(error) => {
-            eprintln!("{} types: {error}", style::prefix());
+            errln!("{} types: {error}", style::prefix());
             FAILED
         }
     }
@@ -111,7 +118,7 @@ pub(crate) fn types_cmd(solution: &Solution, args: &Types) -> u8 {
 
 pub(crate) fn print_types_refresh(refresh: &types::Refresh) {
     if let Some(files) = refresh.files_written {
-        println!("types: refreshed ({files} files written)");
+        outln!("types: refreshed ({files} files written)");
     }
     if let Some(warning) = &refresh.warning {
         eprintln!("{} warning: types: {warning}", style::prefix());
@@ -145,7 +152,7 @@ pub(crate) fn extract(solution: &Solution, args: &Extract) -> u8 {
     let outcome = match result {
         Ok(outcome) => outcome.report,
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -153,12 +160,13 @@ pub(crate) fn extract(solution: &Solution, args: &Extract) -> u8 {
     print_types_refresh(&outcome.types);
     // "part" rather than "service": an entity yields services or fields depending on what
     // it is, and one counter covers both.
-    println!(
+    outln!(
         "{} part(s) from {} entity file(s)",
-        outcome.written, outcome.entities
+        outcome.written,
+        outcome.entities
     );
     if outcome.failed > 0 {
-        eprintln!("{} {} file(s) failed", style::prefix(), outcome.failed);
+        errln!("{} {} file(s) failed", style::prefix(), outcome.failed);
         return FAILED;
     }
     OK
@@ -207,13 +215,13 @@ pub(crate) fn sync_cmd(solution: &Solution, args: &Sync) -> u8 {
     let outcome = match result {
         Ok(outcome) => outcome.report,
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
     if args.json.json {
         let report = twaco::mcp::sync_json(&outcome, check, &notices);
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&report).expect("JSON values serialise")
         );
@@ -229,23 +237,25 @@ pub(crate) fn sync_cmd(solution: &Solution, args: &Sync) -> u8 {
     print_types_refresh(&outcome.types);
 
     if outcome.failed > 0 {
-        eprintln!("{} {} file(s) failed", style::prefix(), outcome.failed);
+        errln!("{} {} file(s) failed", style::prefix(), outcome.failed);
         return FAILED;
     }
     if outcome.changed == 0 {
-        println!("{} entity file(s) already in sync", outcome.checked);
+        outln!("{} entity file(s) already in sync", outcome.checked);
         return OK;
     }
     if check {
-        println!(
+        outln!(
             "{} of {} entity file(s) would change",
-            outcome.changed, outcome.checked
+            outcome.changed,
+            outcome.checked
         );
         DRIFT
     } else {
-        println!(
+        outln!(
             "{} of {} entity file(s) updated",
-            outcome.changed, outcome.checked
+            outcome.changed,
+            outcome.checked
         );
         OK
     }
@@ -255,8 +265,8 @@ pub(crate) fn sync_cmd(solution: &Solution, args: &Sync) -> u8 {
 fn print_log(log: &workflow::Log) {
     for line in &log.lines {
         match line {
-            workflow::Line::Change(text) => println!("{text}"),
-            workflow::Line::Error(text) => eprintln!("{} {text}", style::prefix()),
+            workflow::Line::Change(text) => outln!("{text}"),
+            workflow::Line::Error(text) => errln!("{} {text}", style::prefix()),
         }
     }
 }
@@ -293,17 +303,17 @@ pub(crate) fn fmt(solution: &Solution, args: &Fmt) -> u8 {
     let (outcome, others) = match result {
         Ok(outcome) => (outcome.report, outcome.others_unformatted),
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
     if outcome.files == 0 && outcome.changed.is_empty() && outcome.failed == 0 && others.is_none() {
-        println!("no service scripts under {}", solution.src_root().display());
+        outln!("no service scripts under {}", solution.src_root().display());
         return OK;
     }
     print_log(&outcome.log);
     for path in &outcome.changed {
-        println!(
+        outln!(
             "{} {}",
             if check {
                 "would reformat"
@@ -314,7 +324,7 @@ pub(crate) fn fmt(solution: &Solution, args: &Fmt) -> u8 {
         );
     }
     if outcome.failed > 0 {
-        eprintln!("{} {} file(s) failed", style::prefix(), outcome.failed);
+        errln!("{} {} file(s) failed", style::prefix(), outcome.failed);
         return FAILED;
     }
     if let Some(others) = others {
@@ -324,11 +334,11 @@ pub(crate) fn fmt(solution: &Solution, args: &Fmt) -> u8 {
         } else {
             format!("; {others} other script(s) unformatted, run `twaco fmt --all`")
         };
-        println!("formatted {} changed file(s){rest}", outcome.changed.len());
+        outln!("formatted {} changed file(s){rest}", outcome.changed.len());
         return OK;
     }
     if outcome.changed.is_empty() {
-        println!("{} service script(s) are formatted", outcome.files);
+        outln!("{} service script(s) are formatted", outcome.files);
         return OK;
     }
     if outcome
@@ -336,7 +346,7 @@ pub(crate) fn fmt(solution: &Solution, args: &Fmt) -> u8 {
         .iter()
         .any(|path| path.extension().is_some_and(|ext| ext == "xml"))
     {
-        println!(
+        outln!(
             "{} file(s) {}",
             outcome.changed.len(),
             if check {
@@ -347,7 +357,7 @@ pub(crate) fn fmt(solution: &Solution, args: &Fmt) -> u8 {
         );
         return if check { DRIFT } else { OK };
     }
-    println!(
+    outln!(
         "{} of {} service script(s) {}",
         outcome.changed.len(),
         outcome.files,
@@ -367,7 +377,7 @@ pub(crate) fn fmt(solution: &Solution, args: &Fmt) -> u8 {
 /// Print the one-line result of a gate. Pad the plain word first, then style it.
 fn print_gate_line(gate: &twaco::core::check::GateResult, width: usize) {
     if let Some(why) = &gate.skipped {
-        println!(
+        outln!(
             "  {} {:<width$} {why}",
             style::ok(&format!("{:<7}", "skip")),
             gate.name,
@@ -376,13 +386,13 @@ fn print_gate_line(gate: &twaco::core::check::GateResult, width: usize) {
         return;
     }
     match &gate.broken {
-        Some(why) => println!(
+        Some(why) => outln!(
             "  {} {:<width$} {why}",
             style::fail(&format!("{:<7}", "BROKEN")),
             gate.name,
             width = width
         ),
-        None if gate.findings.is_empty() && gate.warnings.is_empty() => println!(
+        None if gate.findings.is_empty() && gate.warnings.is_empty() => outln!(
             "  {} {:<width$} {} examined",
             style::ok(&format!("{:<7}", "ok")),
             gate.name,
@@ -391,7 +401,7 @@ fn print_gate_line(gate: &twaco::core::check::GateResult, width: usize) {
         ),
         // A check that reports without blocking says so, rather than reading as a failure
         // someone has to chase.
-        None if gate.findings.is_empty() => println!(
+        None if gate.findings.is_empty() => outln!(
             "  {} {:<width$} {} warning(s) in {} examined",
             style::warn(&format!("{:<7}", "warn")),
             gate.name,
@@ -405,7 +415,7 @@ fn print_gate_line(gate: &twaco::core::check::GateResult, width: usize) {
             } else {
                 ("warn", style::warn)
             };
-            println!(
+            outln!(
                 "  {} {:<width$} {} finding(s) in {} examined",
                 paint(&format!("{word:<7}")),
                 gate.name,
@@ -420,7 +430,7 @@ fn print_gate_line(gate: &twaco::core::check::GateResult, width: usize) {
             } else {
                 ("warn", style::warn)
             };
-            println!(
+            outln!(
                 "  {} {:<width$} {} finding(s), {} warning(s) in {} examined",
                 paint(&format!("{word:<7}")),
                 gate.name,
@@ -473,23 +483,23 @@ pub(crate) fn check(solution: &Solution, args: &Check) -> u8 {
     if detail {
         for gate in &report.gates {
             for line in &gate.prose {
-                println!("    {}: {line}", gate.name);
+                outln!("    {}: {line}", gate.name);
             }
             for finding in &gate.findings {
-                println!("    {finding}");
+                outln!("    {finding}");
             }
             for warning in &gate.warnings {
-                println!("    warning: {warning}");
+                outln!("    warning: {warning}");
             }
         }
     }
 
-    println!();
+    outln!();
     if report.ok() {
-        println!("{} gate(s) passed", report.gates.len());
+        outln!("{} gate(s) passed", report.gates.len());
         return OK;
     }
-    println!(
+    outln!(
         "{} finding(s) across {} gate(s); {} gate(s) could not run",
         report.findings(),
         report
@@ -500,11 +510,11 @@ pub(crate) fn check(solution: &Solution, args: &Check) -> u8 {
         report.broken()
     );
     if !detail {
-        println!("run `twaco check --detail` to see them");
+        outln!("run `twaco check --detail` to see them");
     }
     if !report.blocks() {
         // Everything found came from a check that reports without blocking.
-        println!("nothing found blocks the run");
+        outln!("nothing found blocks the run");
         return OK;
     }
     // A gate that could not run is a failure; a gate that ran and found something is drift.
@@ -526,7 +536,7 @@ fn print_gate_lines(report: &twaco::core::check::CheckReport) {
     for gate in &report.gates {
         print_gate_line(gate, width);
     }
-    println!();
+    outln!();
 }
 
 /// What each gate that stopped a deploy found, so the deploy says why: a gate that read the
@@ -535,14 +545,14 @@ fn print_blocking(report: &twaco::core::check::CheckReport) {
     for gate in report.blocking(8) {
         let name = gate["gate"].as_str().unwrap_or_default();
         if let Some(why) = gate["broken"].as_str() {
-            println!("  {name}: could not run: {why}");
+            outln!("  {name}: could not run: {why}");
         }
         for finding in gate["first"].as_array().into_iter().flatten() {
-            println!("  {}", finding.as_str().unwrap_or_default());
+            outln!("  {}", finding.as_str().unwrap_or_default());
         }
         let total = gate["findings"].as_u64().unwrap_or(0);
         if total > 8 {
-            println!(
+            outln!(
                 "  {name}: {} more; `twaco check --detail` lists every offline one",
                 total - 8
             );
@@ -563,21 +573,21 @@ fn print_check_report(report: &twaco::core::check::CheckReport, detail: bool) {
     if detail {
         for gate in &report.gates {
             for line in &gate.prose {
-                println!("    {}: {line}", gate.name);
+                outln!("    {}: {line}", gate.name);
             }
             for finding in &gate.findings {
-                println!("    {finding}");
+                outln!("    {finding}");
             }
             for warning in &gate.warnings {
-                println!("    warning: {warning}");
+                outln!("    warning: {warning}");
             }
         }
     }
-    println!();
+    outln!();
     if report.ok() {
-        println!("{} gate(s) passed", report.gates.len());
+        outln!("{} gate(s) passed", report.gates.len());
     } else {
-        println!(
+        outln!(
             "{} finding(s) across {} gate(s); {} gate(s) could not run",
             report.findings(),
             report
@@ -588,10 +598,10 @@ fn print_check_report(report: &twaco::core::check::CheckReport, detail: bool) {
             report.broken()
         );
         if !detail {
-            println!("run `twaco check --detail` to see them");
+            outln!("run `twaco check --detail` to see them");
         }
         if !report.blocks() {
-            println!("nothing found blocks the run");
+            outln!("nothing found blocks the run");
         }
     }
 }
@@ -642,13 +652,13 @@ pub(crate) fn bundle(solution: &Solution, args: &Bundle) -> u8 {
         Ok(outcome) => outcome,
         Err(error) => {
             print_notices(&notices);
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
     if args.json.json {
         let report = twaco::mcp::bundle_json(solution, &outcome, &notices);
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&report).expect("JSON values serialise")
         );
@@ -662,14 +672,14 @@ pub(crate) fn bundle(solution: &Solution, args: &Bundle) -> u8 {
     // A reference to something this repository owns but this bundle leaves out. Scoped to the
     // selection, so a backend-only build reports what it dropped rather than what it kept.
     for dangling in outcome.notes() {
-        println!("  note: {dangling}");
+        outln!("  note: {dangling}");
     }
     if args.profile.profile.is_some() {
-        println!("  note: server-owned parts are preserved only by deploy, push and import; a bundle imported by hand does not preserve them");
+        outln!("  note: server-owned parts are preserved only by deploy, push and import; a bundle imported by hand does not preserve them");
     }
     match outcome {
         commands::bundle::BundleOutcome::Current { target, bundle, .. } => {
-            println!(
+            outln!(
                 "{} is current: {} entities from {} file(s)",
                 target.display(),
                 bundle.entities.len(),
@@ -678,18 +688,18 @@ pub(crate) fn bundle(solution: &Solution, args: &Bundle) -> u8 {
             OK
         }
         commands::bundle::BundleOutcome::OutOfDate { target, .. } => {
-            println!("{} is out of date; run `twaco bundle`", target.display());
+            outln!("{} is out of date; run `twaco bundle`", target.display());
             DRIFT
         }
         commands::bundle::BundleOutcome::Missing { target, .. } => {
-            println!(
+            outln!(
                 "{} has not been built; run `twaco bundle`",
                 target.display()
             );
             DRIFT
         }
         commands::bundle::BundleOutcome::Written { target, bundle, .. } => {
-            println!(
+            outln!(
                 "wrote {}: {} entities from {} file(s), {} bytes",
                 target.display(),
                 bundle.entities.len(),
@@ -766,7 +776,9 @@ pub(crate) fn deploy_cmd(solution: &Solution, args: &Deploy) -> u8 {
         print_notices(&notices);
         let mut projection = commands::deploy::deploy_json(&result, !apply, true);
         projection.add_override_hint(override_hint);
-        println!(
+        projection.add_refusal_advice(super::entity::refusal_advice);
+        projection.add_step_advice(result.as_ref().err(), deploy_step_text);
+        outln!(
             "{}",
             serde_json::to_string_pretty(&projection.value).expect("deploy result is JSON")
         );
@@ -786,14 +798,14 @@ pub(crate) fn deploy_cmd(solution: &Solution, args: &Deploy) -> u8 {
                 print_deploy_gates(gates);
             }
             if matches!(error, commands::deploy::DeployCommandError::Backup { .. }) {
-                eprintln!(
+                errln!(
                     "{} {error} (--no-backup deploys without one)",
                     style::prefix()
                 );
                 return FAILED;
             }
             if let Some(dir) = error.backup() {
-                println!(
+                outln!(
                     "the server's copies of the entities --force overwrites were saved to {dir}"
                 );
             }
@@ -805,7 +817,7 @@ pub(crate) fn deploy_cmd(solution: &Solution, args: &Deploy) -> u8 {
                 } => match *why {
                     deploy::DeployError::ParseFailed(failures) => {
                         for failure in failures {
-                            eprintln!(
+                            errln!(
                                 "{} {}/{} {}:{} {}",
                                 style::prefix(),
                                 failure.entity,
@@ -815,7 +827,7 @@ pub(crate) fn deploy_cmd(solution: &Solution, args: &Deploy) -> u8 {
                                 failure.message
                             );
                         }
-                        eprintln!("{} live parse failed; no import was sent", style::prefix());
+                        errln!("{} live parse failed; no import was sent", style::prefix());
                         FAILED
                     }
                     deploy::DeployError::Conflicts(plans) => {
@@ -833,11 +845,12 @@ pub(crate) fn deploy_cmd(solution: &Solution, args: &Deploy) -> u8 {
                                 push::Decision::Create => "would create",
                                 _ => "would update; server unchanged since baseline",
                             };
-                            println!("  {}/{}: {would}", plan.collection, plan.name);
+                            outln!("  {}/{}: {would}", plan.collection, plan.name);
                             for member in &plan.removed_members {
-                                println!(
+                                outln!(
                                     "  {}/{}: removes member {member}",
-                                    plan.collection, plan.name
+                                    plan.collection,
+                                    plan.name
                                 );
                             }
                         }
@@ -849,17 +862,20 @@ pub(crate) fn deploy_cmd(solution: &Solution, args: &Deploy) -> u8 {
                                 ..
                             } = conflict;
                             if let push::Decision::Refuse(reason) = decision {
-                                eprintln!(
+                                errln!(
                                     "{} {collection}/{name}: refused: {}",
                                     style::prefix(),
-                                    reason.for_entity(&format!("{collection}/{name}"))
+                                    super::entity::refusal_text(
+                                        reason,
+                                        &format!("{collection}/{name}")
+                                    )
                                 );
                             }
                             if let Some(hint) = &conflict.hint {
-                                eprintln!("{hint}");
+                                errln!("{hint}");
                             }
                         }
-                        eprintln!(
+                        errln!(
                             "{} nothing was imported; pass --force to overwrite these changes",
                             style::prefix()
                         );
@@ -868,7 +884,7 @@ pub(crate) fn deploy_cmd(solution: &Solution, args: &Deploy) -> u8 {
                     deploy::DeployError::NotKept(report) => {
                         print_deploy_report(&report, true, force);
                         for item in &report.not_kept {
-                            eprintln!(
+                            errln!(
                                 "{} {}/{}: not kept (sent {}, read back {}{})",
                                 style::prefix(),
                                 item.collection,
@@ -881,13 +897,13 @@ pub(crate) fn deploy_cmd(solution: &Solution, args: &Deploy) -> u8 {
                                     .unwrap_or_default()
                             );
                             if item.only_permissions {
-                                eprintln!(
+                                errln!(
                                         "{} {}/{}: only its permissions differ, and an import never removes a grant or changes the server's allow/deny; `twaco permissions diff {}` shows them, `twaco permissions push {} --apply` makes them the repository's", style::prefix(),
                                         item.collection, item.name, item.name, item.name
                                     );
                             }
                             if !item.added_dependencies.is_empty() {
-                                eprintln!(
+                                errln!(
                                     "{} {}/{}: the server added {} to its dependsOn, because entities sent with it need them; the server keeps what the file declares, so pulling it once settles this",
                                     style::prefix(),
                                     item.collection,
@@ -896,7 +912,7 @@ pub(crate) fn deploy_cmd(solution: &Solution, args: &Deploy) -> u8 {
                                 );
                             } else if !item.only_permissions {
                                 for difference in &item.differences {
-                                    eprintln!(
+                                    errln!(
                                         "{} {}/{}: {difference}",
                                         style::prefix(),
                                         item.collection,
@@ -904,7 +920,7 @@ pub(crate) fn deploy_cmd(solution: &Solution, args: &Deploy) -> u8 {
                                     );
                                 }
                             }
-                            eprintln!(
+                            errln!(
                                 "{} to take what the server made of it: twaco entity pull {}/{} --apply",
                                 style::prefix(), item.collection, item.name
                             );
@@ -912,12 +928,16 @@ pub(crate) fn deploy_cmd(solution: &Solution, args: &Deploy) -> u8 {
                         FAILED
                     }
                     why => {
-                        eprintln!("{} {why}", style::prefix());
+                        errln!(
+                            "{} {}",
+                            style::prefix(),
+                            why.describe(Some(&deploy_step_text))
+                        );
                         FAILED
                     }
                 },
                 error => {
-                    eprintln!("{} {error}", style::prefix());
+                    errln!("{} {error}", style::prefix());
                     FAILED
                 }
             };
@@ -926,7 +946,7 @@ pub(crate) fn deploy_cmd(solution: &Solution, args: &Deploy) -> u8 {
     print_notices(&notices);
     match outcome {
         commands::deploy::DeployOutcome::GatesBlocked { report, .. } => {
-            println!("gates:");
+            outln!("gates:");
             print_gate_lines(&report);
             print_blocking(&report);
             if report
@@ -936,8 +956,8 @@ pub(crate) fn deploy_cmd(solution: &Solution, args: &Deploy) -> u8 {
             {
                 print_deploy_structure_findings(&report);
             }
-            eprintln!("{} gates block deploy", style::prefix());
-            println!("deploy stopped: gates failed; nothing was sent");
+            errln!("{} gates block deploy", style::prefix());
+            outln!("deploy stopped: gates failed; nothing was sent");
             FAILED
         }
         commands::deploy::DeployOutcome::Complete {
@@ -952,10 +972,10 @@ pub(crate) fn deploy_cmd(solution: &Solution, args: &Deploy) -> u8 {
                 print_deploy_gates(&gates);
             }
             for note in notes {
-                println!("{note}");
+                outln!("{note}");
             }
             if let Some(dir) = backup {
-                println!(
+                outln!(
                     "the server's copies of the entities --force overwrites were saved to {dir}"
                 );
             }
@@ -968,6 +988,15 @@ pub(crate) fn deploy_cmd(solution: &Solution, args: &Deploy) -> u8 {
     }
 }
 
+/// Word one step of a failed deploy with CLI flags.
+pub(crate) fn deploy_step_text(step: &deploy::DeployStep) -> String {
+    match step {
+        deploy::DeployStep::LeaveOut { entity } => format!(
+            "the server refused {entity}: `--exclude {entity} --with-dependents` leaves it and what references it out of the import"
+        ),
+    }
+}
+
 /// Name the CLI flag that overrides the stage a deploy result stopped at.
 fn override_hint(needed: commands::deploy::DeployOverride) -> &'static str {
     match needed {
@@ -977,22 +1006,22 @@ fn override_hint(needed: commands::deploy::DeployOverride) -> &'static str {
 }
 
 fn print_deploy_gates(gates: &twaco::core::check::CheckReport) {
-    println!("gates:");
+    outln!("gates:");
     print_check_report(gates, false);
     print_deploy_structure_findings(gates);
-    println!();
+    outln!();
 }
 
 fn print_deploy_structure_findings(gates: &twaco::core::check::CheckReport) {
     for finding in gates.structure_findings() {
-        println!("  {finding}");
+        outln!("  {finding}");
     }
 }
 
 /// The localization tables a whole-solution deploy carries.
 fn print_deploy_localization(pushed: &twaco::core::localization::Pushed) {
     if pushed.tables.is_empty() {
-        println!("localization: every table matches the server");
+        outln!("localization: every table matches the server");
     }
     for table in &pushed.tables {
         let what = format!(
@@ -1001,13 +1030,13 @@ fn print_deploy_localization(pushed: &twaco::core::localization::Pushed) {
             table.set.len()
         );
         if pushed.applied {
-            println!(
+            outln!(
                 "localization {}: {} ({what})",
                 table.table,
                 style::ok("imported")
             );
         } else {
-            println!("localization {}: would import ({what})", table.table);
+            outln!("localization {}: would import ({what})", table.table);
         }
     }
 }
@@ -1034,7 +1063,7 @@ fn print_block_steps(steps: &[deploy::BlockStep], apply: bool) {
                     .to_string()
             }
         };
-        println!("project {}: building block: {line}", step.project);
+        outln!("project {}: building block: {line}", step.project);
     }
 }
 
@@ -1047,7 +1076,7 @@ fn print_agent_narrowings(narrowings: &[deploy::AgentNarrowing], apply: bool) {
             .map(ToString::to_string)
             .collect::<Vec<_>>()
             .join("; ");
-        println!(
+        outln!(
             "  AIAgents/{}: {} first without {dropped}, which the server refuses to remove from a namespace while an agent allows it",
             narrowing.name,
             if apply { "imported" } else { "would import" }
@@ -1069,12 +1098,12 @@ fn print_network_changes(changes: &[deploy::NetworkChange]) {
                 style::warn("(data loss)")
             ));
         }
-        println!("{line}");
+        outln!("{line}");
     }
 }
 
 fn print_deploy_report(report: &deploy::Report, apply: bool, force: bool) {
-    println!(
+    outln!(
         "live parse: {} script service(s) passed",
         report.scripts_checked
     );
@@ -1088,43 +1117,43 @@ fn print_deploy_report(report: &deploy::Report, apply: bool, force: bool) {
             }
         }
         for member in &plan.removed_members {
-            println!("  {label}: removes member {member}");
+            outln!("  {label}: removes member {member}");
         }
         if !plan.server_owned.is_empty() {
-            println!(
+            outln!(
                 "  {label}: keeps the server's {}",
                 plan.server_owned.join(", ")
             );
         }
         if !plan.cleared.is_empty() {
-            println!(
+            outln!(
                 "  {label}: the import clears the server's {} (an encrypted value cannot be \
                  carried); a deploy hook must set it again",
                 plan.cleared.join(", ")
             );
         }
         if !plan.repository_values.is_empty() {
-            println!("  {label}: sends the repository's {} as written (the server's encrypted value cannot be carried); keep a plain value there, since an exported, already-encrypted value is encrypted again", plan.repository_values.join(", "));
+            outln!("  {label}: sends the repository's {} as written (the server's encrypted value cannot be carried); keep a plain value there, since an exported, already-encrypted value is encrypted again", plan.repository_values.join(", "));
         }
         // An apply reports what it sends; the import and read-back lines below say how it went.
         let would = if apply { "" } else { "would " };
         match &plan.decision {
-            push::Decision::AlreadyThere => println!("  {label}: nothing to push"),
-            push::Decision::Create => println!("  {label}: {would}create"),
+            push::Decision::AlreadyThere => outln!("  {label}: nothing to push"),
+            push::Decision::Create => outln!("  {label}: {would}create"),
             push::Decision::Update => {
-                println!("  {label}: {would}update; server unchanged since baseline")
+                outln!("  {label}: {would}update; server unchanged since baseline")
             }
             push::Decision::Refuse(reason) if force => {
-                println!(
+                outln!(
                     "  {label}: {would}overwrite with --force ({})",
-                    reason.short_reason()
+                    super::entity::forced_reason(reason, &label)
                 )
             }
             push::Decision::Refuse(reason) => {
-                println!(
+                outln!(
                     "  {label}: {} ({})",
                     style::warn("would refuse"),
-                    reason.for_entity(&label)
+                    super::entity::refusal_text(reason, &label)
                 )
             }
         }
@@ -1132,22 +1161,22 @@ fn print_deploy_report(report: &deploy::Report, apply: bool, force: bool) {
     if !apply {
         for project in &report.projects {
             if report.unchanged.contains(project) {
-                println!("project {project}: nothing to import");
+                outln!("project {project}: nothing to import");
             } else {
-                println!("project {project}: would import one bundle");
+                outln!("project {project}: would import one bundle");
             }
         }
         print_deploy_calls(report, false);
         print_block_steps(&report.blocks, apply);
-        println!("dry run: no import was sent and no baseline was written; pass --apply to deploy");
+        outln!("dry run: no import was sent and no baseline was written; pass --apply to deploy");
     } else {
         for project in &report.imported {
-            println!("project {project}: {}", style::ok("imported"));
+            outln!("project {project}: {}", style::ok("imported"));
         }
         for project in &report.unchanged {
-            println!("project {project}: nothing to import; read back only");
+            outln!("project {project}: nothing to import; read back only");
         }
-        println!(
+        outln!(
             "import read-back: {} matching, {} not kept",
             report.kept.len(),
             report.not_kept.len()
@@ -1155,9 +1184,9 @@ fn print_deploy_report(report: &deploy::Report, apply: bool, force: bool) {
         print_deploy_calls(report, true);
         print_block_steps(&report.blocks, apply);
         for (collection, name) in &report.changed_by_deploy {
-            println!("changed by the deploy step: {collection}/{name}");
+            outln!("changed by the deploy step: {collection}/{name}");
         }
-        println!(
+        outln!(
             "baseline recorded for {} entit{}",
             report.kept.len(),
             if report.kept.len() == 1 { "y" } else { "ies" }
@@ -1177,14 +1206,15 @@ fn print_deploy_calls(report: &deploy::Report, apply: bool) {
             continue;
         }
         if planned.skipped {
-            println!(
+            outln!(
                 "project {}: post-import {} skipped because --only was used",
-                planned.project, planned.call
+                planned.project,
+                planned.call
             );
         } else if apply {
-            println!("project {}: called {}", planned.project, planned.call);
+            outln!("project {}: called {}", planned.project, planned.call);
         } else {
-            println!("project {}: would call {}", planned.project, planned.call);
+            outln!("project {}: would call {}", planned.project, planned.call);
         }
     }
 }

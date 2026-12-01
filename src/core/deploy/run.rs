@@ -7,8 +7,8 @@ use super::super::push::Decision;
 use super::super::server::ServerError;
 use super::calls::{redact_placeholder_values, resolve_call};
 use super::{
-    decide_all_with_progress, BaselineStore, DeployError, Entity, NotKept, ParseFailure,
-    PlannedCall, ProjectBundle, Remote, Report, Script, ServiceCall,
+    decide_all_with_progress, BaselineStore, DeployError, DeployStep, Entity, NotKept,
+    ParseFailure, PlannedCall, ProjectBundle, Remote, Report, Script, ServiceCall,
 };
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -314,6 +314,8 @@ pub(crate) fn run_with_progress(
                 // A narrowed agent whose bundle did not import goes back as it was, unless a
                 // namespace it was narrowed for imported.
                 // A second's slack for the server's clock.
+                let mut leave_out = None;
+                let mut steps_at = 0;
                 let mut notes: Vec<String> = match remote.import_failures(started - 1_000) {
                     Ok(reasons) => reasons
                         .into_iter()
@@ -330,7 +332,8 @@ pub(crate) fn run_with_progress(
                 {
                     let mut reasons = notes.clone();
                     reasons.push(body.clone());
-                    notes.extend(refused_entity_hint(project, &reasons));
+                    leave_out = refused_entity_step(project, &reasons);
+                    steps_at = notes.len();
                 }
                 notes.extend(super::ai_order::after_failed_import(
                     remote,
@@ -343,6 +346,7 @@ pub(crate) fn run_with_progress(
                     source: Box::new(source),
                     imported: report.imported.clone(),
                     notes: notes.into(),
+                    steps: leave_out.map(|step| (steps_at, step)).into_iter().collect(),
                     plans: report.plans.clone(),
                 });
                 break;
@@ -721,9 +725,9 @@ pub(crate) fn record_permission_group_targets(
     Ok((recorded, notes))
 }
 
-/// When the server's reason names an entity this project imported, how to leave it out. A name
-/// counts only as a whole word, and the longest name wins.
-fn refused_entity_hint(project: &ProjectBundle, notes: &[String]) -> Option<String> {
+/// When the server's reason names an entity this project imported, the step that leaves it out.
+/// A name counts only as a whole word, and the longest name wins.
+fn refused_entity_step(project: &ProjectBundle, notes: &[String]) -> Option<DeployStep> {
     let word = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
     let named = |text: &str, name: &str| {
         text.match_indices(name).any(|(at, _)| {
@@ -738,10 +742,7 @@ fn refused_entity_hint(project: &ProjectBundle, notes: &[String]) -> Option<Stri
             !entity.name.is_empty() && notes.iter().any(|note| named(note, &entity.name))
         })
         .max_by_key(|entity| entity.name.len())
-        .map(|entity| {
-            format!(
-                "the server refused {}/{}: `--exclude {}/{} --with-dependents` leaves it and what references it out of the import",
-                entity.collection, entity.name, entity.collection, entity.name
-            )
+        .map(|entity| DeployStep::LeaveOut {
+            entity: format!("{}/{}", entity.collection, entity.name),
         })
 }

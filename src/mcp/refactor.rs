@@ -1673,19 +1673,11 @@ pub(crate) fn adopt_apply_tool(
     else {
         unreachable!("an adopt apply request has an applied outcome")
     };
-    let mut result = outcome.result_json(&report, &|path| solution.relative(path), &next_step_text);
-    result["base"] = json!(report.base);
-    result["notes"] = json!(report.notes);
-    result["entities"] = json!(report
-        .entities
-        .iter()
-        .map(adopt_entity_json)
-        .collect::<Vec<_>>());
-    result["services"] = json!(report
-        .services
-        .iter()
-        .map(adopt_service_json)
-        .collect::<Vec<_>>());
+    let mut result = report.json(false, &|path| relative(solution, path));
+    let applied = outcome.result_json(&report, &|path| relative(solution, path), &next_step_text);
+    if let (Some(result), Some(applied)) = (result.as_object_mut(), applied.as_object()) {
+        result.extend(applied.clone());
+    }
     add_notices(&mut result, &notices);
     Ok(result)
 }
@@ -1721,52 +1713,7 @@ pub(crate) fn adopt_tool(
     let commands::adopt::AdoptOutcome::Plan { report, .. } = outcome else {
         unreachable!("an adopt report request has a plan outcome")
     };
-    let detail = arguments.detail;
-    let services: Vec<Value> = report
-        .services
-        .iter()
-        .map(|s| {
-            let mut item = adopt_service_json(s);
-            item["compared_with"] = json!(relative(solution, &s.source));
-            item
-        })
-        .collect();
-    let changed: Vec<Value> = report
-        .with_status(adopt::Status::Changed)
-        .map(|e| {
-            let mut entry = json!({
-                "entity": e.entity.path(),
-                "nodes": e.differences.len(),
-                "regenerated_ids": e.volatile_ids,
-                "ignored": e.ignored,
-                "change": e.change.as_str(),
-                "kind": e.kind.as_str(),
-            });
-            if detail {
-                entry["differences"] = json!(e
-                    .differences
-                    .iter()
-                    .map(|d| json!({ "path": d.path, "export": d.export, "repo": d.repo }))
-                    .collect::<Vec<_>>());
-            }
-            entry
-        })
-        .collect();
-    let mut result = json!({
-        "reverts": report.reverts().count(),
-        "services": services,
-        "unmatched_services": report.unmatched_services,
-        "new": report.with_status(adopt::Status::New).map(|e| json!({ "entity": e.entity.path(), "project": e.project })).collect::<Vec<_>>(),
-        "absent": report.absent.iter().map(adopt::EntityRef::path).collect::<Vec<_>>(),
-        "changed": changed,
-        "type_changes": report.type_changes().iter().map(|(entity, d)| json!({ "entity": entity.path(), "path": d.path, "export": d.export, "repo": d.repo })).collect::<Vec<_>>(),
-        "retyped_arguments": report.retyped_arguments.iter().map(|a| json!({ "service_entity": a.service_entity, "service": a.service, "parameter": a.parameter, "from": a.from, "to": a.to, "caller": a.caller, "file": solution.relative(&a.file), "line": a.line, "literal": a.literal, "mapped": a.mapped_source(), "why": a.unmappable_why() })).collect::<Vec<_>>(),
-        "retyped_defaults": report.retyped_defaults.iter().map(|d| json!({ "entity": d.entity, "service": d.service, "parameter": d.parameter, "to": d.to, "default": d.default, "why": d.why })).collect::<Vec<_>>(),
-        "identical": report.with_status(adopt::Status::Identical).count(),
-        "base": report.base,
-        "notes": report.notes,
-        "entities": report.entities.iter().map(adopt_entity_json).collect::<Vec<_>>(),
-    });
+    let mut result = report.json(arguments.detail, &|path| relative(solution, path));
     add_notices(&mut result, &notices);
     Ok(result)
 }
@@ -1776,12 +1723,6 @@ fn adopt_kind(kind: &AdoptKind) -> adopt::Kind {
         AdoptKind::Ui => adopt::Kind::Ui,
         AdoptKind::Backend => adopt::Kind::Backend,
     }
-}
-fn adopt_entity_json(entry: &adopt::EntityReport) -> Value {
-    json!({ "entity": entry.entity.path(), "change": entry.change.as_str(), "kind": entry.kind.as_str() })
-}
-fn adopt_service_json(service: &adopt::ServiceReport) -> Value {
-    json!({ "entity": service.entity, "service": service.service, "generated": service.generated, "change": service.change.as_str(), "kind": "backend" })
 }
 
 pub(crate) fn handoff_tool(

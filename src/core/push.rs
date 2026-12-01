@@ -16,7 +16,6 @@ use super::entity::key::{EntityKey, ServiceTarget};
 use super::normalise::{self, NormaliseError};
 use super::server::{Client, ServerError};
 use serde_json::{json, Value};
-use std::fmt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -51,45 +50,74 @@ pub enum Refusal {
     EncryptedServerOwned { parts: Vec<String> },
 }
 
-impl fmt::Display for Refusal {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+/// One step that can settle a refusal. Each adapter words the steps with its own commands or
+/// tool names, so core never names a CLI flag or an MCP argument.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PushStep {
+    /// Look at the server's copy of the entity.
+    InspectServerCopy,
+    /// Take the server's copy into the repository.
+    PullServerCopy,
+    /// Push anyway and overwrite the server's copy.
+    ForceOverwrite,
+    /// Record a baseline for the entity. Valid only when both sides agree.
+    RecordBaseline,
+    /// A deploy sets the encrypted value again through its deploy hook.
+    DeploySetsEncryptedValue,
+}
+
+impl Refusal {
+    /// State why the push is refused, without advice. Every adapter words its own next steps.
+    pub fn reason_text(&self) -> String {
         match self {
-            Refusal::DeletedOnServer => write!(
-                f,
-                "the entity was deleted on the server since the last sync; pushing would recreate it"
-            ),
+            Refusal::DeletedOnServer => "the entity was deleted on the server since the last sync; pushing would recreate it".to_string(),
             Refusal::UnknownAncestor {
                 server,
                 policy_changed: true,
-            } => write!(
-                f,
+            } => format!(
                 "the server has a different version ({server}) and the baseline was recorded under \
-                 a different server-owned policy, so it cannot say which side changed; if the \
-                 repository and the server agree, `twaco entity status <entity> --record` records \
-                 a baseline under the current policy; otherwise look at the server's copy with \
-                 `twaco entity diff <entity>`, then `twaco entity pull <entity> --apply` or overwrite it with --force --apply"
+                 a different server-owned policy, so it cannot say which side changed"
             ),
-            Refusal::UnknownAncestor { server, .. } => write!(
-                f,
+            Refusal::UnknownAncestor { server, .. } => format!(
                 "the server has a different version ({server}) and there is no baseline to say \
-                 which side changed; inspect `twaco entity diff <entity>` (or `twaco entity get <entity>`), \
-                 then `twaco entity pull <entity> --apply` or overwrite it with --force --apply; \
-                 once both sides agree, `twaco entity status <entity> --record` records the \
-                 baseline"
+                 which side changed"
             ),
-            Refusal::Conflict { server, baseline } => write!(
-                f,
+            Refusal::Conflict { server, baseline } => format!(
                 "the server changed since the last sync (server baseline {baseline}, server now {server}); \
-                 pushing would overwrite that change; inspect `twaco entity diff <entity>`, \
-                 then `twaco entity pull <entity> --apply` or overwrite it with --force --apply"
+                 pushing would overwrite that change"
             ),
-            Refusal::EncryptedServerOwned { parts } => write!(
-                f,
+            Refusal::EncryptedServerOwned { parts } => format!(
                 "the server's {} holds an encrypted value, which an import cannot carry, so pushing \
-                 would clear it; `twaco deploy` sets it again through its deploy hook, or pass \
-                 --force and set it again yourself",
+                 would clear it",
                 parts.join(", ")
             ),
+        }
+    }
+
+    /// The steps that settle this refusal, in the order to take them.
+    pub fn next_steps(&self) -> Vec<PushStep> {
+        use PushStep::*;
+        match self {
+            Refusal::DeletedOnServer => Vec::new(),
+            Refusal::UnknownAncestor {
+                policy_changed: true,
+                ..
+            } => vec![
+                RecordBaseline,
+                InspectServerCopy,
+                PullServerCopy,
+                ForceOverwrite,
+            ],
+            Refusal::UnknownAncestor { .. } => {
+                vec![
+                    InspectServerCopy,
+                    PullServerCopy,
+                    ForceOverwrite,
+                    RecordBaseline,
+                ]
+            }
+            Refusal::Conflict { .. } => vec![InspectServerCopy, PullServerCopy, ForceOverwrite],
+            Refusal::EncryptedServerOwned { .. } => vec![DeploySetsEncryptedValue, ForceOverwrite],
         }
     }
 }
@@ -176,11 +204,6 @@ impl Refusal {
         fields
     }
 
-    /// Contextual advice shared by CLI and MCP for both push and deploy.
-    pub fn for_entity(&self, entity: &str) -> String {
-        self.to_string().replace("<entity>", entity)
-    }
-
     /// The reason shown beside an already-selected `--force`, without repeating its advice.
     pub fn short_reason(&self) -> String {
         match self {
@@ -196,7 +219,7 @@ impl Refusal {
             Self::Conflict {server, baseline} => format!(
                 "the server changed since the last sync (server baseline {baseline}, server now {server})"
             ),
-            _ => self.to_string(),
+            _ => self.reason_text(),
         }
     }
 }
@@ -353,48 +376,55 @@ pub enum Outcome {
     Refused(Refusal),
 }
 
-#[derive(Debug, thiserror::Error)]
+/// One step that recovers from a failed push or a failed dependency check. Each adapter words
+/// the steps with its own commands or tool names, so core never names a CLI flag or an MCP
+/// argument.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RecoveryStep {
+    /// Push one entity to the server. `entity` is `Collection/Name`.
+    PushEntity { entity: String },
+    /// Deploy the solution.
+    Deploy,
+    /// Read the sync status of one entity.
+    CheckStatus { entity: String },
+    /// Read the sync status and the diff of one entity.
+    CheckStatusAndDiff { entity: String },
+    /// Show where the server's copy differs from the repository's copy.
+    InspectDiff { entity: String },
+    /// Show what the server kept after an import that read back differently.
+    ShowKeptCopy { entity: String },
+    /// Take the server's export of the entity into the repository.
+    AdoptServerExport,
+    /// Push the repository copy and overwrite the server's copy.
+    ForcePush { entity: String },
+}
+
+/// Words one recovery step for an adapter.
+pub type WordStep<'a> = &'a dyn Fn(&RecoveryStep) -> String;
+
+#[derive(Debug)]
 pub enum PushError {
-    #[error("project {0} is not on the server; push it first (`twaco entity push Projects/{0} --apply`)")]
     MissingProject(String),
     /// The working copy cannot be hashed, including a file that holds more than one entity.
-    #[error("the working copy cannot be pushed: {0}")]
     Working(NormaliseError),
     /// The server's copy cannot be hashed.
-    #[error("the server's copy cannot be read: {0}")]
     Server(NormaliseError),
-    #[error("{0}")]
     Remote(ServerError),
     /// The import succeeded and the entity was read back, but the copy cannot be parsed. The
     /// server holds something not yet observed, and the baseline was left alone.
-    #[error(
-        "the import succeeded, but the entity read back cannot be parsed, so what the server now \
-         holds is unknown; the baseline was not updated. Run `twaco entity status {entity}` and \
-         `twaco entity diff {entity}` to inspect it ({source})"
-    )]
     ReadBackUnreadable {
         entity: Box<EntityKey>,
         source: NormaliseError,
     },
     /// The import succeeded but the entity could not be read back. The server has changed to
     /// something not yet observed, and the baseline was left alone.
-    #[error(
-        "the import succeeded, but reading the entity back failed, so what the server now \
-                 holds is unknown; the baseline was not updated. Run `twaco entity status {entity}` once \
-                 the server answers ({source})"
-    )]
     Unverified {
         entity: Box<EntityKey>,
         source: ServerError,
     },
-    #[error("{0}")]
     Baseline(BaselineError),
     /// The import said success, but the entity read back is not what was sent. The baseline
     /// was left alone, so `entity status` still shows the difference.
-    #[error("the import reported success, but the server did not keep what was sent \
-                 (sent {sent}, read back {}); the baseline was not updated. `twaco entity diff {entity}` shows what the server kept{}", .read_back
-                    .as_deref()
-                    .unwrap_or("nothing: the entity is missing"), where_it_differs(.differences))]
     NotKept {
         entity: Box<EntityKey>,
         sent: Box<str>,
@@ -402,6 +432,88 @@ pub enum PushError {
         /// Where the read-back differs, names only: [`normalise::read_back_differences`].
         differences: Vec<String>,
     },
+}
+
+impl PushError {
+    /// State the failure. With `word`, add the recovery steps it words; without it, state the
+    /// failure only. `Display` is the form without steps.
+    pub fn describe(&self, word: Option<WordStep<'_>>) -> String {
+        let step = |step: RecoveryStep| word.map(|word| word(&step));
+        match self {
+            Self::MissingProject(project) => {
+                let mut text = format!("project {project} is not on the server");
+                if let Some(push) = step(RecoveryStep::PushEntity {
+                    entity: format!("Projects/{project}"),
+                }) {
+                    text.push_str(&format!("; push it first ({push})"));
+                }
+                text
+            }
+            Self::Working(why) => format!("the working copy cannot be pushed: {why}"),
+            Self::Server(why) => format!("the server's copy cannot be read: {why}"),
+            Self::Remote(why) => why.to_string(),
+            Self::ReadBackUnreadable { entity, source } => {
+                let mut text = "the import succeeded, but the entity read back cannot be parsed, \
+                                so what the server now holds is unknown; the baseline was not updated"
+                    .to_string();
+                if let Some(check) = step(RecoveryStep::CheckStatusAndDiff {
+                    entity: entity.to_string(),
+                }) {
+                    text.push_str(&format!(". Run {check} to inspect it"));
+                }
+                format!("{text} ({source})")
+            }
+            Self::Unverified { entity, source } => {
+                let mut text = "the import succeeded, but reading the entity back failed, so what \
+                                the server now holds is unknown; the baseline was not updated"
+                    .to_string();
+                if let Some(check) = step(RecoveryStep::CheckStatus {
+                    entity: entity.to_string(),
+                }) {
+                    text.push_str(&format!(". Run {check} once the server answers"));
+                }
+                format!("{text} ({source})")
+            }
+            Self::Baseline(why) => why.to_string(),
+            Self::NotKept {
+                entity,
+                sent,
+                read_back,
+                differences,
+            } => {
+                let mut text = format!(
+                    "the import reported success, but the server did not keep what was sent \
+                     (sent {sent}, read back {}); the baseline was not updated",
+                    read_back
+                        .as_deref()
+                        .unwrap_or("nothing: the entity is missing")
+                );
+                if let Some(diff) = step(RecoveryStep::ShowKeptCopy {
+                    entity: entity.to_string(),
+                }) {
+                    text.push_str(&format!(". {diff} shows what the server kept"));
+                }
+                text.push_str(&where_it_differs(differences));
+                text
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for PushError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.describe(None))
+    }
+}
+
+impl std::error::Error for PushError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::ReadBackUnreadable { source, .. } => Some(source),
+            Self::Unverified { source, .. } => Some(source),
+            _ => None,
+        }
+    }
 }
 
 fn where_it_differs(differences: &[String]) -> String {
@@ -799,7 +911,7 @@ mod tests {
                 imports: RefCell::new(0),
             };
             let error = push(&remote, &root, &target, apply, true).unwrap_err();
-            assert_eq!(error.to_string(), "project Acme is not on the server; push it first (`twaco entity push Projects/Acme --apply`)");
+            assert_eq!(error.to_string(), "project Acme is not on the server");
             assert_eq!(*remote.imports.borrow(), 0);
             assert!(Baseline::load(&root, "default")
                 .unwrap()
@@ -821,39 +933,9 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_push_with_no_baseline_says_how_to_settle_it() {
-        let text = Refusal::UnknownAncestor {
-            server: "s".into(),
-            policy_changed: false,
-        }
-        .to_string();
-        for step in [
-            "entity get <entity>",
-            "--force --apply",
-            "status <entity> --record",
-        ] {
-            assert!(text.contains(step), "{step}: {text}");
-        }
-    }
-
-    #[test]
-    fn brief83_conflicts_say_to_diff_then_pull_or_force() {
-        let refusal = Refusal::Conflict {
-            server: "s".into(),
-            baseline: "b".into(),
-        };
-        let text = refusal.to_string();
-        for step in [
-            "twaco entity diff <entity>",
-            "twaco entity pull <entity>",
-            "--force --apply",
-        ] {
-            assert!(text.contains(step), "{step}: {text}");
-        }
-        let entity = "Things/Acme.Values";
-        for refusal in [
-            refusal,
+    fn every_refusal_variant() -> Vec<Refusal> {
+        vec![
+            Refusal::DeletedOnServer,
             Refusal::UnknownAncestor {
                 server: "s".into(),
                 policy_changed: false,
@@ -862,29 +944,6 @@ mod tests {
                 server: "s".into(),
                 policy_changed: true,
             },
-        ] {
-            let text = refusal.for_entity(entity);
-            assert!(
-                text.contains("twaco entity diff Things/Acme.Values"),
-                "{text}"
-            );
-            assert!(
-                text.contains("twaco entity pull Things/Acme.Values --apply"),
-                "{text}"
-            );
-            assert!(text.contains("--force --apply"), "{text}");
-            assert!(!text.contains("<entity>"), "{text}");
-        }
-    }
-
-    #[test]
-    fn refusal_text_never_has_two_spaces() {
-        for refusal in [
-            Refusal::DeletedOnServer,
-            Refusal::UnknownAncestor {
-                server: "s".into(),
-                policy_changed: false,
-            },
             Refusal::Conflict {
                 server: "s".into(),
                 baseline: "b".into(),
@@ -892,9 +951,47 @@ mod tests {
             Refusal::EncryptedServerOwned {
                 parts: vec!["p".into()],
             },
-        ] {
-            assert!(!refusal.to_string().contains("  "), "{refusal}");
+        ]
+    }
+
+    #[test]
+    fn a_refusal_states_its_reason_without_naming_any_adapter() {
+        for refusal in every_refusal_variant() {
+            let text = refusal.reason_text();
+            for adapter_word in ["twaco ", "--", "<entity>", "force", "tool"] {
+                assert!(!text.contains(adapter_word), "{adapter_word}: {text}");
+            }
+            assert!(!text.contains("  "), "{text}");
         }
+    }
+
+    #[test]
+    fn a_refusal_lists_the_steps_that_settle_it() {
+        use PushStep::*;
+        let steps: Vec<Vec<PushStep>> = every_refusal_variant()
+            .iter()
+            .map(Refusal::next_steps)
+            .collect();
+        assert_eq!(
+            steps,
+            vec![
+                vec![],
+                vec![
+                    InspectServerCopy,
+                    PullServerCopy,
+                    ForceOverwrite,
+                    RecordBaseline
+                ],
+                vec![
+                    RecordBaseline,
+                    InspectServerCopy,
+                    PullServerCopy,
+                    ForceOverwrite
+                ],
+                vec![InspectServerCopy, PullServerCopy, ForceOverwrite],
+                vec![DeploySetsEncryptedValue, ForceOverwrite],
+            ]
+        );
     }
 
     #[test]
@@ -1316,11 +1413,10 @@ mod tests {
                 ..
             }
         ));
-        let text = refusal.to_string();
-        assert!(text.contains("entity status <entity> --record"), "{text}");
-        assert!(text.contains("entity diff <entity>"), "{text}");
-        assert!(text.contains("entity pull <entity> --apply"), "{text}");
-        assert!(text.contains("--force --apply"), "{text}");
+        assert_eq!(
+            refusal.next_steps().first(),
+            Some(&PushStep::RecordBaseline)
+        );
         assert_eq!(*fake.imports.borrow(), 0);
     }
 
@@ -1500,5 +1596,57 @@ mod tests {
         assert!(text.contains("baseline was not updated"), "{text}");
         assert_eq!(error.code(), ErrorCode::NotVerified);
         assert!(!Baseline::path(&root, "default").exists());
+    }
+
+    /// The sentence shape of every push failure, with each step worded as `[Step]`.
+    #[test]
+    fn a_push_failure_places_each_step_in_its_sentence() {
+        let key = || Box::new(EntityKey::new("Things", "A.T").unwrap());
+        let word = |step: &RecoveryStep| format!("[{step:?}]");
+        let described = |error: PushError| error.describe(Some(&word));
+        assert_eq!(
+            described(PushError::MissingProject("P".into())),
+            "project P is not on the server; push it first ([PushEntity { entity: \"Projects/P\" }])"
+        );
+        assert_eq!(
+            described(PushError::NotKept {
+                entity: key(),
+                sent: "s".into(),
+                read_back: None,
+                differences: vec!["x".into()],
+            }),
+            "the import reported success, but the server did not keep what was sent (sent s, read back nothing: the entity is missing); the baseline was not updated. [ShowKeptCopy { entity: \"Things/A.T\" }] shows what the server kept; it differs at x"
+        );
+        let unverified = described(PushError::Unverified {
+            entity: key(),
+            source: ServerError::InvalidUrl("u".into()),
+        });
+        assert!(
+            unverified.contains("was not updated. Run [CheckStatus { entity: \"Things/A.T\" }] once the server answers (")
+                && unverified.ends_with(')'),
+            "{unverified}"
+        );
+        let unreadable = described(PushError::ReadBackUnreadable {
+            entity: key(),
+            source: NormaliseError::Malformed("m".into()),
+        });
+        assert!(
+            unreadable.contains("was not updated. Run [CheckStatusAndDiff { entity: \"Things/A.T\" }] to inspect it (")
+                && unreadable.ends_with(')'),
+            "{unreadable}"
+        );
+        for error in [
+            PushError::MissingProject("P".into()),
+            PushError::NotKept {
+                entity: key(),
+                sent: "s".into(),
+                read_back: None,
+                differences: Vec::new(),
+            },
+        ] {
+            let text = error.to_string();
+            assert!(!text.contains("twaco ") && !text.contains(" --"), "{text}");
+            assert!(!text.contains('['), "{text}");
+        }
     }
 }

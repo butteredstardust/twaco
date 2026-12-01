@@ -2173,4 +2173,7 @@ pub(crate) const FOOTER: &str = r#"  --project <name>            narrow to one p
   --version                   twaco's version and the commit it was built from
   <command> --help            one command, and its flags
 
-exit: 0 done, 1 a --check found work, 2 failed"#;
+exit: 0 done, 1 a --check found work, 2 failed
+
+A failed command with --json prints one JSON value on stdout when it printed none itself:
+{"ok": false, "exit": <code>, "error": "<message>"}"#;

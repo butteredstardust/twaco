@@ -52,7 +52,7 @@ pub(crate) fn lint(solution: &Solution, args: &Lint) -> u8 {
         [] => None,
         [entity] => Some(entity.as_str()),
         _ => {
-            eprintln!("lint: --entity takes one Collection/Name glob");
+            errln!("lint: --entity takes one Collection/Name glob");
             return FAILED;
         }
     };
@@ -60,10 +60,10 @@ pub(crate) fn lint(solution: &Solution, args: &Lint) -> u8 {
         return match lint_report::explain(solution, id) {
             Ok(explained) => {
                 for rule in explained {
-                    println!("{} ({}): {}", rule.id, rule.gate, rule.summary);
-                    println!("severity here: {} (from {})", rule.severity, rule.origin);
+                    outln!("{} ({}): {}", rule.id, rule.gate, rule.summary);
+                    outln!("severity here: {} (from {})", rule.severity, rule.origin);
                     if rule.advisory {
-                        println!(
+                        outln!(
                             "`check` reports it without failing: [gates] advisory names {}",
                             rule.gate
                         );
@@ -72,7 +72,7 @@ pub(crate) fn lint(solution: &Solution, args: &Lint) -> u8 {
                 OK
             }
             Err(error) => {
-                eprintln!("lint: {error}");
+                errln!("lint: {error}");
                 FAILED
             }
         };
@@ -80,16 +80,18 @@ pub(crate) fn lint(solution: &Solution, args: &Lint) -> u8 {
     if args.print_config {
         let config = lint_report::effective_config(solution, entity, args.service.as_deref());
         if args.json.json {
-            println!(
+            outln!(
                 "{}",
                 serde_json::to_string(&config).expect("config serialises")
             );
         } else {
             let width = config.iter().map(|rule| rule.rule.len()).max().unwrap_or(0);
             for rule in config {
-                println!(
+                outln!(
                     "{:<width$} = \"{}\"  # {}",
-                    rule.rule, rule.severity, rule.origin
+                    rule.rule,
+                    rule.severity,
+                    rule.origin
                 );
             }
         }
@@ -103,7 +105,7 @@ pub(crate) fn lint(solution: &Solution, args: &Lint) -> u8 {
     let report = match lint_report::run(solution, &request) {
         Ok(report) => report,
         Err(error) => {
-            eprintln!("lint: {error}");
+            errln!("lint: {error}");
             return FAILED;
         }
     };
@@ -115,27 +117,34 @@ pub(crate) fn lint(solution: &Solution, args: &Lint) -> u8 {
     let warnings = report.findings.len() - errors;
     for finding in &report.findings {
         if args.json.json {
-            println!(
+            outln!(
                 "{}",
                 serde_json::to_string(finding).expect("finding serialises")
             );
         } else if finding.line == 0 {
-            println!(
+            outln!(
                 "{} [{}] {}: {}",
-                finding.file, finding.rule, finding.severity, finding.message
+                finding.file,
+                finding.rule,
+                finding.severity,
+                finding.message
             );
         } else {
-            println!(
+            outln!(
                 "{}:{} [{}] {}: {}",
-                finding.file, finding.line, finding.rule, finding.severity, finding.message
+                finding.file,
+                finding.line,
+                finding.rule,
+                finding.severity,
+                finding.message
             );
         }
     }
     if !args.json.json {
         if report.findings.is_empty() {
-            println!("no findings in {} script(s)", report.examined);
+            outln!("no findings in {} script(s)", report.examined);
         } else {
-            println!(
+            outln!(
                 "{errors} error(s), {warnings} warning(s) in {} script(s)",
                 report.examined
             );
@@ -153,7 +162,7 @@ fn fix_headers(solution: &Solution, args: &FixHeaders) -> u8 {
         [] => None,
         [entity] => Some(entity.clone()),
         _ => {
-            eprintln!("lint fix-headers: --entity takes one Collection/Name glob");
+            errln!("lint fix-headers: --entity takes one Collection/Name glob");
             return FAILED;
         }
     };
@@ -170,12 +179,12 @@ fn fix_headers(solution: &Solution, args: &FixHeaders) -> u8 {
     let outcome = match result {
         Ok(outcome) => outcome,
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
     if args.json.json {
-        println!(
+        outln!(
             "{}",
             serde_json::json!({
                 "apply": apply,
@@ -189,23 +198,23 @@ fn fix_headers(solution: &Solution, args: &FixHeaders) -> u8 {
         for script in &outcome.scripts {
             if !script.changes.is_empty() {
                 let verb = if apply { "fixed" } else { "would fix" };
-                println!("{verb} {}: {}", script.file, script.changes.join("; "));
+                outln!("{verb} {}: {}", script.file, script.changes.join("; "));
             }
             for why in &script.not_fixable {
-                println!("  {}: not fixed here, {why}", script.file);
+                outln!("  {}: not fixed here, {why}", script.file);
             }
         }
         for why in &outcome.failed {
-            eprintln!("{} {why}", style::prefix());
+            errln!("{} {why}", style::prefix());
         }
         let changed = outcome.changed();
         match (changed, apply) {
-            (0, _) => println!("{} header(s) match their definitions", outcome.examined),
-            (_, false) => println!(
+            (0, _) => outln!("{} header(s) match their definitions", outcome.examined),
+            (_, false) => outln!(
                 "{changed} of {} header(s) to fix; --apply writes them",
                 outcome.examined
             ),
-            (_, true) => println!(
+            (_, true) => outln!(
                 "fixed {changed} of {} header(s); synced {} entity file(s)",
                 outcome.examined,
                 outcome.synced.len()

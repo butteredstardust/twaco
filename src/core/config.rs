@@ -712,6 +712,18 @@ fn check_contained(what: &'static str, value: &str) -> Result<(), ConfigError> {
 }
 
 impl Solution {
+    /// Spell a path as twaco.toml does: relative to the root, without a leading `./`, and `.`
+    /// for the root itself. Adapters use it where both must print one spelling.
+    pub fn relative_dotted(&self, path: &Path) -> String {
+        let text = self.relative(path);
+        let text = text.trim_start_matches("./");
+        if text.is_empty() || text == "." {
+            ".".to_string()
+        } else {
+            text.to_string()
+        }
+    }
+
     /// `path` as `/`-separated text, relative to the solution root when it is under it: the
     /// form every report and tool result shows.
     pub fn relative(&self, path: &Path) -> String {

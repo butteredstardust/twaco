@@ -1,0 +1,6 @@
+# Output goes through `out!`, `outln!`, `errln!` and `err!` in src/cli/output.rs. They track
+# stdout so a failed `--json` command still prints one JSON value.
+disallowed-macros = [
+    { path = "std::println", reason = "use outln! from src/cli/output.rs; it tracks stdout" },
+    { path = "std::print", reason = "use out! from src/cli/output.rs; it tracks stdout" },
+]

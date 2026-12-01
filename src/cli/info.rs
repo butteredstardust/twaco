@@ -16,17 +16,17 @@ pub(crate) fn write_agent_files(solution: &Solution) -> u8 {
     match twaco::core::init::write_agent_files(&solution.root, &solution.solution.name, &projects) {
         Ok(changes) => {
             for change in changes {
-                println!("{}: {}", change.file, change.action);
+                outln!("{}: {}", change.file, change.action);
             }
             if twaco::core::gitignore::in_git_work_tree(&solution.root) {
                 match twaco::core::gitignore::add_missing(&solution.root) {
                     Ok(added) if added.is_empty() => {}
-                    Ok(added) => println!(
+                    Ok(added) => outln!(
                         "added {} line(s) to .gitignore: twaco's local state, backups included, is never committed",
                         added.len()
                     ),
                     Err(error) => {
-                        eprintln!("{} .gitignore: {error}", style::prefix());
+                        errln!("{} .gitignore: {error}", style::prefix());
                         return FAILED;
                     }
                 }
@@ -34,7 +34,7 @@ pub(crate) fn write_agent_files(solution: &Solution) -> u8 {
             OK
         }
         Err(error) => {
-            eprintln!("{} agent files: {error}", style::prefix());
+            errln!("{} agent files: {error}", style::prefix());
             FAILED
         }
     }
@@ -57,7 +57,7 @@ pub(crate) fn update_cmd(parsed: &Update) -> u8 {
     let manifest = match update::manifest(&web, update::MANIFEST_URL, update::PUBLIC_KEY) {
         Ok(manifest) => manifest,
         Err(error) => {
-            eprintln!("{} update: {error}", style::prefix());
+            errln!("{} update: {error}", style::prefix());
             return FAILED;
         }
     };
@@ -65,27 +65,27 @@ pub(crate) fn update_cmd(parsed: &Update) -> u8 {
     // this twaco is current.
     if let Some(cache) = update::cache_file() {
         if let Err(error) = update::accept(&cache, &manifest.version) {
-            eprintln!("{} update: {error}", style::prefix());
+            errln!("{} update: {error}", style::prefix());
             return FAILED;
         }
     }
     if !update::is_newer(&manifest.version, current) {
-        println!("twaco {current} is the latest release");
+        outln!("twaco {current} is the latest release");
         return OK;
     }
-    println!(
+    outln!(
         "twaco {} is available (this is {current})",
         manifest.version
     );
     if !manifest.notes.trim().is_empty() {
-        println!("\n{}\n", manifest.notes.trim());
+        outln!("\n{}\n", manifest.notes.trim());
     }
     // The real file, not a link to it: a link is replaced by a file otherwise. dunce leaves out
     // Windows' `\\?\` prefix wherever the path does not need it, so messages show a plain path.
     let exe = match std::env::current_exe().and_then(dunce::canonicalize) {
         Ok(exe) => exe,
         Err(error) => {
-            eprintln!(
+            errln!(
                 "{} update: cannot find this executable: {error}",
                 style::prefix()
             );
@@ -97,8 +97,8 @@ pub(crate) fn update_cmd(parsed: &Update) -> u8 {
     let owner = update::owner(&exe, appimage.as_deref());
     if !parsed.apply.apply {
         match owner {
-            Some(why) => println!("nothing installed; {why}"),
-            None => println!(
+            Some(why) => outln!("nothing installed; {why}"),
+            None => outln!(
                 "nothing installed; `twaco update --apply` replaces {}",
                 exe.display()
             ),
@@ -106,18 +106,18 @@ pub(crate) fn update_cmd(parsed: &Update) -> u8 {
         return OK;
     }
     if let Some(why) = owner {
-        eprintln!("{} update: {why}", style::prefix());
+        errln!("{} update: {why}", style::prefix());
         return FAILED;
     }
     let installed = update::download(&web, &manifest, update::TARGET, update::PUBLIC_KEY)
         .and_then(|binary| update::install(&binary, &exe));
     match installed {
         Ok(()) => {
-            println!("installed twaco {} at {}", manifest.version, exe.display());
+            outln!("installed twaco {} at {}", manifest.version, exe.display());
             OK
         }
         Err(error) => {
-            eprintln!("{} update: {error}", style::prefix());
+            errln!("{} update: {error}", style::prefix());
             FAILED
         }
     }
@@ -148,13 +148,13 @@ pub(crate) fn guide_cmd(parsed: &Guide) -> u8 {
         Ok(solution) => Some(solution),
         Err(twaco::core::config::ConfigError::NotFound { .. }) => None,
         Err(error) => {
-            eprintln!("{} guide: {error}", style::prefix());
+            errln!("{} guide: {error}", style::prefix());
             return FAILED;
         }
     };
     let (topics, problems) = guide::topics(solution.as_ref());
     for problem in &problems {
-        eprintln!("{} guide: {problem}", style::prefix());
+        errln!("{} guide: {problem}", style::prefix());
     }
     let result: Result<(), String> = (|| {
         if let Some(query) = parsed.search.as_ref() {
@@ -173,7 +173,7 @@ pub(crate) fn guide_cmd(parsed: &Guide) -> u8 {
             let hits = guide::search(&topics, &query, limit);
             for hit in &hits {
                 if parsed.json.json {
-                    println!(
+                    outln!(
                         "{}",
                         serde_json::json!({ "topic": hit.topic, "section": hit.heading, "matched": hit.matched, "of": hit.of, "line": hit.line })
                     );
@@ -183,19 +183,21 @@ pub(crate) fn guide_cmd(parsed: &Guide) -> u8 {
                     } else {
                         hit.heading.as_str()
                     };
-                    println!(
+                    outln!(
                         "{}: {heading}  [{}/{} words]",
-                        hit.topic, hit.matched, hit.of
+                        hit.topic,
+                        hit.matched,
+                        hit.of
                     );
                     if !hit.line.is_empty() {
-                        println!("    {}", hit.line);
+                        outln!("    {}", hit.line);
                     }
                 }
             }
             if hits.is_empty() {
-                eprintln!("nothing matches {query:?}");
+                errln!("nothing matches {query:?}");
             } else if !parsed.json.json {
-                eprintln!("read one: twaco guide <topic> --section \"<heading>\"");
+                errln!("read one: twaco guide <topic> --section \"<heading>\"");
             }
             return Ok(());
         }
@@ -207,7 +209,7 @@ pub(crate) fn guide_cmd(parsed: &Guide) -> u8 {
                     } else {
                         "built in"
                     };
-                    println!(
+                    outln!(
                         "{:<width$}  {:<9} {}",
                         topic.id,
                         origin,
@@ -215,21 +217,19 @@ pub(crate) fn guide_cmd(parsed: &Guide) -> u8 {
                         width = topics.iter().map(|t| t.id.len()).max().unwrap_or(0)
                     );
                 }
-                eprintln!(
-                    "read one: twaco guide <topic>; search all: twaco guide --search <words>"
-                );
+                errln!("read one: twaco guide <topic>; search all: twaco guide --search <words>");
                 Ok(())
             }
             [wanted] => {
                 let topic = guide::find(&topics, wanted).map_err(|e| e.to_string())?;
                 match guide::read(topic, parsed.section.as_deref()).map_err(|e| e.to_string())? {
-                    guide::Reading::Text(text) => print!("{text}"),
+                    guide::Reading::Text(text) => out!("{text}"),
                     guide::Reading::Outline { title, headings } => {
-                        println!("# {title}\n");
+                        outln!("# {title}\n");
                         for heading in &headings {
-                            println!("- {heading}");
+                            outln!("- {heading}");
                         }
-                        eprintln!("{} sections; read one: twaco guide {} --section \"<heading or part of it>\"", headings.len(), topic.id);
+                        errln!("{} sections; read one: twaco guide {} --section \"<heading or part of it>\"", headings.len(), topic.id);
                     }
                 }
                 Ok(())
@@ -240,7 +240,7 @@ pub(crate) fn guide_cmd(parsed: &Guide) -> u8 {
     match result {
         Ok(()) => OK,
         Err(why) => {
-            eprintln!("{} guide: {why}", style::prefix());
+            errln!("{} guide: {why}", style::prefix());
             FAILED
         }
     }
@@ -279,7 +279,7 @@ pub(crate) enum HelpVerb {
 pub(crate) fn help_cmd(parsed: &Help) -> u8 {
     use twaco::core::help;
     let (Some(action), rest) = (parsed.action, parsed.operands.as_slice()) else {
-        eprintln!(
+        errln!(
             "{} help needs `search <words>` or `page <page>`",
             style::prefix()
         );
@@ -292,7 +292,7 @@ pub(crate) fn help_cmd(parsed: &Help) -> u8 {
         Ok(solution) => Some(solution),
         Err(twaco::core::config::ConfigError::NotFound { .. }) => None,
         Err(error) => {
-            eprintln!("{} help: {error}", style::prefix());
+            errln!("{} help: {error}", style::prefix());
             return FAILED;
         }
     };
@@ -302,12 +302,12 @@ pub(crate) fn help_cmd(parsed: &Help) -> u8 {
             [page] => match help::page_path(page) {
                 Ok((version, _)) => version,
                 Err(error) => {
-                    eprintln!("{} help: {error}", style::prefix());
+                    errln!("{} help: {error}", style::prefix());
                     return FAILED;
                 }
             },
             _ => {
-                eprintln!("{} help page needs one page: a path such as ThingWorx/Welcome.html, or its address", style::prefix());
+                errln!("{} help page needs one page: a path such as ThingWorx/Welcome.html, or its address", style::prefix());
                 return FAILED;
             }
         },
@@ -322,17 +322,17 @@ pub(crate) fn help_cmd(parsed: &Help) -> u8 {
     ) {
         Ok(version) => version,
         Err(why) => {
-            eprintln!("{} help: {why}", style::prefix());
+            errln!("{} help: {why}", style::prefix());
             return FAILED;
         }
     };
     for note in &notes {
-        eprintln!("{} {note}", style::prefix());
+        errln!("{} {note}", style::prefix());
     }
     let cache = match help::cache_root() {
         Ok(cache) => cache,
         Err(error) => {
-            eprintln!("{} help: {error}", style::prefix());
+            errln!("{} help: {error}", style::prefix());
             return FAILED;
         }
     };
@@ -341,14 +341,14 @@ pub(crate) fn help_cmd(parsed: &Help) -> u8 {
     match action {
         HelpVerb::Search => {
             if rest.is_empty() {
-                eprintln!("{} help search needs words", style::prefix());
+                errln!("{} help search needs words", style::prefix());
                 return FAILED;
             }
             let limit = match parsed.limit.as_ref().map(|n| n.parse::<usize>()) {
                 None => 10,
                 Some(Ok(n)) if n > 0 => n,
                 Some(_) => {
-                    eprintln!(
+                    errln!(
                         "{} help: --limit needs a positive whole number",
                         style::prefix()
                     );
@@ -360,37 +360,39 @@ pub(crate) fn help_cmd(parsed: &Help) -> u8 {
             {
                 Ok(index) => index,
                 Err(error) => {
-                    eprintln!("{} help: {error}", style::prefix());
+                    errln!("{} help: {error}", style::prefix());
                     return FAILED;
                 }
             };
             let found = help::search(&index, &version, &rest.join(" "), limit);
             if parsed.json.json {
                 for hit in &found.hits {
-                    println!(
+                    outln!(
                         "{}",
                         serde_json::json!({ "title": hit.page.title, "path": hit.page.path, "url": hit.url, "summary": hit.page.summary, "score": hit.score })
                     );
                 }
             } else {
                 for hit in &found.hits {
-                    println!(
+                    outln!(
                         "{}
   {}
   {}
 ",
-                        hit.page.title, hit.page.path, hit.page.summary
+                        hit.page.title,
+                        hit.page.path,
+                        hit.page.summary
                     );
                 }
             }
             if !found.unknown.is_empty() {
-                eprintln!(
+                errln!(
                     "{} the {version} help never uses: {}",
                     style::prefix(),
                     found.unknown.join(", ")
                 );
             }
-            eprintln!(
+            errln!(
                 "{} of {} matching page(s) from the ThingWorx Platform {version} help",
                 found.hits.len(),
                 found.matched
@@ -404,12 +406,12 @@ pub(crate) fn help_cmd(parsed: &Help) -> u8 {
                 .and_then(|html| help::read(&html, &version, &path, section))
             {
                 Ok(read) => {
-                    println!("{}", read.markdown);
-                    eprintln!("\nfrom {}", read.url);
+                    outln!("{}", read.markdown);
+                    errln!("\nfrom {}", read.url);
                     OK
                 }
                 Err(error) => {
-                    eprintln!("{} help: {error}", style::prefix());
+                    errln!("{} help: {error}", style::prefix());
                     FAILED
                 }
             }
@@ -454,7 +456,7 @@ pub(crate) enum JavadocVerb {
 pub(crate) fn javadoc_cmd(parsed: &Javadoc) -> u8 {
     use twaco::core::javadoc;
     let (Some(action), rest) = (parsed.action, parsed.operands.as_slice()) else {
-        eprintln!(
+        errln!(
             "{} javadoc needs `search <name>`, `class <Name>` or `service <ref>`",
             style::prefix()
         );
@@ -462,15 +464,15 @@ pub(crate) fn javadoc_cmd(parsed: &Javadoc) -> u8 {
     };
     match action {
         JavadocVerb::Search if rest.is_empty() => {
-            eprintln!("{} javadoc search needs a name", style::prefix());
+            errln!("{} javadoc search needs a name", style::prefix());
             return FAILED;
         }
         JavadocVerb::Class if rest.len() != 1 => {
-            eprintln!("{} javadoc class needs one class name", style::prefix());
+            errln!("{} javadoc class needs one class name", style::prefix());
             return FAILED;
         }
         JavadocVerb::Service if rest.is_empty() => {
-            eprintln!(
+            errln!(
                 "{} javadoc service needs a reference, such as 'Resources[\"InfoTableFunctions\"].Sort'",
                 style::prefix()
             );
@@ -479,13 +481,13 @@ pub(crate) fn javadoc_cmd(parsed: &Javadoc) -> u8 {
         JavadocVerb::Search | JavadocVerb::Class | JavadocVerb::Service => {}
     }
     if parsed.member.is_some() && action != JavadocVerb::Class {
-        eprintln!("{} javadoc: --member is only for `class`", style::prefix());
+        errln!("{} javadoc: --member is only for `class`", style::prefix());
         return FAILED;
     }
     let source = match javadoc_source(parsed) {
         Ok(source) => source,
         Err(error) => {
-            eprintln!("{} javadoc: {error}", style::prefix());
+            errln!("{} javadoc: {error}", style::prefix());
             return FAILED;
         }
     };
@@ -494,7 +496,7 @@ pub(crate) fn javadoc_cmd(parsed: &Javadoc) -> u8 {
         return match javadoc::read_service_at(&fetch, &rest.join(" "), &|path| source.url(path)) {
             Ok(found) => {
                 if parsed.json.json {
-                    println!(
+                    outln!(
                         "{}",
                         serde_json::json!({
                             "version": source.version(), "asked": found.asked,
@@ -505,22 +507,22 @@ pub(crate) fn javadoc_cmd(parsed: &Javadoc) -> u8 {
                         })
                     );
                 } else {
-                    println!("{}", found.reading.markdown);
+                    outln!("{}", found.reading.markdown);
                     let inherited = if found.inherited { ", inherited" } else { "" };
-                    eprintln!(
+                    errln!(
                         "{} is declared in {}{inherited}; from {}",
                         found.asked,
                         found.declared_in,
                         source.display(&found.reading.path)
                     );
                     if let Some(note) = &found.note {
-                        eprintln!("note: {note}");
+                        errln!("note: {note}");
                     }
                 }
                 OK
             }
             Err(error) => {
-                eprintln!("{} javadoc: {error}", style::prefix());
+                errln!("{} javadoc: {error}", style::prefix());
                 FAILED
             }
         };
@@ -528,7 +530,7 @@ pub(crate) fn javadoc_cmd(parsed: &Javadoc) -> u8 {
     let types = match fetch(javadoc::TYPE_INDEX) {
         Ok(bytes) => bytes,
         Err(error) => {
-            eprintln!("{} javadoc: {error}", style::prefix());
+            errln!("{} javadoc: {error}", style::prefix());
             return FAILED;
         }
     };
@@ -539,7 +541,7 @@ pub(crate) fn javadoc_cmd(parsed: &Javadoc) -> u8 {
                 None => 10,
                 Some(Ok(n)) if n > 0 => n,
                 Some(_) => {
-                    eprintln!(
+                    errln!(
                         "{} javadoc: --limit needs a positive whole number",
                         style::prefix()
                     );
@@ -549,7 +551,7 @@ pub(crate) fn javadoc_cmd(parsed: &Javadoc) -> u8 {
             let members = match fetch(javadoc::MEMBER_INDEX) {
                 Ok(bytes) => bytes,
                 Err(error) => {
-                    eprintln!("{} javadoc: {error}", style::prefix());
+                    errln!("{} javadoc: {error}", style::prefix());
                     return FAILED;
                 }
             };
@@ -559,14 +561,14 @@ pub(crate) fn javadoc_cmd(parsed: &Javadoc) -> u8 {
             ) {
                 Ok(index) => index,
                 Err(error) => {
-                    eprintln!("{} javadoc: {error}", style::prefix());
+                    errln!("{} javadoc: {error}", style::prefix());
                     return FAILED;
                 }
             };
             let hits = javadoc::search(&index, &rest.join(" "), limit);
             for hit in &hits {
                 if parsed.json.json {
-                    println!(
+                    outln!(
                         "{}",
                         serde_json::json!({
                             "kind": if hit.kind == javadoc::Kind::Class { "class" } else { "member" },
@@ -575,10 +577,10 @@ pub(crate) fn javadoc_cmd(parsed: &Javadoc) -> u8 {
                         })
                     );
                 } else {
-                    println!("{}", hit.display());
+                    outln!("{}", hit.display());
                 }
             }
-            eprintln!(
+            errln!(
                 "{} result(s) from the ThingWorx Platform API {} Javadoc",
                 hits.len(),
                 source.version()
@@ -592,21 +594,21 @@ pub(crate) fn javadoc_cmd(parsed: &Javadoc) -> u8 {
             ) {
                 Ok(index) => index,
                 Err(error) => {
-                    eprintln!("{} javadoc: {error}", style::prefix());
+                    errln!("{} javadoc: {error}", style::prefix());
                     return FAILED;
                 }
             };
             let class = match javadoc::find_class(&index, &rest[0]) {
                 Ok(class) => class,
                 Err(error) => {
-                    eprintln!("{} javadoc: {error}", style::prefix());
+                    errln!("{} javadoc: {error}", style::prefix());
                     return FAILED;
                 }
             };
             let path = match javadoc::class_path(&class) {
                 Ok(path) => path,
                 Err(error) => {
-                    eprintln!("{} javadoc: {error}", style::prefix());
+                    errln!("{} javadoc: {error}", style::prefix());
                     return FAILED;
                 }
             };
@@ -616,7 +618,7 @@ pub(crate) fn javadoc_cmd(parsed: &Javadoc) -> u8 {
             }) {
                 Ok(read) => {
                     if parsed.json.json {
-                        println!(
+                        outln!(
                             "{}",
                             serde_json::json!({
                                 "version": source.version(), "title": read.title, "path": read.path,
@@ -624,13 +626,13 @@ pub(crate) fn javadoc_cmd(parsed: &Javadoc) -> u8 {
                             })
                         );
                     } else {
-                        println!("{}", read.markdown);
-                        eprintln!("from {}", source.display(&read.path));
+                        outln!("{}", read.markdown);
+                        errln!("from {}", source.display(&read.path));
                     }
                     OK
                 }
                 Err(error) => {
-                    eprintln!("{} javadoc: {error}", style::prefix());
+                    errln!("{} javadoc: {error}", style::prefix());
                     FAILED
                 }
             }
@@ -685,25 +687,25 @@ pub(crate) fn settings_cmd(solution: &Solution, args: &Settings) -> u8 {
     let client = match profile::load(&solution.root, profile_name) {
         Ok(profile) => server::Client::new(profile),
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
     let print_table = |subsystem: &str, table: &settings::Table| {
-        println!("{subsystem}.{}", table.name);
+        outln!("{subsystem}.{}", table.name);
         if table.rows.is_empty() {
-            println!("  (no rows)");
+            outln!("  (no rows)");
         }
         for (index, row) in table.rows.iter().enumerate() {
             if table.rows.len() > 1 {
-                println!("  row {}", index + 1);
+                outln!("  row {}", index + 1);
             }
             for field in &table.fields {
                 let value = row
                     .get(&field.name)
                     .map(settings::shown)
                     .unwrap_or_default();
-                println!("  {:<40} {:<24} {}", field.name, value, field.description);
+                outln!("  {:<40} {:<24} {}", field.name, value, field.description);
             }
         }
     };
@@ -714,12 +716,12 @@ pub(crate) fn settings_cmd(solution: &Solution, args: &Settings) -> u8 {
             for f in &found {
                 let values: Vec<String> = f.values.iter().map(settings::shown).collect();
                 if args.json.json {
-                    println!(
+                    outln!(
                         "{}",
                         serde_json::json!({ "subsystem": f.subsystem, "table": f.table, "setting": f.field.name, "type": f.field.base_type, "values": f.values, "description": f.field.description })
                     );
                 } else {
-                    println!(
+                    outln!(
                         "{}.{}.{} = {}  ({})",
                         f.subsystem,
                         f.table,
@@ -729,7 +731,7 @@ pub(crate) fn settings_cmd(solution: &Solution, args: &Settings) -> u8 {
                     );
                 }
             }
-            eprintln!("{} setting(s) match {text:?}", found.len());
+            errln!("{} setting(s) match {text:?}", found.len());
             return Ok(());
         }
         let names = settings::Remote::subsystems(&client).map_err(|e| e.to_string())?;
@@ -743,19 +745,19 @@ pub(crate) fn settings_cmd(solution: &Solution, args: &Settings) -> u8 {
                 } in &all
                 {
                     if args.json.json {
-                        println!(
+                        outln!(
                             "{}",
                             serde_json::json!({ "subsystem": name, "running": running, "tables": tables })
                         );
                     } else {
-                        println!(
+                        outln!(
                             "{name:<34} {:<8} {}",
                             if *running { "running" } else { "stopped" },
                             tables.join(", ")
                         );
                     }
                 }
-                eprintln!("{} subsystem(s)", all.len());
+                errln!("{} subsystem(s)", all.len());
                 Ok(())
             }
             [subsystem, rest @ ..] if rest.len() <= 1 => {
@@ -765,7 +767,7 @@ pub(crate) fn settings_cmd(solution: &Solution, args: &Settings) -> u8 {
                     .map_err(|e| e.to_string())?;
                 for table in chosen {
                     if args.json.json {
-                        println!("{}", settings::table_json(&read.name, table));
+                        outln!("{}", settings::table_json(&read.name, table));
                     } else {
                         print_table(&read.name, table);
                     }
@@ -778,7 +780,7 @@ pub(crate) fn settings_cmd(solution: &Solution, args: &Settings) -> u8 {
     match result {
         Ok(()) => OK,
         Err(why) => {
-            eprintln!("{} settings: {why}", style::prefix());
+            errln!("{} settings: {why}", style::prefix());
             FAILED
         }
     }
@@ -799,28 +801,28 @@ pub(crate) struct Trace {
 /// `twaco trace <Entity>.<Service>`: how each caller uses a service. Read-only and offline.
 pub(crate) fn trace_cmd(solution: &Solution, args: &Trace) -> u8 {
     let [service] = args.operands.as_slice() else {
-        eprintln!("{} trace needs one <Entity>.<Service>", style::prefix());
+        errln!("{} trace needs one <Entity>.<Service>", style::prefix());
         return FAILED;
     };
     if args.params.len() > 1 {
-        eprintln!("{} give --param once", style::prefix());
+        errln!("{} give --param once", style::prefix());
         return FAILED;
     }
     let param = args.params.first().map(String::as_str);
     match twaco::core::trace::run(solution, service, param) {
         Ok(trace) if args.json.json => {
-            println!(
+            outln!(
                 "{}",
                 serde_json::to_string_pretty(&trace).expect("a trace serialises")
             );
             OK
         }
         Ok(trace) => {
-            print!("{}", twaco::core::trace::render(&trace));
+            out!("{}", twaco::core::trace::render(&trace));
             OK
         }
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             FAILED
         }
     }
@@ -855,21 +857,21 @@ pub(crate) struct Impact {
 /// reads the solution into the index and asks it, and with `--server` the server as well.
 pub(crate) fn impact_cmd(solution: &Solution, args: &Impact) -> u8 {
     let [entity] = args.operands.as_slice() else {
-        eprintln!(
+        errln!(
             "{} impact needs one <entity>, such as Acme.Orders.Manager",
             style::prefix()
         );
         return FAILED;
     };
     if args.json.json && args.dot {
-        eprintln!(
+        errln!(
             "{} --json and --dot are different outputs; pick one",
             style::prefix()
         );
         return FAILED;
     }
     if args.server && args.dot {
-        eprintln!(
+        errln!(
             "{} --dot draws the repository's graph only; --server adds to the text and --json reports",
             style::prefix()
         );
@@ -880,7 +882,7 @@ pub(crate) fn impact_cmd(solution: &Solution, args: &Impact) -> u8 {
         Some(word) => match Confidence::parse(word) {
             Some(confidence) => confidence,
             None => {
-                eprintln!(
+                errln!(
                     "{} --min-confidence is structural, resolved or review, not {word:?}",
                     style::prefix()
                 );
@@ -893,7 +895,7 @@ pub(crate) fn impact_cmd(solution: &Solution, args: &Impact) -> u8 {
         Some(text) => match text.parse::<usize>() {
             Ok(depth) if depth > 0 => Some(depth),
             _ => {
-                eprintln!(
+                errln!(
                     "{} --depth is a positive whole number, not {text:?}",
                     style::prefix()
                 );
@@ -911,7 +913,7 @@ pub(crate) fn impact_cmd(solution: &Solution, args: &Impact) -> u8 {
         match profile::load(&solution.root, args.profile.name()) {
             Ok(profile) => Some(server::Client::new(profile)),
             Err(error) => {
-                eprintln!("{} {error}", style::prefix());
+                errln!("{} {error}", style::prefix());
                 return FAILED;
             }
         }
@@ -924,20 +926,20 @@ pub(crate) fn impact_cmd(solution: &Solution, args: &Impact) -> u8 {
     let report = match impact::run_with(solution, &request, remote) {
         Ok(report) => report,
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
     if args.json.json {
         let value = report.to_json(args.detail.detail);
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&value).expect("a report serialises")
         );
     } else if args.dot {
-        print!("{}", impact::render_dot(&report));
+        out!("{}", impact::render_dot(&report));
     } else {
-        print!("{}", impact::render_text(&report, args.detail.detail));
+        out!("{}", impact::render_text(&report, args.detail.detail));
     }
     OK
 }
@@ -962,7 +964,7 @@ pub(crate) struct Unused {
 pub(crate) fn unused_cmd(solution: &Solution, args: &Unused) -> u8 {
     let fields = args.fields;
     if fields && (args.min_confidence.is_some() || args.collection.is_some()) {
-        eprintln!(
+        errln!(
             "{} --fields cannot be used with --collection or --min-confidence",
             style::prefix()
         );
@@ -971,12 +973,12 @@ pub(crate) fn unused_cmd(solution: &Solution, args: &Unused) -> u8 {
     if fields {
         let report = unused::fields(solution);
         if args.json.json {
-            println!(
+            outln!(
                 "{}",
                 serde_json::to_string_pretty(&report).expect("a report serialises")
             );
         } else {
-            print!("{}", unused::render_fields(&report));
+            out!("{}", unused::render_fields(&report));
         }
         return OK;
     }
@@ -985,7 +987,7 @@ pub(crate) fn unused_cmd(solution: &Solution, args: &Unused) -> u8 {
         Some(word) => match Confidence::parse(word) {
             Some(confidence) => confidence,
             None => {
-                eprintln!(
+                errln!(
                     "{} --min-confidence is structural, resolved or review, not {word:?}",
                     style::prefix()
                 );
@@ -996,7 +998,7 @@ pub(crate) fn unused_cmd(solution: &Solution, args: &Unused) -> u8 {
     let collection = args.collection.clone();
     if let Some(name) = &collection {
         if !unused::JUDGED.contains(&name.as_str()) {
-            eprintln!(
+            errln!(
                 "{} --collection is one of {}, not {name:?}",
                 style::prefix(),
                 unused::JUDGED.join(", ")
@@ -1007,12 +1009,12 @@ pub(crate) fn unused_cmd(solution: &Solution, args: &Unused) -> u8 {
     let report = unused::run(solution, &unused::Request { min, collection });
     if args.json.json {
         let value = report.to_json(args.detail.detail);
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&value).expect("a report serialises")
         );
     } else {
-        print!("{}", unused::render_text(&report, args.detail.detail));
+        out!("{}", unused::render_text(&report, args.detail.detail));
     }
     OK
 }
@@ -1036,18 +1038,18 @@ pub(crate) struct Docs {
 /// The solution written down. Offline; with `--out` it writes exactly one file.
 pub(crate) fn docs_cmd(solution: &Solution, args: &Docs) -> u8 {
     if args.force && args.out.is_none() {
-        eprintln!("{} --force only applies to --out", style::prefix());
+        errln!("{} --force only applies to --out", style::prefix());
         return FAILED;
     }
     if args.check && args.out.is_none() {
-        eprintln!(
+        errln!(
             "{} --check needs --out <file>: the document to compare",
             style::prefix()
         );
         return FAILED;
     }
     if args.check && args.force {
-        eprintln!(
+        errln!(
             "{} --check writes nothing; leave out --force",
             style::prefix()
         );
@@ -1064,14 +1066,14 @@ pub(crate) fn docs_cmd(solution: &Solution, args: &Docs) -> u8 {
         docs::render_markdown(&document, detail)
     };
     match &args.out {
-        None => print!("{text}"),
+        None => out!("{text}"),
         Some(path) if args.check => {
             let format = if args.json.json { " --json" } else { "" };
             let detail = if detail { " --detail" } else { "" };
             match docs::is_current(path, &text) {
-                Ok(true) => println!("{} is up to date", path.display()),
+                Ok(true) => outln!("{} is up to date", path.display()),
                 Ok(false) if !path.exists() => {
-                    println!(
+                    outln!(
                         "{} does not exist; write it with `twaco docs{detail}{format} --out {}`",
                         path.display(),
                         path.display()
@@ -1079,7 +1081,7 @@ pub(crate) fn docs_cmd(solution: &Solution, args: &Docs) -> u8 {
                     return DRIFT;
                 }
                 Ok(false) => {
-                    println!(
+                    outln!(
                         "{} is out of date; regenerate it with `twaco docs{detail}{format} --out {} --force`",
                         path.display(),
                         path.display()
@@ -1087,17 +1089,17 @@ pub(crate) fn docs_cmd(solution: &Solution, args: &Docs) -> u8 {
                     return DRIFT;
                 }
                 Err(error) => {
-                    eprintln!("{} docs: {error}", style::prefix());
+                    errln!("{} docs: {error}", style::prefix());
                     return FAILED;
                 }
             }
         }
         Some(path) => {
             if let Err(error) = docs::write(path, &text, args.force) {
-                eprintln!("{} docs: {error}", style::prefix());
+                errln!("{} docs: {error}", style::prefix());
                 return FAILED;
             }
-            println!("{} bytes to {}", text.len(), path.display());
+            outln!("{} bytes to {}", text.len(), path.display());
         }
     }
     OK
@@ -1121,7 +1123,7 @@ pub(crate) struct Catalog {
 
 pub(crate) fn catalog_cmd(solution: &Solution, args: &Catalog) -> u8 {
     if args.operands.len() > 1 {
-        eprintln!(
+        errln!(
             "{} catalog takes at most one entity, Entity.Service or service name",
             style::prefix()
         );
@@ -1136,12 +1138,12 @@ pub(crate) fn catalog_cmd(solution: &Solution, args: &Catalog) -> u8 {
     let result = match catalog::build(solution, query) {
         Ok(result) => result,
         Err(error) => {
-            eprintln!("{} catalog: {error}", style::prefix());
+            errln!("{} catalog: {error}", style::prefix());
             return FAILED;
         }
     };
     for skipped in &result.skipped {
-        eprintln!("{} skipped {skipped}", style::prefix());
+        errln!("{} skipped {skipped}", style::prefix());
     }
     for entity in &result.entities {
         if !args.json.json {
@@ -1165,9 +1167,12 @@ pub(crate) fn catalog_cmd(solution: &Solution, args: &Catalog) -> u8 {
                 .as_deref()
                 .map(|name| format!(" [extension {name}]"))
                 .unwrap_or_default();
-            println!(
+            outln!(
                 "{}/{}{}{}",
-                entity.collection, entity.name, extension, notes
+                entity.collection,
+                entity.name,
+                extension,
+                notes
             );
         }
         for service in &entity.services {
@@ -1191,7 +1196,7 @@ pub(crate) fn catalog_cmd(solution: &Solution, args: &Catalog) -> u8 {
                 if args.body {
                     line["body"] = serde_json::json!(service.body);
                 }
-                println!("{line}");
+                outln!("{line}");
             } else {
                 let parameters = service
                     .parameters
@@ -1224,7 +1229,7 @@ pub(crate) fn catalog_cmd(solution: &Solution, args: &Catalog) -> u8 {
                             .join(" ")
                     )
                 };
-                println!(
+                outln!(
                     "  {}({}) -> {}  {}{}",
                     service.name,
                     parameters,
@@ -1239,16 +1244,16 @@ pub(crate) fn catalog_cmd(solution: &Solution, args: &Catalog) -> u8 {
                     match &service.body {
                         Some(body) => {
                             for line in body.lines() {
-                                println!("    {line}");
+                                outln!("    {line}");
                             }
                         }
-                        None => println!("    (no script: not a script service)"),
+                        None => outln!("    (no script: not a script service)"),
                     }
                 }
             }
         }
     }
-    eprintln!(
+    errln!(
         "{} service(s) on {} entities",
         result.service_count(),
         result.entities.len()
@@ -1278,7 +1283,7 @@ pub(crate) struct Url {
 
 pub(crate) fn url_cmd(solution: &Solution, args: &Url) -> u8 {
     let [entity] = args.operands.as_slice() else {
-        eprintln!("{} url needs one entity name", style::prefix());
+        errln!("{} url needs one entity name", style::prefix());
         return FAILED;
     };
     match twaco::core::composer::entity_url(
@@ -1289,14 +1294,14 @@ pub(crate) fn url_cmd(solution: &Solution, args: &Url) -> u8 {
     ) {
         Ok(url) => {
             if args.json.json {
-                println!("{}", serde_json::json!({"url": url}));
+                outln!("{}", serde_json::json!({"url": url}));
             } else {
-                println!("{url}");
+                outln!("{url}");
             }
             OK
         }
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             FAILED
         }
     }

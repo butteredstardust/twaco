@@ -22,6 +22,9 @@ before changing code; it names the principles and where everything lives.
 - **Logs go to stderr or a file, never stdout.** MCP speaks JSON-RPC on stdout. A log field never
   holds a header, a request or response body, a profile field, an environment variable, MCP tool
   `arguments` or an unscrubbed server URL.
+- **CLI output goes through `out!`, `outln!` and `errln!`** (`src/cli/output.rs`), never `println!`.
+  Clippy refuses `println!` and `print!`. The macros let a failed `--json` command print its one JSON
+  envelope on stdout. Warnings and progress use `eprintln!`.
 - **Behaviour lives in `src/core/`.** `src/main.rs` with `src/cli/`, and `src/mcp/`, parse, call and print. A
   feature exists in both, or there is a reason it does not.
 - **Page specs and commands build mashups alike.** A layout fix or element added to

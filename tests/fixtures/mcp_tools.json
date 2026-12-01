@@ -3469,9 +3469,18 @@
         "not_applied",
         "reverts_not_applied",
         "unmapped",
+        "reverts",
+        "services",
+        "unmatched_services",
+        "new",
+        "absent",
+        "changed",
+        "type_changes",
+        "retyped_arguments",
+        "retyped_defaults",
+        "identical",
         "base",
         "entities",
-        "services",
         "next"
       ],
       "properties": {
@@ -3496,12 +3505,51 @@
           "type": "array",
           "items": true
         },
-        "base": true,
-        "entities": {
+        "reverts": {
+          "description": "The report this apply started from, in the shape `adopt_report` returns.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "services": {
           "type": "array",
           "items": true
         },
-        "services": {
+        "unmatched_services": {
+          "type": "array",
+          "items": true
+        },
+        "new": {
+          "type": "array",
+          "items": true
+        },
+        "absent": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "changed": {
+          "type": "array",
+          "items": true
+        },
+        "type_changes": {
+          "type": "array",
+          "items": true
+        },
+        "retyped_arguments": {
+          "type": "array",
+          "items": true
+        },
+        "retyped_defaults": {
+          "type": "array",
+          "items": true
+        },
+        "identical": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "base": true,
+        "entities": {
           "type": "array",
           "items": true
         },

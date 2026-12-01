@@ -2239,20 +2239,22 @@ fn a_refused_import_that_names_an_entity_says_how_to_leave_it_out() {
     };
     let error = run_test(&remote, &MemoryBaseline::default(), &projects, true, false).unwrap_err();
     let text = error.to_string();
-    assert!(
-        text.contains("`--exclude Things/A.Short.Longer --with-dependents`"),
-        "{text}"
+    assert_eq!(
+        error.steps(),
+        [&DeployStep::LeaveOut {
+            entity: "Things/A.Short.Longer".to_string()
+        }]
     );
+    assert!(!text.contains("--"), "{text}");
+    assert!(!text.contains("twaco "), "{text}");
 
     let quiet = Fake {
         fail_import: Some("A.xml".to_string()),
         import_failures: vec!["Failed to connect to [kafka:9092]".to_string()],
         ..Fake::default()
     };
-    let text = run_test(&quiet, &MemoryBaseline::default(), &projects, true, false)
-        .unwrap_err()
-        .to_string();
-    assert!(!text.contains("--with-dependents"), "{text}");
+    let error = run_test(&quiet, &MemoryBaseline::default(), &projects, true, false).unwrap_err();
+    assert!(error.steps().is_empty(), "{error}");
 }
 
 #[test]
@@ -2263,12 +2265,12 @@ fn a_406_body_alone_names_the_refused_entity_without_server_logs() {
         import_body: Some("Invalid Queue Provider Acme.Queue".into()),
         ..Fake::default()
     };
-    let text = run_test(&remote, &MemoryBaseline::default(), &projects, true, false)
-        .unwrap_err()
-        .to_string();
-    assert!(
-        text.contains("--exclude Things/Acme.Queue --with-dependents"),
-        "{text}"
+    let error = run_test(&remote, &MemoryBaseline::default(), &projects, true, false).unwrap_err();
+    assert_eq!(
+        error.steps(),
+        [&DeployStep::LeaveOut {
+            entity: "Things/Acme.Queue".to_string()
+        }]
     );
 }
 
@@ -2340,4 +2342,37 @@ fn template_filled_read_backs_record_distinct_server_baselines_on_deploy() {
         assert!(again.not_kept.is_empty());
         assert_eq!(remote.imports.lock().unwrap().len(), 1);
     }
+}
+
+#[test]
+fn an_unrecorded_import_failure_keeps_the_step_inside_the_failure_text() {
+    let failure = DeployError::Import {
+        project: "Acme".into(),
+        source: Box::new(ServerError::InvalidUrl("x".into())),
+        imported: Vec::new(),
+        notes: Box::new(["reason".to_string(), "put back".to_string()]),
+        steps: Box::new([(
+            1,
+            DeployStep::LeaveOut {
+                entity: "Things/A.Q".into(),
+            },
+        )]),
+        plans: Vec::new(),
+    };
+    let error = DeployError::Unrecorded {
+        failure: Box::new(failure),
+        why: BaselineError::Missing {
+            collection: "Things".into(),
+            name: "A.Q".into(),
+        },
+        imported: Vec::new(),
+    };
+    let word = |step: &DeployStep| match step {
+        DeployStep::LeaveOut { entity } => format!("LEAVE {entity}"),
+    };
+    assert_eq!(
+        error.describe(Some(&word)),
+        "project Acme import failed: invalid server URL: x; reason; LEAVE Things/A.Q; put back; and the baseline for what had imported (nothing) could not be written: no baseline entry for Things/A.Q"
+    );
+    assert!(!error.to_string().contains("LEAVE"));
 }

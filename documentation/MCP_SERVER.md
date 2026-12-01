@@ -278,7 +278,10 @@ These differ on purpose:
 - **`call` plans by default** over MCP and acts on the command line: a person typing `twaco call`
   means it, and twaco cannot tell which services write.
 - **`adopt` is two tools.** `adopt_report` compares and writes nothing; `adopt_apply` writes
-  without a dry run, as one transaction. `reverts` in the report is what `--fail-on-revert` fails on.
+  without a dry run, as one transaction. `reverts` in the report is what `--fail-on-revert` fails
+  on.
+- **`adopt_report`, `adopt_apply` and `twaco adopt --json` share one report shape.** `changed` and
+  `new` are lists of objects. `--detail` or `detail: true` adds each differing node.
 - **A rename applies only with the plan's `plan_digest`**, so an agent cannot apply a plan the
   repository has moved on from.
 - **Files stay in the solution.** A file a tool writes (`export`, `package`, a `config_table`
@@ -291,8 +294,6 @@ These differ on purpose:
   asked for more, as the command line does.
 - **SQL can be given inline** to `db_run`, so an agent needs no temporary file; the command line
   reads a file.
-- **`status` returns what it could read** with `ok: false` and the unreadable files listed,
-  where the command line stops; recording still refuses unless every file was read.
 - **No exit codes, `--json` or update notice.** Every result is JSON with `ok`, and an error has
   a stable `code`; stdout carries only the protocol.
 

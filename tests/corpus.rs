@@ -16,6 +16,9 @@
 //! only a real export proves the design against what ThingWorx really writes, so run those after
 //! touching `scan`, `splice` or a sidecar module.
 
+// The corpus report goes to stdout; only the command line tracks stdout.
+#![allow(clippy::disallowed_macros)]
+
 use std::path::{Path, PathBuf};
 
 use twaco::core::scan::{self, Kind};

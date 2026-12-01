@@ -147,7 +147,7 @@ pub(crate) fn network_cmd(solution: &Solution, command: &Network) -> u8 {
         Network::List(list) => {
             let listing = network::list(solution);
             for failure in &listing.failures {
-                eprintln!(
+                errln!(
                     "{} could not read {}: {}",
                     style::prefix(),
                     failure.path,
@@ -156,15 +156,18 @@ pub(crate) fn network_cmd(solution: &Solution, command: &Network) -> u8 {
             }
             let rows = &listing.rows;
             if list.json.json {
-                println!(
+                outln!(
                     "{}",
                     serde_json::to_string_pretty(rows).expect("network list JSON")
                 );
             } else {
                 for row in rows {
-                    println!(
+                    outln!(
                         "{}  {} connections, {} roots, depth {}",
-                        row.name, row.connections, row.roots, row.depth
+                        row.name,
+                        row.connections,
+                        row.roots,
+                        row.depth
                     );
                 }
             }
@@ -175,7 +178,7 @@ pub(crate) fn network_cmd(solution: &Solution, command: &Network) -> u8 {
                 [name] => (name, None),
                 [name, top] => (name, Some(top.as_str())),
                 _ => {
-                    eprintln!(
+                    errln!(
                         "{} network show needs <Network> and, for one subtree, its top <Thing>",
                         style::prefix()
                     );
@@ -194,33 +197,33 @@ pub(crate) fn network_cmd(solution: &Solution, command: &Network) -> u8 {
             } {
                 Ok(network) => network,
                 Err(error) => {
-                    eprintln!("{} {error}", style::prefix());
+                    errln!("{} {error}", style::prefix());
                     return FAILED;
                 }
             };
             let depth = match show.depth.as_deref().map(str::parse::<usize>).transpose() {
                 Ok(depth) => depth,
                 Err(_) => {
-                    eprintln!("{} --depth must be a non-negative integer", style::prefix());
+                    errln!("{} --depth must be a non-negative integer", style::prefix());
                     return FAILED;
                 }
             };
             let report = match network::show(solution, &network, subtree, depth) {
                 Ok(report) => report,
                 Err(error) => {
-                    eprintln!("{} {error}", style::prefix());
+                    errln!("{} {error}", style::prefix());
                     return FAILED;
                 }
             };
             if show.json.json {
-                println!(
+                outln!(
                     "{}",
                     serde_json::to_string_pretty(&network::show_json(&network, &report))
                         .expect("network show JSON")
                 );
             } else {
                 for (node, level) in &report.rows {
-                    println!(
+                    outln!(
                         "{}{}  [{}{}]",
                         "  ".repeat(*level),
                         node.name,
@@ -232,18 +235,20 @@ pub(crate) fn network_cmd(solution: &Solution, command: &Network) -> u8 {
                         }
                     );
                 }
-                println!(
+                outln!(
                     "{} nodes, {} roots, depth {}",
-                    report.nodes, report.roots, report.depth
+                    report.nodes,
+                    report.roots,
+                    report.depth
                 );
                 for (template, count) in &report.templates {
-                    println!(
+                    outln!(
                         "  {count:>6}  {}",
                         template.as_deref().unwrap_or("outside the repository")
                     );
                 }
                 for problem in &report.problems {
-                    println!("{} {problem}", style::warn("problem:"));
+                    outln!("{} {problem}", style::warn("problem:"));
                 }
             }
             if report.problems.is_empty() {
@@ -282,7 +287,7 @@ pub(crate) fn network_cmd(solution: &Solution, command: &Network) -> u8 {
         ),
         Network::Remove(remove) => {
             let [network, thing] = remove.operands.as_slice() else {
-                eprintln!("{} network remove needs <Network> <Thing>", style::prefix());
+                errln!("{} network remove needs <Network> <Thing>", style::prefix());
                 return FAILED;
             };
             execute(
@@ -312,7 +317,7 @@ pub(crate) fn network_cmd(solution: &Solution, command: &Network) -> u8 {
 
 fn diff_cmd(solution: &Solution, args: &Diff) -> u8 {
     let [name] = args.operands.as_slice() else {
-        eprintln!("{} network diff needs <Network>", style::prefix());
+        errln!("{} network diff needs <Network>", style::prefix());
         return FAILED;
     };
     let report = match commands::network::server_diff_execute(
@@ -323,21 +328,21 @@ fn diff_cmd(solution: &Solution, args: &Diff) -> u8 {
     ) {
         Ok(value) => value,
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
     if args.json.json {
-        println!("{}", serde_json::to_string_pretty(&serde_json::json!({"server_only": report.server_only.iter().map(connection_json).collect::<Vec<_>>(), "repository_only": report.repository_only.iter().map(connection_json).collect::<Vec<_>>(), "different": report.different.iter().map(|(repository, server)| serde_json::json!({"repository": connection_json(repository), "server": connection_json(server)})).collect::<Vec<_>>() })).expect("network diff JSON"));
+        outln!("{}", serde_json::to_string_pretty(&serde_json::json!({"server_only": report.server_only.iter().map(connection_json).collect::<Vec<_>>(), "repository_only": report.repository_only.iter().map(connection_json).collect::<Vec<_>>(), "different": report.different.iter().map(|(repository, server)| serde_json::json!({"repository": connection_json(repository), "server": connection_json(server)})).collect::<Vec<_>>() })).expect("network diff JSON"));
     } else if report.differs() {
-        println!(
+        outln!(
             "Network {name} differs: {} server-only, {} repository-only, {} changed",
             report.server_only.len(),
             report.repository_only.len(),
             report.different.len()
         );
     } else {
-        println!("Network {name} matches the server");
+        outln!("Network {name} matches the server");
     }
     if report.differs() {
         DRIFT
@@ -379,7 +384,7 @@ impl ConnectionView for network::ServerConnection {
 
 fn pull_cmd(solution: &Solution, args: &Pull) -> u8 {
     let [name] = args.operands.as_slice() else {
-        eprintln!("{} network pull needs <Network>", style::prefix());
+        errln!("{} network pull needs <Network>", style::prefix());
         return FAILED;
     };
     let mut notices = commands::Notices::default();
@@ -401,21 +406,21 @@ fn pull_cmd(solution: &Solution, args: &Pull) -> u8 {
         Ok(value) => value,
         Err(error) => {
             print_notices(&notices);
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
     print_notices(&notices);
     let plan = &outcome.plan;
     if args.json.json {
-        println!("{}", serde_json::to_string_pretty(&serde_json::json!({"applied": outcome.applied, "file": solution.relative(&plan.path), "connections": plan.server_connections, "connections_added": plan.added, "connections_removed": plan.removed, "connections_moved": plan.changed, "outside_repository": plan.outside_repository})).expect("network pull JSON"));
+        outln!("{}", serde_json::to_string_pretty(&serde_json::json!({"applied": outcome.applied, "file": solution.relative(&plan.path), "connections": plan.server_connections, "connections_added": plan.added, "connections_removed": plan.removed, "connections_moved": plan.changed, "outside_repository": plan.outside_repository})).expect("network pull JSON"));
     } else if plan.before == plan.after {
-        println!(
+        outln!(
             "{name} already matches the server ({} connections)",
             plan.server_connections
         );
     } else {
-        println!(
+        outln!(
             "{} {name} into {}: {} added, {} removed, {} moved; {} connections, {} Things outside the repository",
             if outcome.applied { "pulled" } else { "would pull" },
             solution.relative(&plan.path),
@@ -426,7 +431,7 @@ fn pull_cmd(solution: &Solution, args: &Pull) -> u8 {
             plan.outside_repository
         );
         if !outcome.applied {
-            println!("run again with --apply to write it");
+            outln!("run again with --apply to write it");
         }
     }
     OK
@@ -434,11 +439,11 @@ fn pull_cmd(solution: &Solution, args: &Pull) -> u8 {
 
 fn import_cmd(solution: &Solution, import: &Import) -> u8 {
     let [network] = import.operands.as_slice() else {
-        eprintln!("{} network import needs <Network>", style::prefix());
+        errln!("{} network import needs <Network>", style::prefix());
         return FAILED;
     };
     let Some(file) = &import.file else {
-        eprintln!("{} network import needs --file <path>", style::prefix());
+        errln!("{} network import needs --file <path>", style::prefix());
         return FAILED;
     };
     let request = commands::network::ImportRequest {
@@ -459,19 +464,19 @@ fn import_cmd(solution: &Solution, import: &Import) -> u8 {
         Ok(outcome) => outcome,
         Err(error) => {
             print_notices(&notices);
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
     print_notices(&notices);
     let created: Vec<_> = outcome.plan.created.iter().map(|plan| serde_json::json!({"name": plan.request.name, "template": plan.request.template, "project": plan.project})).collect();
     if import.json.json {
-        println!("{}", serde_json::to_string_pretty(&serde_json::json!({
+        outln!("{}", serde_json::to_string_pretty(&serde_json::json!({
             "applied": outcome.applied, "file": solution.relative(&outcome.plan.path), "created": created,
             "added": outcome.plan.added, "moved": outcome.plan.moved, "noops": outcome.plan.noops,
         })).expect("network import JSON"));
     } else if outcome.applied {
-        println!(
+        outln!(
             "imported {}: {} Things created, {} connections added, {} moved",
             network,
             outcome.plan.created.len(),
@@ -479,7 +484,7 @@ fn import_cmd(solution: &Solution, import: &Import) -> u8 {
             outcome.plan.moved.len()
         );
     } else {
-        println!("would import {}: {} Things created, {} connections added, {} moved; run again with --apply to write it", network, outcome.plan.created.len(), outcome.plan.added.len(), outcome.plan.moved.len());
+        outln!("would import {}: {} Things created, {} connections added, {} moved; run again with --apply to write it", network, outcome.plan.created.len(), outcome.plan.added.len(), outcome.plan.moved.len());
     }
     OK
 }
@@ -500,7 +505,7 @@ fn edit_cmd(
     action: commands::network::Action,
 ) -> u8 {
     let [network, thing] = operands else {
-        eprintln!(
+        errln!(
             "{} network add and move need <Network> <Thing>",
             style::prefix()
         );
@@ -550,22 +555,22 @@ fn execute(solution: &Solution, request: commands::network::Request, json: bool)
         Ok(outcome) => outcome,
         Err(error) => {
             print_notices(&notices);
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
     print_notices(&notices);
     if json {
-        println!("{}", serde_json::to_string_pretty(&serde_json::json!({"applied":outcome.applied,"changed":outcome.plan.changed,"file":solution.relative(&outcome.plan.path),"removed":outcome.plan.removed})).expect("network edit JSON"));
+        outln!("{}", serde_json::to_string_pretty(&serde_json::json!({"applied":outcome.applied,"changed":outcome.plan.changed,"file":solution.relative(&outcome.plan.path),"removed":outcome.plan.removed})).expect("network edit JSON"));
     } else {
         let change = describe(&request, &outcome.plan.removed);
         let file = solution.relative(&outcome.plan.path);
         if !outcome.plan.changed {
-            println!("nothing to change: {change} is already so");
+            outln!("nothing to change: {change} is already so");
         } else if outcome.applied {
-            println!("{change}: updated {file}");
+            outln!("{change}: updated {file}");
         } else {
-            println!("would {change} in {file}; run again with --apply to write it");
+            outln!("would {change} in {file}; run again with --apply to write it");
         }
     }
     OK

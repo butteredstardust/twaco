@@ -1,3 +1,5 @@
+#[macro_use]
+pub(crate) mod output;
 pub(crate) mod appkey;
 pub(crate) mod block;
 pub(crate) mod command;

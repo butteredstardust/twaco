@@ -29,7 +29,7 @@ pub(crate) struct Block {
 
 pub(crate) fn block_cmd(solution: &Solution, args: &Block) -> u8 {
     let fail = |message: String| {
-        eprintln!("{} {message}", style::prefix());
+        errln!("{} {message}", style::prefix());
         FAILED
     };
     let operands: Vec<&str> = args.operands.iter().map(String::as_str).collect();
@@ -65,7 +65,7 @@ fn list(solution: &Solution, args: &Block) -> u8 {
     let server = match server_view(solution, args) {
         Ok(server) => server,
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -78,16 +78,14 @@ fn list(solution: &Solution, args: &Block) -> u8 {
             None => serde_json::to_value(&blocks),
         }
         .expect("blocks serialise");
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&json!({ "blocks": rows })).expect("block list JSON")
         );
         return OK;
     }
     if blocks.is_empty() {
-        println!(
-            "no building block: no project has a <project>.EntryPoint Thing with componentType"
-        );
+        outln!("no building block: no project has a <project>.EntryPoint Thing with componentType");
         return OK;
     }
     match compared {
@@ -108,20 +106,20 @@ fn list(solution: &Solution, args: &Block) -> u8 {
                         )
                     },
                 );
-                println!(
+                outln!(
                     "{}  {}  {}  {server}",
                     block.name,
                     or_none(&block.kind),
                     or_none(&block.version)
                 );
                 for note in &item.notes {
-                    println!("  {} {note}", style::warn("note:"));
+                    outln!("  {} {note}", style::warn("note:"));
                 }
             }
         }
         None => {
             for block in &blocks {
-                println!(
+                outln!(
                     "{}  {}  {}  {}",
                     block.name,
                     or_none(&block.kind),
@@ -146,14 +144,14 @@ fn show(solution: &Solution, args: &Block, name: &str) -> u8 {
     let block = match block::find(solution, name) {
         Ok(block) => block,
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
     let server = match server_view(solution, args) {
         Ok(server) => server,
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -176,16 +174,16 @@ fn show(solution: &Solution, args: &Block, name: &str) -> u8 {
                 None => {}
             }
         }
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&value).expect("block show JSON")
         );
         return OK;
     }
-    println!("{}  ({})", block.name, block.file);
+    outln!("{}  ({})", block.name, block.file);
     let line = |label: &str, value: &str| {
         if !value.is_empty() {
-            println!("  {label:<18}{value}");
+            outln!("  {label:<18}{value}");
         }
     };
     line("type", &block.kind);
@@ -215,7 +213,7 @@ fn show(solution: &Solution, args: &Block, name: &str) -> u8 {
     if let Some((compared, parameters)) = on_server {
         match &compared.server {
             Some(server) => {
-                println!(
+                outln!(
                     "  {:<18}{} {}{}",
                     "on the server",
                     or_none(&server.version),
@@ -226,19 +224,19 @@ fn show(solution: &Solution, args: &Block, name: &str) -> u8 {
                         .unwrap_or_default()
                 );
             }
-            None => println!("  {:<18}not there", "on the server"),
+            None => outln!("  {:<18}not there", "on the server"),
         }
         for note in &compared.notes {
-            println!("  {} {note}", style::warn("note:"));
+            outln!("  {} {note}", style::warn("note:"));
         }
         match parameters {
             Some(Ok(parameters)) if parameters.is_empty() => {
-                println!("  deploy parameters: none");
+                outln!("  deploy parameters: none");
             }
             Some(Ok(parameters)) => {
-                println!("  deploy parameters (DeployComponent's deploymentConfig):");
+                outln!("  deploy parameters (DeployComponent's deploymentConfig):");
                 for parameter in parameters {
-                    println!(
+                    outln!(
                         "    {} {}{}{}",
                         parameter.name,
                         parameter.types.join("|"),
@@ -255,7 +253,7 @@ fn show(solution: &Solution, args: &Block, name: &str) -> u8 {
                     );
                 }
             }
-            Some(Err(error)) => println!("  {} {error}", style::warn("deploy parameters:")),
+            Some(Err(error)) => outln!("  {} {error}", style::warn("deploy parameters:")),
             None => {}
         }
     }
@@ -264,7 +262,7 @@ fn show(solution: &Solution, args: &Block, name: &str) -> u8 {
 
 fn version(solution: &Solution, args: &Block, name: &str, to: Option<&str>) -> u8 {
     if args.server {
-        eprintln!(
+        errln!(
             "{} block version changes the repository only; --server has nothing to do",
             style::prefix()
         );
@@ -274,7 +272,7 @@ fn version(solution: &Solution, args: &Block, name: &str, to: Option<&str>) -> u
         (Some(part), None) => match Bump::parse(part) {
             Some(bump) => VersionChange::Bump(bump),
             None => {
-                eprintln!(
+                errln!(
                     "{} --bump takes patch, minor or major, not {part:?}",
                     style::prefix()
                 );
@@ -283,7 +281,7 @@ fn version(solution: &Solution, args: &Block, name: &str, to: Option<&str>) -> u
         },
         (None, Some(version)) => VersionChange::Set(version.to_string()),
         _ => {
-            eprintln!(
+            errln!(
                 "{} block version needs a version (x.y.z) or --bump patch|minor|major, not both",
                 style::prefix()
             );
@@ -296,20 +294,20 @@ fn version(solution: &Solution, args: &Block, name: &str, to: Option<&str>) -> u
     let plan = match result {
         Ok(plan) => plan,
         Err(error) => {
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
     if args.json.json {
         let mut value = serde_json::to_value(&plan).expect("a plan serialises");
         value["applied"] = json!(args.apply.apply);
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&value).expect("block version JSON")
         );
         return OK;
     }
-    println!(
+    outln!(
         "{} {} -> {}{}",
         plan.block,
         plan.from,
@@ -321,7 +319,7 @@ fn version(solution: &Solution, args: &Block, name: &str, to: Option<&str>) -> u
         }
     );
     for file in &plan.files {
-        println!("  {file}");
+        outln!("  {file}");
     }
     OK
 }

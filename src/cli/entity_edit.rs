@@ -640,7 +640,7 @@ pub(crate) fn entity_edit_cmd(solution: &Solution, edit: Edit) -> u8 {
     let (entity, action) = match edit.found {
         Ok(found) => found,
         Err(why) => {
-            eprintln!("{} {why}", style::prefix());
+            errln!("{} {why}", style::prefix());
             return FAILED;
         }
     };
@@ -654,7 +654,7 @@ pub(crate) fn entity_edit_cmd(solution: &Solution, edit: Edit) -> u8 {
         Ok(outcome) => outcome,
         Err(error) => {
             print_notices(&notices);
-            eprintln!("{} {error}", style::prefix());
+            errln!("{} {error}", style::prefix());
             return FAILED;
         }
     };
@@ -662,7 +662,7 @@ pub(crate) fn entity_edit_cmd(solution: &Solution, edit: Edit) -> u8 {
     let plan = &outcome.plan;
     if edit.json {
         let report = entity::edit::plan_json(solution, plan, outcome.applied);
-        println!(
+        outln!(
             "{}",
             serde_json::to_string_pretty(&report).expect("entity edit plan serialises")
         );
@@ -673,15 +673,15 @@ pub(crate) fn entity_edit_cmd(solution: &Solution, edit: Edit) -> u8 {
     } else {
         "would change"
     };
-    println!("{verb} {}: {}", plan.entity, plan.summary);
+    outln!("{verb} {}: {}", plan.entity, plan.summary);
     for change in &plan.changes {
-        println!("  {}", solution.relative(&change.path));
+        outln!("  {}", solution.relative(&change.path));
     }
     for warning in &plan.warnings {
-        println!("  warning: {warning}");
+        outln!("  warning: {warning}");
     }
     if !outcome.applied {
-        println!("run again with --apply to write it");
+        outln!("run again with --apply to write it");
     }
     OK
 }

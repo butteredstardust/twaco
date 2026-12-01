@@ -1132,6 +1132,7 @@ mod tests {
                 source: Box::new(http()),
                 imported: vec![],
                 notes: Box::default(),
+                steps: Box::new([]),
                 plans: vec![],
             },
             ErrorCode::ServerError,
