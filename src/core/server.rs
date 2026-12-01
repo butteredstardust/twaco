@@ -443,7 +443,10 @@ impl Client {
                 format!("expected one row, got {}", parsed.rows.len()),
             ));
         }
-        Ok(parsed.rows.into_iter().next().expect("length checked"))
+        // The compiler message can echo script text, so it passes the shared redaction.
+        let mut row = parsed.rows.into_iter().next().expect("length checked");
+        row.message = scrub(&self.secrets, &row.message);
+        Ok(row)
     }
 
     /// Execute one opaque ThingWorx service call.
@@ -2167,6 +2170,17 @@ mod tests {
         let body_text = String::from_utf8_lossy(body);
         assert!(body_text.contains("name=\"file\"; filename=\"T.xml\""));
         assert!(body.windows(payload.len()).any(|window| window == payload));
+    }
+
+    #[test]
+    fn check_script_redacts_a_secret_the_message_echoes() {
+        let reply = r#"{"rows":[{"status":false,"lineNumber":1,"columnNumber":1,"message":"bad token near hunter2-secret"}]}"#;
+        let (url, server) = serve_once("200 OK", reply);
+        let mut client = client_for(url);
+        client.secrets = vec!["hunter2-secret".into()];
+        let checked = client.check_script("var x = ;\n").unwrap();
+        server.join().unwrap();
+        assert_eq!(checked.message, "bad token near <redacted>");
     }
 
     #[test]

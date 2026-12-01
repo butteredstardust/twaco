@@ -380,7 +380,10 @@ pub(crate) struct PushResult {
     force: Option<bool>,
     would: Option<String>,
     refusal: Option<String>,
+    /// The error code system's name for a refusal.
     code: Option<String>,
+    /// The refusal word, such as `server-changed` or `no-baseline`.
+    reason: Option<String>,
     pushed: Option<bool>,
     created: Option<bool>,
     note: Option<String>,
@@ -403,6 +406,12 @@ pub(crate) struct DeployResult {
     stage: Option<String>,
     dry_run: Option<bool>,
     note: Option<String>,
+    /// The failure message, on every failed result.
+    error: Option<String>,
+    /// With stage `gates`: how many findings the gates made.
+    findings: Option<u64>,
+    /// With stage `gates`: how many gates could not run.
+    broken: Option<u64>,
     blocking_gates: Option<Vec<Value>>,
     /// Structure findings reported during a deploy, even when the gate is advisory.
     structure_findings: Option<Vec<String>>,

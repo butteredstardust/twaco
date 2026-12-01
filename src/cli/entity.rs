@@ -829,10 +829,12 @@ fn push_json(
             } else {
                 OK
             };
-            (
-                json!({"entity":entity.to_string(),"dry_run":true,"force":force,"decision":format!("{decision:?}"),"server_owned":owned}),
-                code,
-            )
+            let mut value = json!({"entity":entity.to_string(),"dry_run":true,"force":force,"server_owned":owned});
+            value
+                .as_object_mut()
+                .expect("push result is an object")
+                .extend(decision.json_fields());
+            (value, code)
         }
         Ok(commands::push::PushOutcome::Applied {
             entity,
@@ -851,10 +853,12 @@ fn push_json(
             } else {
                 OK
             };
-            (
-                json!({"entity":entity.to_string(),"dry_run":false,"result":format!("{result:?}"),"server_owned":owned,"backup":backup}),
-                code,
-            )
+            let mut value = json!({"entity":entity.to_string(),"dry_run":false,"server_owned":owned,"backup":backup});
+            value
+                .as_object_mut()
+                .expect("push result is an object")
+                .extend(result.json_fields());
+            (value, code)
         }
         Err(error) => (
             json!({"ok":false,"error":error.to_string(),"backup":error.backup()}),

@@ -19,6 +19,45 @@ pub enum DbRequest {
     },
 }
 
+/// How many rows a summarised query result keeps.
+const SUMMARY_ROWS: usize = 20;
+
+/// Add `columns` and `total_rows` to a serialised query report, and keep the first 20 rows
+/// unless `detail` is set.
+///
+/// WARNING: this changes `value["result"]` in place. A value without a `result` object is left alone.
+pub fn summarise(value: &mut serde_json::Value, detail: bool) {
+    use serde_json::{json, Value};
+    let Some(result) = value.get_mut("result").and_then(Value::as_object_mut) else {
+        return;
+    };
+    let total = result
+        .get("rows")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
+    let columns: Vec<String> = result
+        .get("dataShape")
+        .and_then(|shape| shape.get("fieldDefinitions"))
+        .and_then(Value::as_object)
+        .map(|fields| fields.keys().cloned().collect())
+        .or_else(|| {
+            result
+                .get("rows")
+                .and_then(Value::as_array)
+                .and_then(|rows| rows.first())
+                .and_then(Value::as_object)
+                .map(|row| row.keys().cloned().collect())
+        })
+        .unwrap_or_default();
+    if !detail {
+        if let Some(rows) = result.get_mut("rows").and_then(Value::as_array_mut) {
+            rows.truncate(SUMMARY_ROWS);
+        }
+    }
+    result.insert("total_rows".to_string(), json!(total));
+    result.insert("columns".to_string(), json!(columns));
+}
+
 /// The completed database operation.
 #[derive(Debug)]
 pub enum DbOutcome {
@@ -110,5 +149,38 @@ where
                 ),
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod summary_tests {
+    use super::summarise;
+    use serde_json::json;
+
+    #[test]
+    fn a_summary_names_columns_counts_rows_and_keeps_the_first_twenty() {
+        let rows: Vec<_> = (0..25).map(|n| json!({"id": n, "name": "x"})).collect();
+        let report = json!({"result": {"rows": rows}});
+        let mut summary = report.clone();
+        summarise(&mut summary, false);
+        assert_eq!(summary["result"]["total_rows"], 25);
+        assert_eq!(summary["result"]["rows"].as_array().unwrap().len(), 20);
+        assert_eq!(summary["result"]["columns"], json!(["id", "name"]));
+        let mut detailed = report;
+        summarise(&mut detailed, true);
+        assert_eq!(detailed["result"]["rows"].as_array().unwrap().len(), 25);
+        assert_eq!(detailed["result"]["total_rows"], 25);
+    }
+
+    #[test]
+    fn a_data_shape_names_the_columns_when_there_are_no_rows() {
+        let mut report =
+            json!({"result": {"rows": [], "dataShape": {"fieldDefinitions": {"a": {}, "b": {}}}}});
+        summarise(&mut report, false);
+        assert_eq!(report["result"]["columns"], json!(["a", "b"]));
+        assert_eq!(report["result"]["total_rows"], 0);
+        let mut bare = json!({"note": "no result"});
+        summarise(&mut bare, false);
+        assert_eq!(bare, json!({"note": "no result"}));
     }
 }

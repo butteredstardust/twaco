@@ -1738,8 +1738,8 @@ pub(crate) fn adopt_tool(
                 "nodes": e.differences.len(),
                 "regenerated_ids": e.volatile_ids,
                 "ignored": e.ignored,
-                "change": change_word(e.change),
-                "kind": kind_word(e.kind),
+                "change": e.change.as_str(),
+                "kind": e.kind.as_str(),
             });
             if detail {
                 entry["differences"] = json!(e
@@ -1776,28 +1776,11 @@ fn adopt_kind(kind: &AdoptKind) -> adopt::Kind {
         AdoptKind::Backend => adopt::Kind::Backend,
     }
 }
-fn change_word(change: adopt::Change) -> &'static str {
-    match change {
-        adopt::Change::Same => "same",
-        adopt::Change::Stale => "stale",
-        adopt::Change::Theirs => "theirs",
-        adopt::Change::Conflict => "conflict",
-        adopt::Change::Added => "added",
-        adopt::Change::WeRemoved => "we_removed",
-        adopt::Change::Unknown => "unknown",
-    }
-}
-fn kind_word(kind: adopt::Kind) -> &'static str {
-    match kind {
-        adopt::Kind::Ui => "ui",
-        adopt::Kind::Backend => "backend",
-    }
-}
 fn adopt_entity_json(entry: &adopt::EntityReport) -> Value {
-    json!({ "entity": entry.entity.path(), "change": change_word(entry.change), "kind": kind_word(entry.kind) })
+    json!({ "entity": entry.entity.path(), "change": entry.change.as_str(), "kind": entry.kind.as_str() })
 }
 fn adopt_service_json(service: &adopt::ServiceReport) -> Value {
-    json!({ "entity": service.entity, "service": service.service, "generated": service.generated, "change": change_word(service.change), "kind": "backend" })
+    json!({ "entity": service.entity, "service": service.service, "generated": service.generated, "change": service.change.as_str(), "kind": "backend" })
 }
 
 pub(crate) fn handoff_tool(

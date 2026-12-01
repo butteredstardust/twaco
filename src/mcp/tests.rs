@@ -3660,7 +3660,7 @@ fn a_deploy_the_localization_tables_stop_says_whether_the_entities_were_imported
             backup: deployed.then(|| ".twaco/backups/x".to_string()),
             gates: None,
         };
-        let value = super::source::localization_failure(&error);
+        let value = crate::core::commands::deploy::deploy_json(&Err(error), false, false).value;
         assert_eq!(value["ok"], false);
         assert_eq!(value["stage"], "localization");
         assert_eq!(value["entities_deployed"], deployed);
@@ -6091,4 +6091,24 @@ fn a_delete_plan_with_a_refusal_is_not_ok_and_a_carry_plan_follows_the_same_rule
     };
     assert!(report(carry::Status::Differs).ok());
     assert!(!report(carry::Status::Failed).ok());
+}
+
+#[test]
+fn a_check_with_live_false_still_runs_a_configured_live_gate() {
+    // No profile exists, so the live gate cannot reach a server: it reports broken and the
+    // check fails. That proves the gate ran.
+    let (_dir, root) = solution_dir();
+    let config = std::fs::read_to_string(root.join("twaco.toml")).unwrap();
+    std::fs::write(
+        root.join("twaco.toml"),
+        format!("{config}\n[gates]\nlive = true\n"),
+    )
+    .unwrap();
+    let reply = call(&root, "check", json!({"live": false}));
+    let body: Value = serde_json::from_str(reply["content"][0]["text"].as_str().unwrap()).unwrap();
+    let gates = body["gates"].as_array().unwrap();
+    let live = gates.iter().find(|gate| gate["gate"] == "live parse");
+    assert!(live.is_some(), "{body}");
+    assert!(live.unwrap().get("broken").is_some(), "{body}");
+    assert_eq!(body["ok"], false, "{body}");
 }

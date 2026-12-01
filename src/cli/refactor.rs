@@ -147,7 +147,7 @@ pub(crate) fn adopt_cmd(solution: &Solution, args: &Adopt) -> u8 {
         let services: Vec<serde_json::Value> = report
             .services
             .iter()
-            .map(|s| serde_json::json!({ "entity": s.entity, "service": s.service, "generated": s.generated, "change": change_word(s.change), "kind": "backend" }))
+            .map(|s| serde_json::json!({ "entity": s.entity, "service": s.service, "generated": s.generated, "change": s.change.as_str(), "kind": "backend" }))
             .collect();
         let changed: serde_json::Map<String, serde_json::Value> = report
             .with_status(adopt::Status::Changed)
@@ -164,7 +164,7 @@ pub(crate) fn adopt_cmd(solution: &Solution, args: &Adopt) -> u8 {
             "identical": report.with_status(adopt::Status::Identical).count(),
             "base": report.base,
             "notes": report.notes,
-            "entities": report.entities.iter().map(|e| serde_json::json!({ "entity": e.entity.path(), "change": change_word(e.change), "kind": kind_word(e.kind) })).collect::<Vec<_>>(),
+            "entities": report.entities.iter().map(|e| serde_json::json!({ "entity": e.entity.path(), "change": e.change.as_str(), "kind": e.kind.as_str() })).collect::<Vec<_>>(),
         });
         // JSON mode prints one value: what was applied rides in the same object.
         if let Some(outcome) = applied.as_ref() {
@@ -242,25 +242,6 @@ fn parse_takes(value: Option<&str>) -> Result<Vec<adopt::Take>, String> {
             Ok(adopt::Take { side, target: target.to_string() })
         })
         .collect()
-}
-
-fn change_word(change: adopt::Change) -> &'static str {
-    match change {
-        adopt::Change::Same => "same",
-        adopt::Change::Stale => "stale",
-        adopt::Change::Theirs => "theirs",
-        adopt::Change::Conflict => "conflict",
-        adopt::Change::Added => "added",
-        adopt::Change::WeRemoved => "we_removed",
-        adopt::Change::Unknown => "unknown",
-    }
-}
-
-fn kind_word(kind: adopt::Kind) -> &'static str {
-    match kind {
-        adopt::Kind::Ui => "ui",
-        adopt::Kind::Backend => "backend",
-    }
 }
 
 /// `twaco handoff list|record <file.xml>... --name <name>`.
@@ -678,15 +659,15 @@ fn print_adopt_report(solution: &Solution, report: &adopt::Report, detail: bool)
         for entry in entities {
             println!(
                 "  {}  {}  ({})",
-                change_word(entry.change),
+                entry.change.as_str(),
                 entry.entity.path(),
-                kind_word(entry.kind)
+                entry.kind.as_str()
             );
         }
         for service in services {
             println!(
                 "  {}  {}.{}  (backend)",
-                change_word(service.change),
+                service.change.as_str(),
                 service.entity,
                 service.service
             );

@@ -148,15 +148,6 @@ pub(crate) fn tool_targets(entity: &Absent<String>, entities: &Absent<Vec<String
     targets
 }
 
-pub(crate) fn refusal_code(refusal: &push::Refusal) -> &'static str {
-    match refusal {
-        push::Refusal::Conflict { .. } => "server-changed",
-        push::Refusal::UnknownAncestor { .. } => "no-baseline",
-        push::Refusal::DeletedOnServer => "deleted-on-server",
-        push::Refusal::EncryptedServerOwned { .. } => "encrypted-server-owned",
-    }
-}
-
 pub(crate) fn push_tool(
     solution: &Solution,
     request: PushRequest,
@@ -239,12 +230,16 @@ pub(crate) fn push_outcome_json(
                 ),
                 push::Decision::Refuse(refusal) => (
                     "refuse",
-                    Some((refusal.for_entity(label), refusal.code().as_str())),
+                    Some((
+                        refusal.for_entity(label),
+                        refusal.code().as_str(),
+                        refusal.reason(),
+                    )),
                 ),
             };
             match refusal {
-                Some((refusal, code)) => {
-                    json!({ "entity": label, "dry_run": dry_run, "would": would, "refusal": refusal, "code": code, "force": force })
+                Some((refusal, code, reason)) => {
+                    json!({ "entity": label, "dry_run": dry_run, "would": would, "refusal": refusal, "code": code, "reason": reason, "force": force })
                 }
                 None => {
                     json!({ "entity": label, "dry_run": dry_run, "would": would, "refusal": null, "force": force })
@@ -267,7 +262,7 @@ pub(crate) fn push_outcome_json(
             result: push::Outcome::Refused(refusal),
             ..
         } => {
-            json!({ "entity": label, "dry_run": dry_run, "pushed": false, "refusal": refusal.for_entity(label), "code": refusal.code().as_str(), "note": "nothing was sent; force: true pushes anyway" })
+            json!({ "entity": label, "dry_run": dry_run, "pushed": false, "refusal": refusal.for_entity(label), "code": refusal.code().as_str(), "reason": refusal.reason(), "note": "nothing was sent; force: true pushes anyway" })
         }
         commands::push::PushOutcome::Applied {
             result: push::Outcome::WouldDo(_),

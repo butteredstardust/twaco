@@ -1,11 +1,11 @@
-use super::entity::{refusal_code, tool_targets};
+use super::entity::tool_targets;
 use super::requests::source::{
     CheckRequest, DeployRequest, ExtractRequest, FmtRequest, LintFixHeadersRequest, LintRequest,
     SyncRequest, TypesAction, TypesRequest,
 };
 use super::{
-    add_notices, check, client, commands, deploy, json, push, relative, server, types, Coded, Mode,
-    Progress, Solution, ToolError, Value,
+    add_notices, commands, json, relative, server, types, Coded, Mode, Progress, Solution,
+    ToolError, Value,
 };
 
 pub(crate) fn types_tool(
@@ -104,38 +104,16 @@ pub(crate) fn types_tool_with_compiler(
     }
 }
 
-/// Every gate, and the live script parse when `live`: what `check` reports and `deploy` obeys.
-fn run_gates(
-    solution: &Solution,
-    profile: &str,
-    live: bool,
-    progress: &dyn Progress,
-) -> check::CheckReport {
-    let mut report = check::run(solution);
-    if live {
-        let built = client(solution, profile).map_err(|error| error.message);
-        let checker = built
-            .as_ref()
-            .map(|c| c as &dyn check::ScriptChecker)
-            .map_err(Clone::clone);
-        report
-            .gates
-            .push(check::live_parse_with_progress(solution, checker, progress));
-    }
-    report
-}
-
 pub(crate) fn check_tool(
     solution: &Solution,
     request: CheckRequest,
     progress: &dyn Progress,
 ) -> Result<Value, ToolError> {
-    let report = run_gates(
-        solution,
-        &request.profile,
-        request.live.unwrap_or(solution.gates.live),
-        progress,
-    );
+    let gate_request = commands::check::CheckRequest {
+        live: request.live.as_ref().copied(),
+        profile: request.profile,
+    };
+    let report = commands::check::execute(solution, &gate_request, server::Client::new, progress);
     let detail = request.detail;
     let gates: Vec<Value> = report
         .gates
@@ -391,25 +369,6 @@ pub(crate) fn fmt_tool(solution: &Solution, arguments: FmtRequest) -> Result<Val
     Ok(result)
 }
 
-/// A deploy the localization tables stopped, as a result rather than an error: whether the
-/// entities were imported first is what an agent needs to decide its next step.
-pub(crate) fn localization_failure(error: &commands::deploy::DeployCommandError) -> Value {
-    let deployed = matches!(
-        error,
-        commands::deploy::DeployCommandError::Localization { deployed: true, .. }
-    );
-    let mut value = json!({
-        "ok": false,
-        "stage": "localization",
-        "entities_deployed": deployed,
-        "note": error.to_string(),
-    });
-    if let Some(dir) = error.backup() {
-        value["backup"] = json!(dir);
-    }
-    value
-}
-
 pub(crate) fn deploy_tool(
     solution: &Solution,
     arguments: DeployRequest,
@@ -448,6 +407,18 @@ pub(crate) fn deploy_tool(
     deploy_result(outcome, &notices, dry_run, detail)
 }
 
+/// Name the MCP parameter that overrides the stage a deploy result stopped at.
+fn add_override_hint(value: &mut Value) {
+    let hint = match value["stage"].as_str() {
+        Some("gates") => "; pass skip_checks: true to skip the gates",
+        Some("conflict check") => "; force: true overwrites all of these",
+        _ => return,
+    };
+    if let Some(note) = value["note"].as_str() {
+        value["note"] = json!(format!("{note}{hint}"));
+    }
+}
+
 /// The MCP result of one deploy: a value for every outcome a caller can act on, and an error for
 /// the rest. Every result names the backup folder when one was written.
 pub(crate) fn deploy_result(
@@ -456,225 +427,22 @@ pub(crate) fn deploy_result(
     dry_run: bool,
     detail: bool,
 ) -> Result<Value, ToolError> {
-    let gates = match &outcome {
-        Ok(commands::deploy::DeployOutcome::Complete { gates, .. }) => gates.as_ref(),
-        Ok(commands::deploy::DeployOutcome::GatesBlocked { report, .. }) => Some(report),
-        Err(error) => error.gates(),
-    };
-    let findings = gates.map_or_else(Vec::new, |gates| gates.structure_findings());
-    let add_structure = |value: &mut Value| {
-        if !findings.is_empty() {
-            value["structure_findings"] = json!(findings);
-        }
-    };
-    // Every result names the backup folder, so a failed forced deploy still says where the
-    // server's copies are.
-    let backup_dir: Option<String> = match &outcome {
-        Ok(commands::deploy::DeployOutcome::Complete { backup, .. }) => backup.clone(),
-        Ok(_) => None,
-        Err(error) => error.backup().map(str::to_string),
-    };
-    let add_backup = |value: &mut Value| {
-        if let Some(dir) = &backup_dir {
-            value["backup"] = json!(dir);
-        }
-    };
-    let coded = |code, message: String| {
-        let message = match &backup_dir {
-            Some(dir) => {
-                format!("{message}; the server's copy was saved to {dir} before the deploy")
-            }
-            None => message,
+    let projection = commands::deploy::deploy_json(&outcome, dry_run, detail);
+    if let (commands::deploy::DeployJsonKind::Error, Err(error)) = (projection.kind, &outcome) {
+        let code = error.code();
+        let message = match error.backup() {
+            Some(dir) => format!("{error}; the server's copy was saved to {dir} before the deploy"),
+            None => error.to_string(),
         };
-        if findings.is_empty() {
+        let findings = &projection.structure_findings;
+        return Err(if findings.is_empty() {
             ToolError::with(code, message)
         } else {
             ToolError::with(code, format!("{message}\n{}", findings.join("\n")))
-        }
-    };
-    let (result, notes) = match outcome {
-        Ok(commands::deploy::DeployOutcome::GatesBlocked { report, .. }) => {
-            let failing = report.blocking(if detail { usize::MAX } else { 8 });
-            let mut value = json!({
-                "ok": false,
-                "stage": "gates",
-                "deployed": false,
-                "blocking_gates": failing,
-                "note": "nothing was sent; fix these, or pass skip_checks: true",
-            });
-            add_structure(&mut value);
-            add_notices(&mut value, notices);
-            return Ok(value);
-        }
-        Ok(commands::deploy::DeployOutcome::Complete {
-            report,
-            notes,
-            localization,
-            ..
-        }) => (Ok((report, localization)), notes),
-        Err(commands::deploy::DeployCommandError::Deploy {
-            why,
-            network_changes,
-            ..
-        }) => (Err((*why, network_changes)), Vec::new()),
-        Err(error @ commands::deploy::DeployCommandError::Localization { .. }) => {
-            let mut value = localization_failure(&error);
-            add_structure(&mut value);
-            add_notices(&mut value, notices);
-            return Ok(value);
-        }
-        Err(error) => return Err(coded(error.code(), error.to_string())),
-    };
-    let plans = |report: &deploy::Report| -> Value {
-        let mut counts: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
-        for plan in &report.plans {
-            let key = match &plan.decision {
-                push::Decision::AlreadyThere => "unchanged",
-                push::Decision::Create => "create",
-                push::Decision::Update => "update",
-                push::Decision::Refuse(_) => "refuse",
-            };
-            *counts.entry(key).or_default() += 1;
-        }
-        json!(counts)
-    };
-    let calls = |report: &deploy::Report| -> Vec<Value> {
-        report
-            .calls
-            .iter()
-            .map(|c| json!({ "project": c.project, "call": c.call.to_string(), "post_import": c.post_import, "skipped": c.skipped }))
-            .collect()
-    };
-    let mut value = match result {
-        Ok((report, localization)) => {
-            let mut value = json!({
-                "ok": true,
-                "dry_run": dry_run,
-                "projects": notes,
-                "scripts_parsed": report.scripts_checked,
-                "entities": plans(&report),
-                "warnings": report.plans.iter().flat_map(|p| p.warnings.clone()).collect::<Vec<_>>(),
-                "unchanged_projects": report.unchanged,
-                "calls": calls(&report),
-                "network_connections": network_changes(&report.network_changes),
-                "agents_narrowed_first": report.agents_narrowed.iter().map(agent_narrowing).collect::<Vec<_>>(),
-                "building_blocks": report.blocks.iter().map(|step| json!({"project": step.project, "entry_point": step.entry_point, "state": step.state, "runs": step.runs, "configured": step.done})).collect::<Vec<_>>(),
-                "server_owned": report.plans.iter().filter(|p| !p.server_owned.is_empty() || !p.cleared.is_empty() || !p.repository_values.is_empty()).map(|p| json!({"entity": format!("{}/{}", p.collection, p.name), "parts": p.server_owned, "clears": p.cleared, "repository_values": p.repository_values})).collect::<Vec<_>>(),
-            });
-            for (key, values) in crate::core::bundle::notes_by_kind(&notes) {
-                if !values.is_empty() {
-                    value[key] = json!(values);
-                }
-            }
-            if let Some(pushed) = &localization {
-                value["localization"] = json!(pushed
-                    .tables
-                    .iter()
-                    .map(|table| json!({
-                        "table": table.table,
-                        "create": table.create,
-                        "set": table.set.len(),
-                        "imported": pushed.applied,
-                    }))
-                    .collect::<Vec<_>>());
-            }
-            if !dry_run {
-                value["imported"] = json!(report.imported);
-                value["kept"] = json!(report.kept.len());
-                value["changed_by_deploy_step"] = json!(report
-                    .changed_by_deploy
-                    .iter()
-                    .map(|(c, n)| format!("{c}/{n}"))
-                    .collect::<Vec<_>>());
-            }
-            if detail || report.plans.iter().any(|p| !p.removed_members.is_empty()) {
-                value["plans"] = json!(report
-                    .plans
-                    .iter()
-                    .map(|p| json!({ "entity": format!("{}/{}", p.collection, p.name), "decision": format!("{:?}", p.decision), "warnings": p.warnings, "removed_members": p.removed_members, "server_owned": p.server_owned, "cleared": p.cleared, "repository_values": p.repository_values }))
-                    .collect::<Vec<_>>());
-            }
-            value
-        }
-        Err((deploy::DeployError::ParseFailed(failures), _)) => json!({
-            "ok": false,
-            "stage": "server script parse",
-            "failures": failures
-                .iter()
-                .map(|f| json!({ "entity": f.entity, "service": f.service, "line": f.line, "column": f.column, "message": f.message }))
-                .collect::<Vec<_>>(),
-            "note": "nothing was imported",
-        }),
-        Err((deploy::DeployError::Conflicts(conflicts), networks)) => json!({
-            "ok": false,
-            "stage": "conflict check",
-            "network_connections": network_changes(&networks),
-            "warnings": conflicts.iter().flat_map(|p| p.warnings.clone()).collect::<Vec<_>>(),
-            // A short reason per entity; the full sentence, with hashes, is detail.
-            "refused": deploy::refused(&conflicts)
-                .map(|c| {
-                    let (code, full) = match &c.decision {
-                        push::Decision::Refuse(reason) => (refusal_code(reason), reason.for_entity(&format!("{}/{}", c.collection, c.name))),
-                        other => ("unexpected", format!("{other:?}")),
-                    };
-                    let mut entry = json!({ "entity": format!("{}/{}", c.collection, c.name), "reason": code, "warnings": c.warnings, "server_owned": c.server_owned, "cleared": c.cleared, "repository_values": c.repository_values });
-                    if let Some(hint) = &c.hint {
-                        entry["hint"] = json!(format!("{hint}; {full}"));
-                    } else {
-                        entry["hint"] = json!(full);
-                    }
-                    if detail {
-                        entry["explanation"] = json!(full);
-                    }
-                    entry
-                })
-                .collect::<Vec<_>>(),
-            "note": "nothing was imported. server-changed: the server moved since the last sync. \
-                     no-baseline: the sides differ and nothing records which changed (see status). \
-                     deleted-on-server: it was removed there. force: true overwrites all of these.",
-        }),
-        Err((deploy::DeployError::NotKept(report), _)) => json!({
-            "ok": false,
-            "warnings": report.plans.iter().flat_map(|p| &p.warnings).collect::<Vec<_>>(),
-            "stage": "read-back",
-            "imported": report.imported,
-            "not_kept": report
-                .not_kept
-                .iter()
-                .map(|n| json!({ "entity": format!("{}/{}", n.collection, n.name), "sent": n.sent, "read_back": n.read_back, "error": n.error, "only_permissions": n.only_permissions, "added_dependencies": n.added_dependencies, "differences": n.differences }))
-                .collect::<Vec<_>>(),
-        }),
-        Err((error @ deploy::DeployError::Import { .. }, _)) => {
-            let deploy::DeployError::Import { imported, .. } = &error else {
-                unreachable!()
-            };
-            json!({"ok": false, "stage": "import", "note": error.to_string(), "imported": imported, "warnings": error.warnings()})
-        }
-        Err((error, _)) if !error.warnings().is_empty() => json!({
-            "ok": false,
-            "note": error.to_string(),
-            "warnings": error.warnings(),
-        }),
-        Err((error, _)) => return Err(coded(error.code(), error.to_string())),
-    };
-    add_structure(&mut value);
-    add_backup(&mut value);
+        });
+    }
+    let mut value = projection.value;
+    add_override_hint(&mut value);
     add_notices(&mut value, notices);
     Ok(value)
-}
-
-/// An agent imported before the bundles without what the deploy's namespaces drop.
-fn agent_narrowing(narrowing: &deploy::AgentNarrowing) -> Value {
-    json!({
-        "agent": format!("AIAgents/{}", narrowing.name),
-        "project": narrowing.project,
-        "dropped": narrowing.dropped.iter().map(|d| json!({"namespace": d.namespace, "tools": d.tools, "resources": d.resources, "prompts": d.prompts})).collect::<Vec<_>>(),
-    })
-}
-
-fn network_changes(changes: &[deploy::NetworkChange]) -> Vec<Value> {
-    changes
-        .iter()
-        .map(|change| json!({"network": change.name, "adds": change.adds, "moves": change.moves, "removes": change.removes, "data_loss": change.removes != 0}))
-        .collect()
 }

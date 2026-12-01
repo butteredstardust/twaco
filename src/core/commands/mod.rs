@@ -6,6 +6,7 @@ pub mod block;
 pub mod bundle;
 pub mod call;
 pub mod carry;
+pub mod check;
 pub mod config_table;
 pub mod datatable_copy;
 pub mod db;

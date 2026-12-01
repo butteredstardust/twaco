@@ -94,7 +94,88 @@ impl fmt::Display for Refusal {
     }
 }
 
+impl Decision {
+    /// Name one decision in kebab-case, for JSON output.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::AlreadyThere => "already-there",
+            Self::Create => "create",
+            Self::Update => "update",
+            Self::Refuse(_) => "refuse",
+        }
+    }
+
+    /// The JSON fields that describe this decision: `decision`, and the refusal fields when refused.
+    pub fn json_fields(&self) -> serde_json::Map<String, Value> {
+        let mut fields = serde_json::Map::new();
+        fields.insert("decision".into(), json!(self.name()));
+        if let Self::Refuse(refusal) = self {
+            fields.extend(refusal.json_fields());
+        }
+        fields
+    }
+}
+
+impl Outcome {
+    /// The JSON fields that describe this outcome: `result`, and the details of that result.
+    pub fn json_fields(&self) -> serde_json::Map<String, Value> {
+        let mut fields = serde_json::Map::new();
+        match self {
+            Self::WouldDo(decision) => {
+                fields.insert("result".into(), json!("would-do"));
+                fields.extend(decision.json_fields());
+            }
+            Self::AlreadyThere => {
+                fields.insert("result".into(), json!("already-there"));
+            }
+            Self::Pushed { created } => {
+                fields.insert("result".into(), json!("pushed"));
+                fields.insert("created".into(), json!(created));
+            }
+            Self::Refused(refusal) => {
+                fields.insert("result".into(), json!("refused"));
+                fields.extend(refusal.json_fields());
+            }
+        }
+        fields
+    }
+}
+
 impl Refusal {
+    /// Name one refusal in kebab-case. Every adapter writes this word as `reason`.
+    pub fn reason(&self) -> &'static str {
+        match self {
+            Self::Conflict { .. } => "server-changed",
+            Self::UnknownAncestor { .. } => "no-baseline",
+            Self::DeletedOnServer => "deleted-on-server",
+            Self::EncryptedServerOwned { .. } => "encrypted-server-owned",
+        }
+    }
+
+    /// The JSON fields of a refusal: `reason`, and the hashes or parts the variant holds.
+    pub fn json_fields(&self) -> serde_json::Map<String, Value> {
+        let mut fields = serde_json::Map::new();
+        fields.insert("reason".into(), json!(self.reason()));
+        match self {
+            Self::Conflict { server, baseline } => {
+                fields.insert("server".into(), json!(server));
+                fields.insert("baseline".into(), json!(baseline));
+            }
+            Self::UnknownAncestor {
+                server,
+                policy_changed,
+            } => {
+                fields.insert("server".into(), json!(server));
+                fields.insert("policy_changed".into(), json!(policy_changed));
+            }
+            Self::EncryptedServerOwned { parts } => {
+                fields.insert("parts".into(), json!(parts));
+            }
+            Self::DeletedOnServer => {}
+        }
+        fields
+    }
+
     /// Contextual advice shared by CLI and MCP for both push and deploy.
     pub fn for_entity(&self, entity: &str) -> String {
         self.to_string().replace("<entity>", entity)
@@ -535,6 +616,83 @@ impl Coded for PushError {
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    fn every_refusal() -> Vec<Refusal> {
+        vec![
+            Refusal::DeletedOnServer,
+            Refusal::UnknownAncestor {
+                server: "s".into(),
+                policy_changed: false,
+            },
+            Refusal::Conflict {
+                server: "s".into(),
+                baseline: "b".into(),
+            },
+            Refusal::EncryptedServerOwned {
+                parts: vec!["members".into()],
+            },
+        ]
+    }
+
+    #[test]
+    fn every_refusal_has_its_own_kebab_case_reason() {
+        let reasons: Vec<_> = every_refusal().iter().map(Refusal::reason).collect();
+        let mut distinct = reasons.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert_eq!(distinct.len(), reasons.len(), "{reasons:?}");
+        assert_eq!(
+            reasons,
+            [
+                "deleted-on-server",
+                "no-baseline",
+                "server-changed",
+                "encrypted-server-owned"
+            ]
+        );
+        assert!(reasons
+            .iter()
+            .all(|r| r.chars().all(|c| c.is_ascii_lowercase() || c == '-')));
+    }
+
+    #[test]
+    fn refusal_json_carries_plain_fields_and_no_debug_text() {
+        for refusal in every_refusal() {
+            let fields = Decision::Refuse(refusal.clone()).json_fields();
+            assert_eq!(fields["decision"], "refuse");
+            assert_eq!(fields["reason"], refusal.reason());
+            let text = serde_json::to_string(&fields).unwrap();
+            assert!(
+                !text.contains("Refuse(") && !text.contains("Conflict {"),
+                "{text}"
+            );
+            let outcome = Outcome::Refused(refusal.clone()).json_fields();
+            assert_eq!(outcome["result"], "refused");
+            assert_eq!(outcome["reason"], refusal.reason());
+        }
+        let conflict = Decision::Refuse(Refusal::Conflict {
+            server: "s".into(),
+            baseline: "b".into(),
+        })
+        .json_fields();
+        assert_eq!(
+            (conflict["server"].as_str(), conflict["baseline"].as_str()),
+            (Some("s"), Some("b"))
+        );
+        assert_eq!(
+            Outcome::Pushed { created: true }.json_fields()["created"],
+            true
+        );
+    }
+
+    #[test]
+    fn decisions_name_themselves_in_kebab_case() {
+        let names: Vec<_> = [Decision::AlreadyThere, Decision::Create, Decision::Update]
+            .iter()
+            .map(|d| d.json_fields()["decision"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(names, ["already-there", "create", "update"]);
+    }
 
     fn entity(script: &str) -> Vec<u8> {
         format!(

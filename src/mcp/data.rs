@@ -105,34 +105,7 @@ pub(crate) fn db_query_tool(
         commands::db::DbOutcome::Cleaned { .. } => unreachable!(),
     };
     let mut value = serde_json::to_value(report).expect("db report serialises");
-    if let Some(result) = value.get_mut("result").and_then(Value::as_object_mut) {
-        let total = result
-            .get("rows")
-            .and_then(Value::as_array)
-            .map(Vec::len)
-            .unwrap_or(0);
-        let columns: Vec<String> = result
-            .get("dataShape")
-            .and_then(|shape| shape.get("fieldDefinitions"))
-            .and_then(Value::as_object)
-            .map(|fields| fields.keys().cloned().collect())
-            .or_else(|| {
-                result
-                    .get("rows")
-                    .and_then(Value::as_array)
-                    .and_then(|rows| rows.first())
-                    .and_then(Value::as_object)
-                    .map(|row| row.keys().cloned().collect())
-            })
-            .unwrap_or_default();
-        if !arguments.detail {
-            if let Some(rows) = result.get_mut("rows").and_then(Value::as_array_mut) {
-                rows.truncate(20);
-            }
-        }
-        result.insert("total_rows".to_string(), json!(total));
-        result.insert("columns".to_string(), json!(columns));
-    }
+    commands::db::summarise(&mut value, arguments.detail);
     add_notices(&mut value, &notices);
     Ok(value)
 }

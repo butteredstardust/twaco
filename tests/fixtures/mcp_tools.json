@@ -373,12 +373,12 @@
   },
   {
     "name": "check",
-    "description": "Run every gate of the solution (line endings, sidecars in sync, formatting, script traps, code order, project validation, structure, declared hooks). The structure gate is offline and advisory when an XSD source is configured. With live: true, every service script is also parsed by the ThingWorx server, and an unreachable server fails the check. live defaults to the solution's [gates] live.",
+    "description": "Run every gate of the solution (line endings, sidecars in sync, formatting, script traps, code order, project validation, structure, declared hooks). The structure gate is offline and advisory when an XSD source is configured. With live: true, every service script is also parsed by the ThingWorx server, and an unreachable server fails the check. [gates] live = true in the solution always runs it; live: false does not turn it off.",
     "inputSchema": {
       "additionalProperties": false,
       "properties": {
         "live": {
-          "description": "Default: the solution's [gates] live.",
+          "description": "true parses every script on the server; [gates] live = true runs it whatever this says.",
           "type": "boolean"
         },
         "profile": {
@@ -1485,6 +1485,14 @@
           ]
         },
         "code": {
+          "description": "The error code system's name for a refusal.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "The refusal word, such as `server-changed` or `no-baseline`.",
           "type": [
             "string",
             "null"
@@ -3064,6 +3072,29 @@
             "string",
             "null"
           ]
+        },
+        "error": {
+          "description": "The failure message, on every failed result.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "findings": {
+          "description": "With stage `gates`: how many findings the gates made.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "broken": {
+          "description": "With stage `gates`: how many gates could not run.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
         },
         "blocking_gates": {
           "type": [
