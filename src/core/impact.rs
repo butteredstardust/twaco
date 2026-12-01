@@ -84,14 +84,14 @@ impl ServerRemote for Client {
                 &serde_json::json!({}),
                 Duration::from_secs(120),
             )?
+            // An empty reply means no implementing things; a reply with no `rows` is an error.
             .unwrap_or_else(|| serde_json::json!({ "rows": [] }));
-        let rows = reply.get("rows").and_then(Value::as_array).ok_or_else(|| {
-            ServerError::InvalidResponse {
+        let rows = crate::core::server::info_table_rows(Some(&reply), "GetImplementingThings")
+            .map_err(|why| ServerError::InvalidResponse {
                 method: crate::core::server::Method::Post,
                 url: format!("{target}/Services/GetImplementingThings"),
-                why: "expected an InfoTable with rows".to_string(),
-            }
-        })?;
+                why,
+            })?;
         rows.iter()
             .map(|row| {
                 row.get("name")

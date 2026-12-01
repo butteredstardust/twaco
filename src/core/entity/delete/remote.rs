@@ -123,13 +123,12 @@ pub(crate) fn incoming_dependencies(
             url: format!("{target}/Services/GetIncomingDependencies"),
             why: "the reply is empty; expected an InfoTable with rows".to_string(),
         })?;
-    let rows = value.get("rows").and_then(Value::as_array).ok_or_else(|| {
-        ServerError::InvalidResponse {
+    let rows = crate::core::server::info_table_rows(Some(&value), "GetIncomingDependencies")
+        .map_err(|why| ServerError::InvalidResponse {
             method: crate::core::server::Method::Post,
             url: format!("{target}/Services/GetIncomingDependencies"),
-            why: "expected an InfoTable with rows".to_string(),
-        }
-    })?;
+            why,
+        })?;
     rows.iter()
         .map(|row| {
             let name = row.get("name").and_then(Value::as_str).ok_or_else(|| {

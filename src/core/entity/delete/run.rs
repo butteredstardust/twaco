@@ -411,7 +411,7 @@ fn project_dependents(
         };
         let unread = |why: String| {
             remote_error(crate::core::server::ServerError::InvalidResponse {
-                method: crate::core::server::Method::Post,
+                method: crate::core::server::Method::Get,
                 url: target.key.to_string(),
                 why,
             })

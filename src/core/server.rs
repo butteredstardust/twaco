@@ -825,6 +825,24 @@ fn checked(
     // Read the status before the charset: an error page in another encoding must still arrive
     // as `Http`, so callers can tell a 404 or a 406 from a body they cannot decode.
     if !(200..300).contains(&response.status) {
+        // A body in another charset (UTF-16 holds NUL bytes between letters) cannot be scrubbed
+        // by text match, so it is left out: say what it was instead.
+        if let Some(charset) = declared_charset(response.content_type.as_deref())
+            .filter(|charset| !is_utf8_name(charset))
+        {
+            return Err(ServerError::Http {
+                method,
+                status: response.status,
+                url: scrub(secrets, &url),
+                body: scrub(
+                    secrets,
+                    &format!(
+                        "body not shown: charset {charset}, {} bytes",
+                        response.body.len()
+                    ),
+                ),
+            });
+        }
         return checked_bytes(secrets, method, url, response);
     }
     validate_charset(response.content_type.as_deref(), &response.body)
@@ -1003,6 +1021,20 @@ const PATH_SEGMENT: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANU
 /// Percent-encode one complete URL path segment, retaining only RFC 3986 unreserved bytes.
 pub(crate) fn encode_path_segment(value: &str) -> String {
     percent_encoding::utf8_percent_encode(value, PATH_SEGMENT).to_string()
+}
+
+fn is_utf8_name(charset: &str) -> bool {
+    charset.eq_ignore_ascii_case("utf-8") || charset.eq_ignore_ascii_case("utf8")
+}
+
+/// The `charset` parameter of a `Content-Type`, if it has one.
+fn declared_charset(content_type: Option<&str>) -> Option<String> {
+    content_type?.split(';').skip(1).find_map(|parameter| {
+        let (name, value) = parameter.split_once('=')?;
+        name.trim()
+            .eq_ignore_ascii_case("charset")
+            .then(|| value.trim().trim_matches(['"', '\'']).to_string())
+    })
 }
 
 fn validate_charset(content_type: Option<&str>, body: &[u8]) -> Result<(), ServerError> {
@@ -2437,6 +2469,32 @@ Content-Type: text/xml\r\n\
         assert!(
             !names.iter().any(|n| n.starts_with("accept:application")),
             "{names:?}"
+        );
+    }
+
+    /// A UTF-16 error body holds the password with NUL bytes between its letters, so the scrub
+    /// cannot see it. The body stays out of the error.
+    #[test]
+    fn an_error_body_in_another_charset_is_left_out_of_the_error() {
+        // "pass" as UTF-16LE, which is the client_for password.
+        let (url, server) = serve_raw(
+            "401 Unauthorized",
+            "text/plain; charset=utf-16le",
+            b"p\0a\0s\0s\0 \0b\0a\0d\0",
+        );
+        let error = client_for(url)
+            .fetch_entity_json(&EntityKey::new("Things", "Acme.T").unwrap())
+            .unwrap_err();
+        server.join().unwrap();
+        assert!(
+            matches!(error, ServerError::Http { status: 401, .. }),
+            "{error}"
+        );
+        let text = format!("{error} {error:?}");
+        assert!(!text.contains('\0') && !text.contains("p\0a"), "{text:?}");
+        assert!(
+            text.contains("utf-16le") && text.contains("16 bytes"),
+            "{text}"
         );
     }
 }
