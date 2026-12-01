@@ -34,6 +34,7 @@ impl Remote for Client {
             TIMEOUT,
         )?;
         let shape = |why: &str| ServerError::InvalidResponse {
+            method: crate::core::server::Method::Post,
             url: "Resources/EntityServices/Services/GetEntityList".to_string(),
             why: format!("subsystems: {why}"),
         };

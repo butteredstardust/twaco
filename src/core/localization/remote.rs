@@ -30,6 +30,7 @@ impl Remote for Client {
             .and_then(|value| value.get("rows"))
             .and_then(Value::as_array)
             .ok_or_else(|| ServerError::InvalidResponse {
+                method: crate::core::server::Method::Post,
                 url: target.to_string(),
                 why: "GetTokensAnnotated has no rows".to_string(),
             })?;

@@ -411,6 +411,7 @@ fn project_dependents(
         };
         let unread = |why: String| {
             remote_error(crate::core::server::ServerError::InvalidResponse {
+                method: crate::core::server::Method::Post,
                 url: target.key.to_string(),
                 why,
             })
@@ -489,6 +490,7 @@ fn template_chain(
     let mut chain = Vec::new();
     loop {
         let tokens = scan::tokenize(&bytes).map_err(|error| ServerError::InvalidResponse {
+            method: crate::core::server::Method::Get,
             url: "entity template chain".into(),
             why: error.to_string(),
         })?;
@@ -500,6 +502,7 @@ fn template_chain(
                 })
             })
             .ok_or_else(|| ServerError::InvalidResponse {
+                method: crate::core::server::Method::Get,
                 url: "entity template chain".into(),
                 why: "missing entity element".into(),
             })?;
@@ -522,12 +525,14 @@ fn template_chain(
         }
         if !seen.insert(template.clone()) {
             return Err(ServerError::InvalidResponse {
+                method: crate::core::server::Method::Get,
                 url: "entity template chain".into(),
                 why: format!("cycle at ThingTemplates/{template}"),
             });
         }
         let key = EntityKey::new("ThingTemplates", &template).map_err(|error| {
             ServerError::InvalidResponse {
+                method: crate::core::server::Method::Get,
                 url: "entity template chain".into(),
                 why: error.to_string(),
             }

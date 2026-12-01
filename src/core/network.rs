@@ -61,6 +61,7 @@ impl Remote for Client {
         let rows = reply
             .and_then(|value| value.get("rows").and_then(Value::as_array).cloned())
             .ok_or_else(|| ServerError::InvalidResponse {
+                method: crate::core::server::Method::Post,
                 url: url.clone(),
                 why: "returned no rows".into(),
             })?;
@@ -71,6 +72,7 @@ impl Remote for Client {
                         .and_then(Value::as_str)
                         .map(str::to_string)
                         .ok_or_else(|| ServerError::InvalidResponse {
+                            method: crate::core::server::Method::Post,
                             url: url.clone(),
                             why: format!("a row has no {field}"),
                         })

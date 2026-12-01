@@ -32,6 +32,7 @@ impl Remote for Client {
         let target = ServiceTarget::platform("ThingShapes", "IndustrialThingShape");
         let service = "QueryImplementingThingsWithData";
         let invalid = || ServerError::InvalidResponse {
+            method: crate::core::server::Method::Post,
             url: format!("{target}/Services/{service}"),
             why: "expected rows with name and IndustrialThing gateway reference".into(),
         };
@@ -118,11 +119,13 @@ pub(crate) fn incoming_dependencies(
         )?
         // An empty reply is not "no dependents": the guard would pass on a reply that says nothing.
         .ok_or_else(|| ServerError::InvalidResponse {
+            method: crate::core::server::Method::Post,
             url: format!("{target}/Services/GetIncomingDependencies"),
             why: "the reply is empty; expected an InfoTable with rows".to_string(),
         })?;
     let rows = value.get("rows").and_then(Value::as_array).ok_or_else(|| {
         ServerError::InvalidResponse {
+            method: crate::core::server::Method::Post,
             url: format!("{target}/Services/GetIncomingDependencies"),
             why: "expected an InfoTable with rows".to_string(),
         }
@@ -131,12 +134,14 @@ pub(crate) fn incoming_dependencies(
         .map(|row| {
             let name = row.get("name").and_then(Value::as_str).ok_or_else(|| {
                 ServerError::InvalidResponse {
+                    method: crate::core::server::Method::Post,
                     url: format!("{target}/Services/GetIncomingDependencies"),
                     why: "a row has no string name".to_string(),
                 }
             })?;
             let entity_type = row.get("type").and_then(Value::as_str).ok_or_else(|| {
                 ServerError::InvalidResponse {
+                    method: crate::core::server::Method::Post,
                     url: format!("{target}/Services/GetIncomingDependencies"),
                     why: "a row has no string type".to_string(),
                 }

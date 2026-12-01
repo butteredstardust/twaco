@@ -213,9 +213,9 @@ pub struct Listing {
 }
 
 fn rows(reply: Option<Value>, what: &str) -> Result<Vec<Value>, RepoError> {
-    reply
-        .and_then(|value| value.get("rows").and_then(Value::as_array).cloned())
-        .ok_or_else(|| RepoError::Shape(format!("{what} returned no rows")))
+    super::server::info_table_rows(reply.as_ref(), what)
+        .cloned()
+        .map_err(RepoError::Shape)
 }
 
 fn text(row: &Value, key: &str) -> String {

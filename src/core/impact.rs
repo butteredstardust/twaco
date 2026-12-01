@@ -87,6 +87,7 @@ impl ServerRemote for Client {
             .unwrap_or_else(|| serde_json::json!({ "rows": [] }));
         let rows = reply.get("rows").and_then(Value::as_array).ok_or_else(|| {
             ServerError::InvalidResponse {
+                method: crate::core::server::Method::Post,
                 url: format!("{target}/Services/GetImplementingThings"),
                 why: "expected an InfoTable with rows".to_string(),
             }
@@ -97,6 +98,7 @@ impl ServerRemote for Client {
                     .and_then(Value::as_str)
                     .map(str::to_string)
                     .ok_or_else(|| ServerError::InvalidResponse {
+                        method: crate::core::server::Method::Post,
                         url: format!("{target}/Services/GetImplementingThings"),
                         why: "a row has no string name".to_string(),
                     })

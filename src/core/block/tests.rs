@@ -153,6 +153,7 @@ impl Remote for Fake {
             .find(|(t, s, _)| *t == thing && *s == service)
             .map(|(_, _, reply)| reply.clone())
             .ok_or_else(|| ServerError::InvalidResponse {
+                method: crate::core::server::Method::Post,
                 url: format!("{thing}/{service}"),
                 why: "not found".into(),
             })

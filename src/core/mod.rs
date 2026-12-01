@@ -85,6 +85,7 @@ pub mod progress;
 pub(crate) mod project_deps;
 pub mod push;
 pub mod read_only;
+pub(crate) mod redact;
 pub mod refs;
 pub mod relocate;
 pub mod rename;

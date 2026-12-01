@@ -59,6 +59,7 @@ impl Remote for Client {
             .and_then(|row| row.get("result"))
             .and_then(whole_count)
             .ok_or_else(|| ServerError::InvalidResponse {
+                method: crate::core::server::Method::Post,
                 url: table.to_string(),
                 why: "GetDataTableEntryCount returned no whole, non-negative count".to_string(),
             })
@@ -73,6 +74,7 @@ impl Remote for Client {
             Duration::from_secs(300),
         )?
         .ok_or_else(|| ServerError::InvalidResponse {
+            method: crate::core::server::Method::Post,
             url: table.to_string(),
             why: "GetDataTableEntries returned nothing".to_string(),
         })

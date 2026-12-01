@@ -165,6 +165,7 @@ pub trait Remote {
     /// Import-compatible Exporter XML. Refuse unsupported remotes rather than copying GET bytes.
     fn export_owned(&self, key: &EntityKey) -> Result<Option<Vec<u8>>, ServerError> {
         Err(ServerError::InvalidResponse {
+            method: crate::core::server::Method::Get,
             url: "Exporter".into(),
             why: format!("{key}: server-owned parts require the Exporter"),
         })
@@ -215,6 +216,7 @@ impl Remote for Client {
                     .is_none_or(str::is_empty)
             {
                 return Err(ServerError::InvalidResponse {
+                    method: crate::core::server::Method::Get,
                     url: collection.into(),
                     why: "collection listing returned a row without a name".into(),
                 });
@@ -282,6 +284,17 @@ pub enum PushError {
     Server(NormaliseError),
     #[error("{0}")]
     Remote(ServerError),
+    /// The import succeeded and the entity was read back, but the copy cannot be parsed. The
+    /// server holds something not yet observed, and the baseline was left alone.
+    #[error(
+        "the import succeeded, but the entity read back cannot be parsed, so what the server now \
+         holds is unknown; the baseline was not updated. Run `twaco entity status {entity}` and \
+         `twaco entity diff {entity}` to inspect it ({source})"
+    )]
+    ReadBackUnreadable {
+        entity: Box<EntityKey>,
+        source: NormaliseError,
+    },
     /// The import succeeded but the entity could not be read back. The server has changed to
     /// something not yet observed, and the baseline was left alone.
     #[error(
@@ -366,7 +379,14 @@ pub(crate) fn push_with_parts(
         ancestor.policy_changed,
     );
 
-    if matches!(decision, Decision::Create) {
+    // An import creates the entity when the server has none: a plain create, or a forced push
+    // past `DeletedOnServer`. Either needs its project first.
+    let creates = match &decision {
+        Decision::Create => true,
+        Decision::Refuse(Refusal::DeletedOnServer) => force,
+        _ => false,
+    };
+    if creates {
         let entity = normalise::entity_of(target.document.bytes).map_err(PushError::Working)?;
         if let Some(project) = entity
             .attributes
@@ -415,6 +435,7 @@ pub(crate) fn push_with_parts(
     let outgoing = if !created && !parts.is_empty() {
         let exported = remote.export_owned(&target.key).map_err(PushError::Remote)?
             .ok_or_else(|| PushError::Remote(ServerError::InvalidResponse {
+                method: crate::core::server::Method::Get,
                 url: "Exporter".into(),
                 why: format!("{} disappeared before its server-owned parts could be preserved; retry the push", target.key),
             }))?;
@@ -446,7 +467,10 @@ pub(crate) fn push_with_parts(
         .as_deref()
         .map(|bytes| normalise::hash_with_grants(bytes, parts, grants))
         .transpose()
-        .map_err(PushError::Server)?;
+        .map_err(|source| PushError::ReadBackUnreadable {
+            entity: Box::new(target.key.clone()),
+            source,
+        })?;
     if !fetched.as_deref().is_some_and(|back| {
         normalise::read_back_matches(target.document.bytes, back, parts, grants)
     }) {
@@ -499,7 +523,9 @@ impl Coded for PushError {
         match self {
             Self::MissingProject(_) | Self::Working(_) | Self::Server(_) => ErrorCode::InvalidData,
             Self::Remote(e) => e.code(),
-            Self::Unverified { .. } | Self::NotKept { .. } => ErrorCode::NotVerified,
+            Self::Unverified { .. } | Self::ReadBackUnreadable { .. } | Self::NotKept { .. } => {
+                ErrorCode::NotVerified
+            }
             Self::Baseline(e) => e.code(),
         }
     }
@@ -1229,5 +1255,92 @@ mod tests {
                 "authored values stay significant"
             );
         }
+    }
+
+    /// A forced push past `DeletedOnServer` creates the entity, so it needs its project as a
+    /// plain create does.
+    #[test]
+    fn a_forced_push_past_a_deleted_entity_still_requires_its_project() {
+        struct Gone {
+            held: RefCell<Option<Vec<u8>>>,
+            project: RefCell<bool>,
+            imports: RefCell<usize>,
+        }
+        impl Remote for Gone {
+            fn project_exists(&self, _: &str) -> Result<bool, ServerError> {
+                Ok(*self.project.borrow())
+            }
+            fn fetch(&self, _: &EntityKey) -> Result<Option<Vec<u8>>, ServerError> {
+                Ok(self.held.borrow().clone())
+            }
+            fn import(&self, _: &str, xml: &[u8]) -> Result<(), ServerError> {
+                *self.imports.borrow_mut() += 1;
+                *self.held.borrow_mut() = Some(xml.to_vec());
+                Ok(())
+            }
+        }
+        let (_dir, root) = temp();
+        let bytes = entity("a();");
+        let remote = Gone {
+            held: RefCell::new(None),
+            project: RefCell::new(true),
+            imports: RefCell::new(0),
+        };
+        assert_eq!(
+            push(&remote, &root, &target(&bytes), true, false).unwrap(),
+            Outcome::Pushed { created: true }
+        );
+        // The entity and its project vanish from the server; the baseline still knows the entity.
+        *remote.held.borrow_mut() = None;
+        *remote.project.borrow_mut() = false;
+        for apply in [false, true] {
+            let error = push(&remote, &root, &target(&bytes), apply, true).unwrap_err();
+            assert!(matches!(error, PushError::MissingProject(_)), "{error}");
+        }
+        assert_eq!(*remote.imports.borrow(), 1, "nothing is imported");
+        // Without force the refusal stands and the project is not asked about.
+        assert!(matches!(
+            push(&remote, &root, &target(&bytes), true, false).unwrap(),
+            Outcome::Refused(Refusal::DeletedOnServer)
+        ));
+    }
+
+    /// The import went through and only the read-back is bad: the error says so, and says the
+    /// baseline was not updated.
+    #[test]
+    fn an_unparsable_read_back_after_an_import_is_not_a_server_read_failure() {
+        struct Garbles {
+            imported: RefCell<bool>,
+        }
+        impl Remote for Garbles {
+            fn project_exists(&self, _: &str) -> Result<bool, ServerError> {
+                Ok(true)
+            }
+            fn fetch(&self, _: &EntityKey) -> Result<Option<Vec<u8>>, ServerError> {
+                Ok(self
+                    .imported
+                    .borrow()
+                    .then(|| b"<Entities><Things><Thing".to_vec()))
+            }
+            fn import(&self, _: &str, _: &[u8]) -> Result<(), ServerError> {
+                *self.imported.borrow_mut() = true;
+                Ok(())
+            }
+        }
+        let (_dir, root) = temp();
+        let remote = Garbles {
+            imported: RefCell::new(false),
+        };
+        let bytes = entity("a();");
+        let error = push(&remote, &root, &target(&bytes), true, false).unwrap_err();
+        assert!(
+            matches!(error, PushError::ReadBackUnreadable { .. }),
+            "{error}"
+        );
+        let text = error.to_string();
+        assert!(text.contains("the import succeeded"), "{text}");
+        assert!(text.contains("baseline was not updated"), "{text}");
+        assert_eq!(error.code(), ErrorCode::NotVerified);
+        assert!(!Baseline::path(&root, "default").exists());
     }
 }

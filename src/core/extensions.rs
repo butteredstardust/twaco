@@ -69,9 +69,9 @@ pub struct Package {
 }
 
 fn rows(reply: Option<Value>, what: &str) -> Result<Vec<Value>, ExtensionError> {
-    reply
-        .and_then(|value| value.get("rows").and_then(Value::as_array).cloned())
-        .ok_or_else(|| ExtensionError::Shape(format!("{what} returned no rows")))
+    super::server::info_table_rows(reply.as_ref(), what)
+        .cloned()
+        .map_err(ExtensionError::Shape)
 }
 
 fn text(row: &Value, key: &str) -> String {

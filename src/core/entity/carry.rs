@@ -133,6 +133,7 @@ impl Remote for Client {
             Duration::from_secs(60),
         )?
         .ok_or_else(|| ServerError::InvalidResponse {
+            method: crate::core::server::Method::Post,
             url: format!("{target}/Services/{}", kind.get_service()),
             why: "the service returned nothing".to_string(),
         })
@@ -504,6 +505,7 @@ fn carry_one(
         let after = remote.get(pair.collection(), pair.new_name(), *kind)?;
         if canonical(&after) != canonical(wanted) {
             return Err(ServerError::InvalidResponse {
+                method: crate::core::server::Method::Post,
                 url: format!("{}/{}", pair.collection(), pair.new_name()),
                 why: format!(
                     "the {} permissions did not read back equal after the write",
