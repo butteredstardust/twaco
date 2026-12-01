@@ -57,8 +57,8 @@ cd my-solution
 twaco init
 ```
 
-You see the proposed `twaco.toml` and a closing line: `nothing written; twaco init --write creates
-.../twaco.toml`. Read the proposal. When it looks right, write it:
+You see the proposed `twaco.toml`. A closing line says that nothing is written and names the files
+`init --write` creates. Read the proposal. When it looks right, write it:
 
 ```sh
 twaco init --write
@@ -70,11 +70,14 @@ twaco projects
 - It creates `twaco.toml`.
 - It adds or refreshes marked AI guidance in `AGENTS.md` and `CLAUDE.md`, and creates them when
   absent. Text outside the markers stays intact.
-- It adds twaco's local state to `.gitignore`: profiles, backups, the crash journal, locks and
-  generated declarations. [Configuration](CONFIGURATION.md#server-profiles) lists every line.
+- It adds twaco's local state to `.gitignore`, only inside a Git work tree: profiles, backups, the
+  crash journal, locks and generated declarations. [Configuration](CONFIGURATION.md#server-profiles) lists every line.
 
 You see `wrote .../twaco.toml with 1 project(s)`. `twaco projects` then lists the deploy order and the
 entity count.
+
+For a solution that already has its `twaco.toml`, `twaco init --agents` adds or refreshes the agent
+guidance and the `.gitignore` lines alone.
 
 Add `depends_on` to a project in `twaco.toml` when it must deploy after another project.
 [Configuration](CONFIGURATION.md) lists every setting.

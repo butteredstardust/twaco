@@ -39,9 +39,9 @@ cargo install --git https://github.com/butteredstardust/twaco
 ## Check your setup
 
 `twaco doctor` reports whether optional `TWACO_SDK` and `TWACO_STRUCTURE_XSD` are set and their
-paths exist. It reads the configured XSD or jar/zip with the same reader as the structure
-gate, checks for `schema.xsd` in archives, and infers the platform schema generation from
-Roles, PermissionGroups and MCPNamespaces (absent in 10.0, present in 10.2). Unset is
+paths exist. It reads the configured XSD or jar/zip with the same reader as the structure gate.
+It checks for `schema.xsd` in archives. It infers the platform schema generation from Roles,
+PermissionGroups and MCPNamespaces (absent in 10.0, present in 10.2). Unset is
 informational; a broken configured path or archive is a warning.
 
 Run `twaco doctor` again after you create a server profile. See

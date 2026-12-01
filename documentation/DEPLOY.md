@@ -80,7 +80,7 @@ When a twaco update changes the comparison hash, older baselines count as missin
 `twaco entity status --all --record`. It records baselines only where the repository and server
 already agree. The same applies to baselines from another ownership policy:
 `twaco entity status <entity> --record` or `twaco entity status --all --record` records matching
-current hashes. Neither status nor doctor migrates outdated baselines automatically. Entities listed as
+current hashes. Status and doctor never migrate outdated baselines automatically. Entities listed as
 `no-baseline-differs` need investigation with `entity diff`, pull or adopt; `--record` does
 not resolve their differences.
 A full `--all --record` also prunes baseline entries of entities that are in neither the

@@ -10,8 +10,8 @@ Before any workspace write, the lock also refuses a `.twaco`, sidecar, project, 
 localization path that is a symbolic link or Windows junction, so twaco never writes outside the
 solution through one.
 
-Every command that writes more than one local file uses it, one transaction for the whole
-operation. Examples: `new building-block`, `move`, `copy`, `adopt`, every `rename`, `reproject`,
+The commands that [MUTATION_CLASSES.md](MUTATION_CLASSES.md) classes as multi-file atomic use it,
+one transaction for the whole operation. Examples: `new building-block`, `move`, `copy`, `adopt`, every `rename`, `reproject`,
 `entity pull`, `repo pull`, `localization`, `mashup`, `permissions apply` and `network import`.
 `extract` uses one per entity: an entity's sidecars change together, and entities stay independent.
 A failing entity is reported, and twaco still extracts the others. `fmt` also uses one per entity.

@@ -14,6 +14,9 @@ twaco package extension --project Acme.Core --out dist/acme-core.zip
 twaco package extension --out dist/acme-extensions.zip      # every project, a zip of zips
 ```
 
+`twaco bundle --changed-since <git-rev> --out <file>` writes one importable document with only the
+entities whose XML or sidecar changed since that revision. [Deploy](DEPLOY.md) describes the option.
+
 An extension package is a ThingWorx extension zip: `metadata.xml` from `[package]` and each
 project's `depends_on`, then every entity. With `--editable`, its entities stay editable once
 installed; without it they are locked, as a shipped extension's are. Entity files go in byte

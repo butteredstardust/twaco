@@ -12,7 +12,7 @@ flowchart TD
     spec["page.yaml"] --> gen["Generate widgets from the spec"]
     base[(".page-baseline.json")] --> merge{"Three-way merge"}
     gen --> merge
-    xml["Mashup XML and sidecars<br/>(hand edits)"] --> merge
+    xml["Mashup XML and sidecars (hand edits)"] --> merge
     merge -- "independent changes" --> write["Write all files together<br/>under the workspace lock"]
     merge -- "competing change" --> refuse["Report widget, property and spec line<br/>Write nothing"]
 ```
